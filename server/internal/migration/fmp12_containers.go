@@ -24,6 +24,8 @@ type containerStats struct {
 	CellsDetected      int
 	FilesReconstructed int
 	FilesMissing       int
+	// FilesLost counts the missing cells whose data the file no longer holds (Lost).
+	FilesLost          int
 	Missing            []missingContainerFile
 	ReconstructedByTbl map[string]int
 }
@@ -39,6 +41,28 @@ type missingContainerFile struct {
 	// "Store only a reference"). FileMaker cannot show it either where that
 	// path does not exist, so it does not block the table's records.
 	ByReference bool
+	// Lost marks a cell whose data the file itself no longer holds in full
+	// (see lostContainerError): the cell is migrated empty and reported, and
+	// it does not block the table's records (#142).
+	Lost bool
+}
+
+// lostContainerError reports a container cell whose data is not in the
+// file in full, so no input could recover it: a reference to a Section 31
+// object that does not exist, a fork shorter than or misaligned with its
+// declared length, an empty fork, or an incomplete external storage
+// descriptor. Such a cell is migrated empty, with the loss reported, rather
+// than blocking every record of the file (#142).
+//
+// Cells the user can still recover keep blocking: an external file that was
+// not supplied or does not match FileMaker's record of it, and secure
+// external storage, which only FileMaker can decrypt.
+type lostContainerError struct{ reason string }
+
+func (e *lostContainerError) Error() string { return e.reason }
+
+func lostContainer(format string, args ...any) error {
+	return &lostContainerError{reason: fmt.Sprintf(format, args...)}
 }
 
 // isReferenceOnlyContainer reports a reference to a file outside FileMaker's
@@ -464,10 +488,10 @@ func reconstructContainerCell(
 		if tag, ok := selectOriginalForkTag(sourceForks.payloadTags(), filename); ok {
 			payload, expectedLen, _ := sourceForks.forkData(tag)
 			if expectedLen > 0 && uint32(len(payload)) != expectedLen {
-				return nil, "", fmt.Errorf("container fork %q truncated: expected %d bytes, got %d", tag, expectedLen, len(payload))
+				return nil, "", lostContainer("container fork %q truncated: expected %d bytes, got %d", tag, expectedLen, len(payload))
 			}
 			if len(payload) == 0 {
-				return nil, "", fmt.Errorf("container fork %q is empty", tag)
+				return nil, "", lostContainer("container fork %q is empty", tag)
 			}
 			mimeType := detectContainerMIME(filename, tag, payload)
 			if filename == "" {
@@ -515,7 +539,7 @@ func reconstructContainerCell(
 		return nil, refs[0], nil
 	}
 
-	return nil, "", fmt.Errorf("container cell has no reconstructable payload fork or external reference")
+	return nil, "", lostContainer("container cell has no reconstructable payload fork or external reference")
 }
 
 // selectOriginalForkTag picks the authoritative original file fork over
@@ -877,7 +901,7 @@ func externalStorageContainer(forks *hbam7ContainerForks, filename string, resol
 	}
 	info, ok := externalStorageDescriptor(forks)
 	if !ok || len(remo) < 8 {
-		return nil, "", true, fmt.Errorf("the open external storage descriptor is incomplete")
+		return nil, "", true, lostContainer("the open external storage descriptor is incomplete")
 	}
 	dir := remo[8:]
 	if i := bytes.IndexByte(dir, 0); i >= 0 {
