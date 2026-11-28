@@ -1,6 +1,7 @@
 package data_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"sync"
@@ -449,6 +450,82 @@ func TestRecordIdentity_RestoreKeepsIdentities(t *testing.T) {
 	assert.Equal(t, fmt.Sprintf("%d|v3", restored.RecordID), fmt.Sprint(row["stored_id"]),
 		"a stored calculation reading the record ID is computed with the new one")
 	assert.Equal(t, data.Identity{RecordID: 3, ModID: 2}, src.identity(t, ctx, ids[2]), "a record skipped keeps its own")
+}
+
+// A data file carries each table's record ID high-water mark, so a restore
+// never gives the ID of a record deleted before the export again (#225).
+func TestRecordIdentity_RestoreKeepsTheAllocatorMark(t *testing.T) {
+	ctx, a, b := twoSolutions(t, "ridmark", "ridmarkdst")
+	src := newIdentityTable(t, ctx, a, "visits")
+	var ids []string
+	for i := range 5 {
+		ids = append(ids, src.insert(t, ctx, fmt.Sprintf("v%d", i)))
+	}
+	require.NoError(t, src.svc.DeleteRow(ctx, src.name, ids[4]))
+
+	file, err := a.schema.ExportDatabaseData(ctx, a.name)
+	require.NoError(t, err)
+	var bundle schema.DatabaseDataBundle
+	require.NoError(t, msgpack.Unmarshal(file, &bundle))
+	require.Len(t, bundle.TablesData["visits"], 4)
+	assert.Equal(t, map[string]int64{"visits": 5}, bundle.RecordIDMarks, "the deleted record's ID is counted")
+
+	// The streamed export, as a server backup writes it, carries it too.
+	var streamed bytes.Buffer
+	require.NoError(t, a.schema.WriteDatabaseData(ctx, a.name, &streamed))
+	var fromStream schema.DatabaseDataBundle
+	require.NoError(t, msgpack.Unmarshal(streamed.Bytes(), &fromStream))
+	assert.Equal(t, bundle.RecordIDMarks, fromStream.RecordIDMarks)
+	assert.Len(t, fromStream.TablesData["visits"], 4)
+
+	// Into a new database: the next record is 6, never 5.
+	dst := newIdentityTable(t, ctx, b, "visits")
+	report, err := b.schema.ImportDatabaseData(ctx, file)
+	require.NoError(t, err)
+	assert.Equal(t, 4, report.RecordsInserted)
+	assert.Equal(t, 0, report.RecordIDsRenumbered)
+	assert.Equal(t, int64(6), dst.identity(t, ctx, dst.insert(t, ctx, "after")).RecordID)
+
+	// Into the source database, whose allocator is past the mark: it does
+	// not move back.
+	for range 3 {
+		src.insert(t, ctx, "later")
+	} // IDs 6 to 8
+	_, err = a.schema.ImportDatabaseData(ctx, file)
+	require.NoError(t, err)
+	assert.Greater(t, src.identity(t, ctx, src.insert(t, ctx, "after the restore")).RecordID, int64(8))
+
+	// A mark out of range is refused before anything is written.
+	bundle.RecordIDMarks["visits"] = -1
+	bad, err := msgpack.Marshal(bundle)
+	require.NoError(t, err)
+	_, err = b.schema.ImportDatabaseData(ctx, bad)
+	require.ErrorIs(t, err, schema.ErrInvalidBundle)
+}
+
+// A data file written before the mark restores as it did: the allocator
+// starts past the highest ID the file carries.
+func TestRecordIdentity_RestoreWithoutAMark(t *testing.T) {
+	ctx, a, b := twoSolutions(t, "ridnomark", "ridnomarkdst")
+	src := newIdentityTable(t, ctx, a, "visits")
+	var ids []string
+	for i := range 5 {
+		ids = append(ids, src.insert(t, ctx, fmt.Sprintf("v%d", i)))
+	}
+	require.NoError(t, src.svc.DeleteRow(ctx, src.name, ids[4]))
+	file, err := a.schema.ExportDatabaseData(ctx, a.name)
+	require.NoError(t, err)
+	var bundle schema.DatabaseDataBundle
+	require.NoError(t, msgpack.Unmarshal(file, &bundle))
+	bundle.RecordIDMarks = nil
+	old, err := msgpack.Marshal(bundle)
+	require.NoError(t, err)
+
+	dst := newIdentityTable(t, ctx, b, "visits")
+	report, err := b.schema.ImportDatabaseData(ctx, old)
+	require.NoError(t, err)
+	assert.Equal(t, 4, report.RecordsInserted)
+	assert.Equal(t, int64(5), dst.identity(t, ctx, dst.insert(t, ctx, "after")).RecordID)
 }
 
 // A table older than the modification count is given it at sign-in, every

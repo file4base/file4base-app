@@ -127,14 +127,17 @@ type recordIDClaim struct {
 //
 // The table's allocator is moved past the IDs kept before any record is
 // written, so a record created meanwhile does not take one of them (see
-// data.ClaimRecordIDs).
+// data.ClaimRecordIDs), and at least as far as mark, the highest ID the
+// exported table had given (#225): the ID of a record deleted before the
+// export is not given again either. An allocator already past both never
+// moves back.
 func (s *Service) restoredRecordIDs(
-	ctx context.Context, tableName string, carried []data.Identity,
+	ctx context.Context, tableName string, carried []data.Identity, mark int64,
 ) ([]int64, []bool, *recordIDClaim, error) {
 	if has, err := data.HasCreationOrder(ctx, s.driver, tableName); err != nil || !has {
 		return nil, nil, nil, err // a table not numbered yet: the engine numbers its records
 	}
-	var last int64
+	last := mark
 	for _, identity := range carried {
 		last = max(last, identity.RecordID)
 	}
