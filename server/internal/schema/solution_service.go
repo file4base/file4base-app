@@ -2145,7 +2145,7 @@ func (s *Service) WriteDatabaseData(ctx context.Context, dbName string, w io.Wri
 		if err := enc.EncodeString(tbl.Name); err != nil {
 			return err
 		}
-		if count > math.MaxUint32 {
+		if int64(count) > math.MaxUint32 {
 			return fmt.Errorf("%s has more records than a backup can hold", tbl.Name)
 		}
 		if err := enc.EncodeArrayLen(count); err != nil {
