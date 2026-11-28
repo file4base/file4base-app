@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -809,6 +810,11 @@ func TestSQLite_OpeningChecksTheFileItsStorage(t *testing.T) {
 // A pool opened on a database does not open a connection on another file
 // created under its name after a drop.
 func TestSQLite_PoolRefusesAReplacedFile(t *testing.T) {
+	// A pool holds its file open only on Linux (sqlite_pin_linux.go): elsewhere
+	// a replaced file is told only by its inode, which the file system may reuse.
+	if runtime.GOOS != "linux" {
+		t.Skip("a pool pins its file only on Linux")
+	}
 	dir := t.TempDir()
 	ctx := context.Background()
 	path := filepath.Join(dir, "sales"+SQLiteFileExtension)

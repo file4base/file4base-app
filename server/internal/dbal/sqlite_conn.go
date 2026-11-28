@@ -163,6 +163,9 @@ func openSQLite(ctx context.Context, path string) (*sql.DB, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("sqlite database %s: %w", path, err)
 	}
+	if err := checkSQLiteFileName(path); err != nil {
+		return nil, err
+	}
 	// The -wal and -shm files are made in the file's directory.
 	for _, p := range []string{path, filepath.Dir(path)} {
 		if err := CheckSQLiteStorage(p); err != nil {
@@ -185,6 +188,24 @@ func openSQLite(ctx context.Context, path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("sqlite database %s: %w", path, err)
 	}
 	return db, nil
+}
+
+// checkSQLiteFileName refuses a file that is not under exactly the name its
+// database has. On a file system that ignores case (the default of macOS),
+// "other.sqlite" opens "Other.sqlite", which is another database's file:
+// database names are lower case, so that file is none of this server's.
+func checkSQLiteFileName(path string) error {
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return fmt.Errorf("sqlite database %s: %w", path, err)
+	}
+	base := filepath.Base(path)
+	for _, e := range entries {
+		if e.Name() == base {
+			return nil
+		}
+	}
+	return fmt.Errorf("sqlite database %s: no file of exactly that name is in its directory", path)
 }
 
 // ensureWAL reads the journal mode and sets WAL when it is anything else,
