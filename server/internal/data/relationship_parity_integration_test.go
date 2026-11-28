@@ -344,9 +344,10 @@ func TestRelatedRows_SortedByAnUnstoredCalculation(t *testing.T) {
 		require.ErrorIs(t, err, data.ErrTooManyRelated, side)
 	}
 
-	// A found set is still never sorted by one.
-	_, err := data.NewService(p.a.driver).ListRows(ctx, "children", data.QueryOptions{SortBy: "score"})
-	require.ErrorIs(t, err, data.ErrUnstoredField)
+	// A found set is sorted by one too, once it is computed (#149).
+	sorted, err := data.NewService(p.a.driver).ListRows(ctx, "children", data.QueryOptions{SortBy: "score", SortAsc: true, Limit: 3})
+	require.NoError(t, err)
+	require.Len(t, sorted, 3)
 }
 
 // A table found without its creation order column is looked up again once
@@ -358,6 +359,9 @@ func TestCreationOrder_ColumnAddedElsewhereIsNoticed(t *testing.T) {
 	ctx, a, _ := twoSolutions(t, "xelsewhere", "xelsewhere_unused")
 	a.table(t, ctx, "later", [2]string{"label", "TEXT"})
 	dialect := a.driver.Dialect()
+	if dialect.Engine() == dbal.EngineSQLite {
+		t.Skip("SQLite numbers every table by its primary key, which cannot be dropped")
+	}
 	_, err := a.driver.DB().ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s",
 		dialect.QuoteIdentifier("later"), dialect.QuoteIdentifier(dbal.CreationOrderColumn)))
 	require.NoError(t, err)
@@ -388,6 +392,9 @@ func TestCreationOrder_ExistingTableIsUpgraded(t *testing.T) {
 	ctx, a, _ := twoSolutions(t, "xupgrade", "xupgrade_unused")
 	a.table(t, ctx, "older", [2]string{"label", "TEXT"})
 	dialect := a.driver.Dialect()
+	if dialect.Engine() == dbal.EngineSQLite {
+		t.Skip("SQLite numbers every table by its primary key, which cannot be dropped")
+	}
 	_, err := a.driver.DB().ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s",
 		dialect.QuoteIdentifier("older"), dialect.QuoteIdentifier(dbal.CreationOrderColumn)))
 	require.NoError(t, err)

@@ -738,7 +738,7 @@ func layoutObjects(def map[string]interface{}) map[string]map[string]interface{}
 func (s *Service) layoutDefinitions(ctx context.Context, q queryer, forUpdate bool) ([]*layoutDefinition, error) {
 	query := `SELECT id, name, definition FROM sys_layouts`
 	if forUpdate {
-		query += ` FOR UPDATE`
+		query += dbal.RowLockClause(s.driver.Dialect().Engine())
 	}
 	rows, err := q.QueryContext(ctx, query)
 	if err != nil {

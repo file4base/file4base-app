@@ -124,6 +124,10 @@ func sqliteDSN(path string) string {
 	// table of a million records takes 30% less.
 	q.Add("_pragma", fmt.Sprintf("threads(%d)", sqliteSortThreads))
 	q.Set("_txlock", "immediate")
+	// A double-quoted name that is not a column is an error, as on
+	// PostgreSQL and MariaDB, not a text value: a query on a column a table
+	// lacks must fail, which the record identity checks rely on.
+	q.Set("_dqs", "0")
 	// Times are written as "2006-01-02 15:04:05.999999999-07:00" in UTC, so
 	// the text of two instants sorts in time order.
 	q.Set("_time_format", "sqlite")

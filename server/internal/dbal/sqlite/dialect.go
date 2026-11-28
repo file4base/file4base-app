@@ -91,7 +91,8 @@ func (d *SQLiteDialect) BuildCreateTableSQL(def dbal.TableDefinition) (string, e
 		colDefs = append(colDefs, clause)
 	}
 	if def.CreationOrder {
-		colDefs = append(colDefs, fmt.Sprintf("%s %s", d.QuoteIdentifier(dbal.CreationOrderColumn), dbal.CreationOrderType(dbal.EngineSQLite)))
+		colDefs = append(colDefs, fmt.Sprintf("%s %s", d.QuoteIdentifier(dbal.CreationOrderColumn), dbal.CreationOrderType(dbal.EngineSQLite)),
+			fmt.Sprintf("%s %s", d.QuoteIdentifier(dbal.ModCountColumn), dbal.ModCountType))
 	}
 
 	return fmt.Sprintf("CREATE TABLE %s (\n  %s\n);",

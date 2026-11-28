@@ -7,6 +7,7 @@
 //	                    SQLite, the data directory
 //	F4B_TEST_DEV_DSN    DSN of the scratch database the package tests use;
 //	                    on SQLite, its file
+//	F4B_TEST_REQUIRE_DB set: a test that cannot reach its database fails (Unavailable)
 //
 // The defaults match the development stack in docker-compose.yml. SQLite
 // needs no service: by default each test process gets a data directory of
@@ -21,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/file4base/file4base-app/server/internal/dbal"
@@ -112,4 +114,16 @@ func sqliteDevFile() string {
 		}
 	})
 	return sqliteDevPath
+}
+
+// Unavailable ends a test that cannot reach its database. It skips the test,
+// unless F4B_TEST_REQUIRE_DB is set, as it is in CI: there a missing database
+// is a failure, so that a broken database service cannot turn the suite green
+// by skipping every integration test.
+func Unavailable(t testing.TB, args ...any) {
+	t.Helper()
+	if os.Getenv("F4B_TEST_REQUIRE_DB") != "" {
+		t.Fatal(args...)
+	}
+	t.Skip(args...)
 }
