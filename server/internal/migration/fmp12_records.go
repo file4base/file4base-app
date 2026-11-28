@@ -260,11 +260,17 @@ func populateDataRows(
 		report.Counts.ContainerCellsDetected += cStats.CellsDetected
 		report.Counts.ContainerFilesReconstructed += cStats.FilesReconstructed
 		report.Counts.ContainerFilesMissing += cStats.FilesMissing
+		report.Counts.ContainerFilesLost += cStats.FilesLost
 		for _, miss := range cStats.Missing {
 			detail := fmt.Sprintf("Container cell %s.%s (row %d) could not be migrated: %s", miss.Table, miss.Column, miss.RowNum, miss.Reason)
 			category := CategoryRejected
 			if miss.RefPath != "" {
 				detail = fmt.Sprintf("External container file %q referenced by %s.%s (row %d) is missing", miss.RefPath, miss.Table, miss.Column, miss.RowNum)
+			}
+			if miss.Lost {
+				category = CategoryManualActionRequired
+				detail = fmt.Sprintf("Container cell %s.%s (row %d) was migrated empty: its data is not in the file in full (%s). "+
+					"The rest of the record was migrated; insert the file again if it is still needed", miss.Table, miss.Column, miss.RowNum, miss.Reason)
 			}
 			if miss.ByReference {
 				category = CategoryUnsupported
