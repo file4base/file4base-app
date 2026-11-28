@@ -353,31 +353,32 @@ func TestRelatedRows_SortedByAnUnstoredCalculation(t *testing.T) {
 // A table found without its creation order column is looked up again once
 // that is no longer believed, so a column another server added is used.
 func TestCreationOrder_ColumnAddedElsewhereIsNoticed(t *testing.T) {
-	if testdb.Engine() == dbal.EngineSQLite {
-		t.Skip("SQLite tables are created with their creation order, which cannot be added to a table later (docs/specs/sqlite_engine.md, \"Test exceptions\")")
-	}
 	ctx, a, _ := twoSolutions(t, "xelsewhere", "xelsewhere_unused")
 	a.table(t, ctx, "later", [2]string{"label", "TEXT"})
 	dialect := a.driver.Dialect()
+	// On SQLite the creation order is the rowid, which a table can neither
+	// lose nor gain, so the column that comes and goes there is the
+	// modification count.
+	column, lookup, addSQL := dbal.CreationOrderColumn, data.HasCreationOrder, dbal.AddCreationOrderSQL
 	if dialect.Engine() == dbal.EngineSQLite {
-		t.Skip("SQLite numbers every table by its primary key, which cannot be dropped")
+		column, lookup, addSQL = dbal.ModCountColumn, data.HasModCount, dbal.AddModCountSQL
 	}
 	_, err := a.driver.DB().ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s",
-		dialect.QuoteIdentifier("later"), dialect.QuoteIdentifier(dbal.CreationOrderColumn)))
+		dialect.QuoteIdentifier("later"), dialect.QuoteIdentifier(column)))
 	require.NoError(t, err)
 	data.ForgetCreationOrder(a.driver.DB())
-	has, err := data.HasCreationOrder(ctx, a.driver, "later")
+	has, err := lookup(ctx, a.driver, "later")
 	require.NoError(t, err)
 	require.False(t, has)
 
-	_, err = a.driver.DB().ExecContext(ctx, dbal.AddCreationOrderSQL(dialect, "later", 0))
+	_, err = a.driver.DB().ExecContext(ctx, addSQL(dialect, "later", 0))
 	require.NoError(t, err)
-	has, err = data.HasCreationOrder(ctx, a.driver, "later")
+	has, err = lookup(ctx, a.driver, "later")
 	require.NoError(t, err)
 	assert.False(t, has, "a table found without the column is believed so for a while")
 
 	defer data.SetMissingCreationOrderTTL(0)()
-	has, err = data.HasCreationOrder(ctx, a.driver, "later")
+	has, err = lookup(ctx, a.driver, "later")
 	require.NoError(t, err)
 	assert.True(t, has, "and then looked up again, without the catalog upgrade forgetting it")
 }
@@ -386,17 +387,17 @@ func TestCreationOrder_ColumnAddedElsewhereIsNoticed(t *testing.T) {
 // the column when its catalog is brought up to date: the records it holds
 // are numbered in the order the engine reads them, the next ones after them.
 func TestCreationOrder_ExistingTableIsUpgraded(t *testing.T) {
-	if testdb.Engine() == dbal.EngineSQLite {
-		t.Skip("SQLite tables are created with their creation order, which cannot be added to a table later (docs/specs/sqlite_engine.md, \"Test exceptions\")")
-	}
 	ctx, a, _ := twoSolutions(t, "xupgrade", "xupgrade_unused")
 	a.table(t, ctx, "older", [2]string{"label", "TEXT"})
 	dialect := a.driver.Dialect()
+	// On SQLite the column that can be missing is the modification count (the
+	// creation order is the rowid); the records are then counted as none.
+	column, lookup := dbal.CreationOrderColumn, data.HasCreationOrder
 	if dialect.Engine() == dbal.EngineSQLite {
-		t.Skip("SQLite numbers every table by its primary key, which cannot be dropped")
+		column, lookup = dbal.ModCountColumn, data.HasModCount
 	}
 	_, err := a.driver.DB().ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s",
-		dialect.QuoteIdentifier("older"), dialect.QuoteIdentifier(dbal.CreationOrderColumn)))
+		dialect.QuoteIdentifier("older"), dialect.QuoteIdentifier(column)))
 	require.NoError(t, err)
 	data.ForgetCreationOrder(a.driver.DB())
 	svc := data.NewService(a.driver)
@@ -406,7 +407,7 @@ func TestCreationOrder_ExistingTableIsUpgraded(t *testing.T) {
 		require.NoError(t, err)
 		ids = append(ids, fmt.Sprint(row["id"]))
 	}
-	has, err := data.HasCreationOrder(ctx, a.driver, "older")
+	has, err := lookup(ctx, a.driver, "older")
 	require.NoError(t, err)
 	require.False(t, has)
 	rows, err := svc.ListRows(ctx, "older", data.QueryOptions{})
@@ -430,9 +431,14 @@ func TestCreationOrder_ExistingTableIsUpgraded(t *testing.T) {
 	assert.Equal(t, listed, exportedIDs(), "an export lists them as they are read, so a restore keeps their order")
 
 	require.NoError(t, a.schema.EnsureSystemTables(ctx))
-	has, err = data.HasCreationOrder(ctx, a.driver, "older")
+	has, err = lookup(ctx, a.driver, "older")
 	require.NoError(t, err)
 	require.True(t, has)
+	if dialect.Engine() == dbal.EngineSQLite {
+		var counted int64
+		require.NoError(t, a.driver.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM "older" WHERE "f4b$mod_count" <> 0`).Scan(&counted))
+		assert.Zero(t, counted, "an upgrade gives every record a count of none")
+	}
 	require.NoError(t, a.schema.EnsureSystemTables(ctx), "an upgraded catalog is only read")
 
 	newest, err := svc.InsertRow(ctx, "older", map[string]interface{}{"label": "newest"})
