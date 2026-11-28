@@ -397,6 +397,11 @@ type DatabaseDataBundle struct {
 	DatabaseName string                              `msgpack:"database_name"`
 	ExportedAt   time.Time                           `msgpack:"exported_at"`
 	TablesData   map[string][]map[string]interface{} `msgpack:"tables_data"`
+	// RecordIDMarks is, by table, the highest record ID its allocator had
+	// given when the file was written, deleted records included (#225). A
+	// restore moves the allocator at least that far, so a record ID is
+	// never given twice. Files written before it have none.
+	RecordIDMarks map[string]int64 `msgpack:"record_id_marks,omitempty"`
 }
 
 // ExportOptions describe a solution export. FileOptions and PageSetup are
@@ -2079,10 +2084,12 @@ func (s *Service) ExportDatabaseData(ctx context.Context, dbName string) ([]byte
 		return nil, fmt.Errorf("failed listing tables: %w", err)
 	}
 	tablesData := make(map[string][]map[string]interface{}, len(tables))
+	userTables := make([]TableMetadata, 0, len(tables))
 	for _, tbl := range tables {
 		if dbal.IsReservedTableName(tbl.Name) {
 			continue
 		}
+		userTables = append(userTables, tbl)
 		tableRows := make([]map[string]interface{}, 0)
 		if err := s.exportTableRows(ctx, tbl, func(row map[string]interface{}) error {
 			tableRows = append(tableRows, row)
@@ -2092,9 +2099,15 @@ func (s *Service) ExportDatabaseData(ctx context.Context, dbName string) ([]byte
 		}
 		tablesData[tbl.Name] = tableRows
 	}
+	// Read after the records, so a mark is never below an ID the file holds.
+	marks, err := s.recordIDMarks(ctx, userTables)
+	if err != nil {
+		return nil, err
+	}
 
 	return msgpack.Marshal(DatabaseDataBundle{
 		Format: DataFormat, Version: DataVersion, DatabaseName: dbName, ExportedAt: time.Now().UTC(), TablesData: tablesData,
+		RecordIDMarks: marks,
 	})
 }
 
@@ -2116,7 +2129,7 @@ func (s *Service) WriteDatabaseData(ctx context.Context, dbName string, w io.Wri
 	}
 	enc := msgpack.NewEncoder(w)
 	// The fields of DatabaseDataBundle, in its order.
-	if err := enc.EncodeMapLen(5); err != nil {
+	if err := enc.EncodeMapLen(6); err != nil {
 		return err
 	}
 	for _, kv := range []struct {
@@ -2164,7 +2177,32 @@ func (s *Service) WriteDatabaseData(ctx context.Context, dbName string, w io.Wri
 			return fmt.Errorf("the records of %s changed while they were read", tbl.Name)
 		}
 	}
-	return nil
+	// Read after the records, so a mark is never below an ID the file holds.
+	marks, err := s.recordIDMarks(ctx, userTables)
+	if err != nil {
+		return err
+	}
+	if err := enc.EncodeString("record_id_marks"); err != nil {
+		return err
+	}
+	return enc.Encode(marks)
+}
+
+// recordIDMarks reads, by table, the highest record ID each table's
+// allocator has given (data.LastRecordID), leaving out the tables not
+// numbered in creation order yet and those that have given none.
+func (s *Service) recordIDMarks(ctx context.Context, tables []TableMetadata) (map[string]int64, error) {
+	marks := map[string]int64{}
+	for _, tbl := range tables {
+		last, err := data.LastRecordID(ctx, s.driver, tbl.Name)
+		if err != nil {
+			return nil, err
+		}
+		if last > 0 {
+			marks[tbl.Name] = last
+		}
+	}
+	return marks, nil
 }
 
 // exportTableRows reads every record of a user table, as the data bundle
@@ -2339,6 +2377,11 @@ func (s *Service) ImportDatabaseData(ctx context.Context, file []byte) (*DataImp
 	if bundle.Format != DataFormat {
 		return nil, fmt.Errorf("%w: not a File4Base data file (format %q)", ErrInvalidBundle, bundle.Format)
 	}
+	for tableName, mark := range bundle.RecordIDMarks {
+		if mark < 0 || mark > dbal.MaxRecordIdentity {
+			return nil, fmt.Errorf("%w: the record ID mark of table %s must be between 0 and %d", ErrInvalidBundle, tableName, dbal.MaxRecordIdentity)
+		}
+	}
 
 	db := s.driver.DB()
 	dialect := s.driver.Dialect()
@@ -2478,7 +2521,7 @@ func (s *Service) ImportDatabaseData(ctx context.Context, file []byte) (*DataImp
 		}
 	}()
 	for _, tableName := range tableNames {
-		ids, moved, claim, err := s.restoredRecordIDs(ctx, tableName, identities[tableName])
+		ids, moved, claim, err := s.restoredRecordIDs(ctx, tableName, identities[tableName], bundle.RecordIDMarks[tableName])
 		if err != nil {
 			return nil, err
 		}
