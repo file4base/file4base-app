@@ -102,7 +102,8 @@ so the server can refuse it. It restricts that API, not the client: an account
 without `fmrest` still signs in to `/api/v1` with the same credentials, as a
 FileMaker account without `fmrest` still opens the file with FileMaker Pro.
 FileMaker grants it per privilege set; File4Base per role, which is coarser
-([#213](https://github.com/file4base/file4base-app/issues/213)).
+([#213](https://github.com/file4base/file4base-app/issues/213)); privilege sets
+as objects of their own are designed in [privilege_sets.md](privilege_sets.md).
 
 ## Account state and sessions
 
