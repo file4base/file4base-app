@@ -86,6 +86,9 @@ type SummaryCounts struct {
 	ContainerCellsDetected      int `json:"container_cells_detected,omitempty"`
 	ContainerFilesReconstructed int `json:"container_files_reconstructed,omitempty"`
 	ContainerFilesMissing       int `json:"container_files_missing,omitempty"`
+	// ContainerFilesLost counts the missing container cells migrated empty
+	// because the file no longer holds their data in full (#142).
+	ContainerFilesLost int `json:"container_files_lost,omitempty"`
 }
 
 // ConversionReport is the deterministic preflight and post-import audit report
