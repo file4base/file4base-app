@@ -6,13 +6,9 @@ import (
 	"strings"
 
 	"github.com/file4base/file4base-app/server/internal/auth"
+	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/schema"
 )
-
-// serverAccountIDPrefix marks the local mirror of a server account (#187).
-// TODO(#211): server accounts are refused at the Data API until the account
-// design note decides how they reach it.
-const serverAccountIDPrefix = "srv-"
 
 // dataAPIContainer is the client kind Server Tools lists Data API sessions
 // under.
@@ -93,6 +89,21 @@ func (h *Handler) login(w http.ResponseWriter, req *request) {
 		writeError(w, engineError("-1"))
 		return
 	}
+	if h.deps.ServerAccounts != nil && !strings.Contains(username, "@") && driver.Dialect().Engine() == dbal.EnginePostgres {
+		reaches, err := h.deps.ServerAccounts.ServerAccountReaches(ctx, username, database)
+		if err != nil {
+			writeError(w, engineError("-1"))
+			return
+		}
+		if reaches {
+			if h.deps.Throttle != nil {
+				h.deps.Throttle.Fail(key)
+			}
+			schema.BurnPasswordCheck(password)
+			writeError(w, engineError("212"))
+			return
+		}
+	}
 	user, err := svc.Authenticate(ctx, username, password)
 	if err != nil {
 		// As at the /api/v1 sign-in, a missing second factor does not count
@@ -107,7 +118,10 @@ func (h *Handler) login(w http.ResponseWriter, req *request) {
 	if h.deps.Throttle != nil {
 		h.deps.Throttle.Succeed(key)
 	}
-	if strings.HasPrefix(user.ID, serverAccountIDPrefix) {
+	// TODO(#211): server accounts are refused at the Data API until it
+	// enforces their grants. schema.Authenticate already refuses their rows;
+	// this keeps the refusal explicit.
+	if schema.IsServerAccountMirror(user.ID) {
 		writeError(w, engineError("212"))
 		return
 	}
