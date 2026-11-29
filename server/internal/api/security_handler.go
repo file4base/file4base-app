@@ -183,6 +183,13 @@ func loginThrottleKey(database, username string, r *http.Request, resolver *clie
 	return auth.LoginThrottleKey(database, username, ip)
 }
 
+// serverAccountThrottleKey is the throttle key of a server account's sign-in
+// attempt; see auth.ServerAccountThrottleKey.
+func serverAccountThrottleKey(username string, r *http.Request, resolver *clientip.Resolver) string {
+	ip, _, _ := extractClientSessionMeta(r, resolver)
+	return auth.ServerAccountThrottleKey(username, ip)
+}
+
 // writeLockedOut refuses an attempt that is currently locked out.
 func writeLockedOut(w http.ResponseWriter, r *http.Request, retryAfter time.Duration) {
 	secs := int(retryAfter.Seconds())
@@ -351,17 +358,20 @@ func (h *SecurityHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	throttleKey := loginThrottleKey(dbName, req.Username, r, h.clientIP)
-	if ok, retryAfter := h.throttle.Allow(throttleKey); !ok {
-		writeLockedOut(w, r, retryAfter)
-		return
-	}
-
 	isServer, err := h.takesServerAccountPath(r.Context(), req.Username, dbName, driver)
 	if err != nil {
 		writeServerAccountsUnavailable(w, r)
 		return
 	}
+	throttleKey := loginThrottleKey(dbName, req.Username, r, h.clientIP)
+	if isServer {
+		throttleKey = serverAccountThrottleKey(req.Username, r, h.clientIP)
+	}
+	if ok, retryAfter := h.throttle.Allow(throttleKey); !ok {
+		writeLockedOut(w, r, retryAfter)
+		return
+	}
+
 	if isServer {
 		h.signInServerAccount(w, r, dbName, driver, svc, throttleKey, req.Username, req.Password)
 		return

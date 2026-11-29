@@ -3,10 +3,13 @@ package api_test
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/file4base/file4base-app/server/internal/api"
+	"github.com/file4base/file4base-app/server/internal/auth"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/testdb"
 )
@@ -265,4 +268,29 @@ func TestServerAccountLogin_OtherEnginesKeepTheirAccounts(t *testing.T) {
 	assert.False(t, reply.User.ServerAccount)
 	code, _ = signIn(t, s, s.aliceDB, "alice", "server-alice-1")
 	assert.Equal(t, http.StatusUnauthorized, code)
+}
+
+// #190, point 4: a server account's failed sign-ins count once for the whole
+// server, by name and client address, not once per database it reaches.
+func TestServerAccountLogin_ThrottleIsServerWide(t *testing.T) {
+	requireServerAccountSignIn(t)
+	s := newServerToolsHarnessWith(t, true, func(o *api.Options) {
+		o.LoginThrottle = auth.NewLoginThrottle(3, time.Hour, time.Hour)
+	})
+	createServerAccount(t, s, map[string]interface{}{
+		"name": "clerk", "password": "clerk-pass-1", "all_databases": true,
+	})
+
+	code, _ := signIn(t, s, s.aliceDB, "clerk", "wrong-1")
+	assert.Equal(t, http.StatusUnauthorized, code)
+	code, _ = signIn(t, s, s.bobDB, "clerk", "wrong-2")
+	assert.Equal(t, http.StatusUnauthorized, code)
+	code, _ = signIn(t, s, s.adminDB, "clerk", "wrong-3")
+	assert.Equal(t, http.StatusTooManyRequests, code, "the third failure, on a third database, locks the account out")
+	code, _ = signIn(t, s, s.aliceDB, "clerk", "clerk-pass-1")
+	assert.Equal(t, http.StatusTooManyRequests, code, "on every database")
+
+	// The database accounts keep their own counters.
+	code, _ = signIn(t, s, s.bobDB, "bob", "bob-pass-1")
+	assert.Equal(t, http.StatusOK, code)
 }
