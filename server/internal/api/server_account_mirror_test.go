@@ -94,3 +94,67 @@ func TestServerAccountMirror_DatabaseOwnerCannotBecomeSuperOwner(t *testing.T) {
 	code, _ = signIn(t, s, s.aliceDB, "root3", "forged-pass-1")
 	assert.Equal(t, http.StatusUnauthorized, code)
 }
+
+// #190, finding 2 (and the MFA point of finding 3): nothing in a database
+// changes a server account's row, neither the account itself nor an owner of
+// the database. The account cannot set itself a password the control store
+// knows nothing of, so deleting it leaves nothing that signs in.
+func TestServerAccountMirror_SecurityChangesAreRefused(t *testing.T) {
+	requireServerAccountSignIn(t)
+	s := newServerToolsHarness(t, true)
+	createServerAccount(t, s, map[string]interface{}{
+		"name": "clerk", "password": "clerk-pass-1", "databases": []string{s.aliceDB},
+	})
+	code, reply := signIn(t, s, s.aliceDB, "clerk", "clerk-pass-1")
+	require.Equal(t, http.StatusOK, code)
+	id := s.mirrorOf(s.aliceDB, "clerk").ID
+	users := "/api/v1/security/users/" + id
+
+	refused := func(method, path, token string, body interface{}) {
+		t.Helper()
+		var problem struct {
+			Code string `json:"code"`
+		}
+		rec := s.do(method, path, token, body, &problem)
+		assert.Equal(t, http.StatusConflict, rec.Code, "%s %s: %s", method, path, rec.Body.String())
+		assert.Equal(t, "server_account_managed", problem.Code, "%s %s", method, path)
+	}
+
+	// The account itself: no password of its own, no second factor.
+	refused(http.MethodPut, users, reply.Token, map[string]string{"password": "self-pass-1", "current_password": "clerk-pass-1"})
+	refused(http.MethodPost, users+"/mfa/setup", reply.Token, nil)
+
+	// The owner of the database: none of the account's security.
+	refused(http.MethodPut, users, s.aliceToken, map[string]string{"password": "owner-pass-1"})
+	refused(http.MethodPut, users, s.aliceToken, map[string]string{"role": "owner"})
+	refused(http.MethodPut, users, s.aliceToken, map[string]interface{}{"is_active": false})
+	refused(http.MethodPut, users+"/permissions", s.aliceToken, map[string]interface{}{"permissions": []interface{}{}})
+	refused(http.MethodPut, users+"/table-permissions", s.aliceToken, map[string]interface{}{"permissions": []interface{}{}})
+	refused(http.MethodPost, users+"/mfa/setup", s.aliceToken, nil)
+	refused(http.MethodPost, users+"/mfa/enable", s.aliceToken, map[string]string{"code": "000000"})
+	refused(http.MethodPost, users+"/mfa/disable", s.aliceToken, nil)
+	refused(http.MethodDelete, users, s.aliceToken, nil)
+
+	// A server super-owner signed in to the database cannot flag it either.
+	createServerAccount(t, s, map[string]interface{}{
+		"name": "root3", "password": "root3-pass-1", "super_owner": true, "all_databases": true,
+	})
+	_, root := signIn(t, s, s.aliceDB, "root3", "root3-pass-1")
+	require.NotEmpty(t, root.Token)
+	refused(http.MethodPut, users+"/super-owner", root.Token, map[string]bool{"super_owner": true})
+
+	// Reading the row is still allowed, and the session still works.
+	rec := s.do(http.MethodGet, users+"/permissions", s.aliceToken, nil, nil)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = s.do(http.MethodGet, "/api/v1/auth/session", reply.Token, nil, nil)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// Deleted, the account leaves a row that takes no password, the old one
+	// or the one it tried to set.
+	rec = s.do(http.MethodDelete, "/api/v1/server/accounts/clerk", s.adminToken, nil, nil)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	for _, password := range []string{"clerk-pass-1", "self-pass-1", "owner-pass-1"} {
+		code, _ = signIn(t, s, s.aliceDB, "clerk", password)
+		assert.Equal(t, http.StatusUnauthorized, code, password)
+	}
+}

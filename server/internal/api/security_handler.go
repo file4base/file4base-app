@@ -116,6 +116,47 @@ func (h *SecurityHandler) guardSuperOwnerTarget(w http.ResponseWriter, r *http.R
 	return false
 }
 
+// errServerAccountManaged is the reason a change to a server account's row
+// is refused: the account is managed in the control store, by the server's
+// administrators, and its row in a database is an identity only.
+const errServerAccountManaged = "this account is a server account: its password, role, status, second factor, super-owner flag and permissions are managed in Server Tools, not in the database"
+
+// refuseServerAccountRow answers 409 server_account_managed when id is the
+// row of a server account, and reports whether it did. Neither a database
+// owner nor the account itself changes such a row (#190, findings 1 and 2):
+// a password set on it would be a credential the control store knows
+// nothing of, and a role or flag on it would be read as one.
+func refuseServerAccountRow(w http.ResponseWriter, r *http.Request, id string) bool {
+	if !schema.IsServerAccountMirror(id) {
+		return false
+	}
+	writeCodedProblem(w, r, http.StatusConflict, "Server Account", errServerAccountManaged, "server_account_managed")
+	return true
+}
+
+// codedProblem is a problem with a stable machine-readable code.
+type codedProblem struct {
+	telemetry.ProblemDetails
+	Code string `json:"code"`
+}
+
+// writeCodedProblem writes an RFC 9457 problem that carries a code.
+func writeCodedProblem(w http.ResponseWriter, r *http.Request, status int, title, detail, code string) {
+	w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(codedProblem{
+		ProblemDetails: telemetry.ProblemDetails{
+			Type:     telemetry.DefaultTypeForStatus(status),
+			Title:    title,
+			Status:   status,
+			Detail:   detail,
+			Instance: r.URL.Path,
+			TraceID:  telemetry.TraceIDFromContext(r.Context()),
+		},
+		Code: code,
+	})
+}
+
 // DefaultLoginThrottle locks a database+username+client out for 15 minutes
 // after 10 failed password checks in a row (a 15-minute window forgets
 // earlier failures). FILE4BASE_LOGIN_MAX_ATTEMPTS=0 disables it.
@@ -511,6 +552,9 @@ type UpdateUserRequest struct {
 
 func (h *SecurityHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if refuseServerAccountRow(w, r, id) {
+		return
+	}
 	var req UpdateUserRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Invalid JSON", "Request body contains invalid JSON format")
@@ -631,6 +675,9 @@ type SetSuperOwnerRequest struct {
 // at once.
 func (h *SecurityHandler) SetSuperOwner(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if refuseServerAccountRow(w, r, id) {
+		return
+	}
 	var req SetSuperOwnerRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Invalid JSON", "Request body contains invalid JSON format")
@@ -674,6 +721,9 @@ func (h *SecurityHandler) SetSuperOwner(w http.ResponseWriter, r *http.Request) 
 
 func (h *SecurityHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if refuseServerAccountRow(w, r, id) {
+		return
+	}
 	sess := currentSession(r)
 	svc := schemaService(r)
 
@@ -728,6 +778,9 @@ type SetPermissionsRequest struct {
 
 func (h *SecurityHandler) SetUserPermissions(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if refuseServerAccountRow(w, r, id) {
+		return
+	}
 	var req SetPermissionsRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Invalid JSON", "Request body contains invalid JSON format")
@@ -774,6 +827,9 @@ type SetTablePermissionsRequest struct {
 
 func (h *SecurityHandler) SetUserTablePermissions(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if refuseServerAccountRow(w, r, id) {
+		return
+	}
 	var req SetTablePermissionsRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Invalid JSON", "Request body contains invalid JSON format")
@@ -851,6 +907,12 @@ func (h *SecurityHandler) SetRolePrivileges(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *SecurityHandler) canManageUserMFA(w http.ResponseWriter, r *http.Request, targetID string) (*schema.UserMetadata, bool) {
+	// A server account's second factor belongs to the control store, which
+	// does not ask for one yet: a code enrolled on its row would never be
+	// checked (#190, 3).
+	if refuseServerAccountRow(w, r, targetID) {
+		return nil, false
+	}
 	sess := currentSession(r)
 	svc := schemaService(r)
 	target, err := svc.GetUser(r.Context(), targetID)
