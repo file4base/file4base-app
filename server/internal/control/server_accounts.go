@@ -359,6 +359,10 @@ func (s *Store) DeleteServerAccount(ctx context.Context, name string) error {
 	return tx.Commit()
 }
 
+// afterServerAccountPasswordCheck lets a test change the store between the
+// password check and the read of the account.
+var afterServerAccountPasswordCheck func()
+
 // AuthenticateServerAccount checks a name and password. An unknown name costs
 // the same bcrypt comparison as a wrong password, and every failure, including a
 // disabled account, returns ErrInvalidCredentials. The account's revision is
@@ -371,11 +375,11 @@ func (s *Store) AuthenticateServerAccount(ctx context.Context, name, password st
 		burnServerAccountCheck(password)
 		return nil, ErrInvalidCredentials
 	}
-	var hash string
+	var id, hash string
 	var active int
 	var revision int64
 	err = s.db.QueryRowContext(ctx,
-		`SELECT password_hash, is_active, revision FROM server_accounts WHERE name_key = ?`, key).Scan(&hash, &active, &revision)
+		`SELECT id, password_hash, is_active, revision FROM server_accounts WHERE name_key = ?`, key).Scan(&id, &hash, &active, &revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		burnServerAccountCheck(password)
 		return nil, ErrInvalidCredentials
@@ -389,9 +393,20 @@ func (s *Store) AuthenticateServerAccount(ctx context.Context, name, password st
 	if active == 0 {
 		return nil, ErrInvalidCredentials
 	}
+	if afterServerAccountPasswordCheck != nil {
+		afterServerAccountPasswordCheck()
+	}
 	acc, err := s.loadServerAccount(ctx, s.db, key)
+	if errors.Is(err, ErrServerAccountNotFound) {
+		return nil, ErrInvalidCredentials
+	}
 	if err != nil {
 		return nil, err
+	}
+	// Deleted and created again under the name since the password was
+	// checked: that password is not the new account's.
+	if acc.ID != id {
+		return nil, ErrInvalidCredentials
 	}
 	acc.Revision = revision
 	return acc, nil

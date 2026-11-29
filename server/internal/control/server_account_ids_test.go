@@ -229,3 +229,27 @@ func TestServerAccount_NameFitsTheDatabaseRow(t *testing.T) {
 	assert.ErrorIs(t, store.CreateServerAccount(ctx, strings.Repeat("é", 33), "pw-1", "user", false, true, nil),
 		ErrInvalidServerAccountName)
 }
+
+// Fable review: an account deleted and created again under its name between
+// the password check and the read of the account is another account. The
+// sign-in fails, rather than open a session of the new account (whose
+// revision may equal the old one's) with the old account's password.
+func TestServerAccount_SignInIsTheAccountWhosePasswordWasChecked(t *testing.T) {
+	ctx := context.Background()
+	store := newServerAccountStore(t)
+	require.NoError(t, store.CreateServerAccount(ctx, "clerk", "old-pass-1", "user", false, true, nil))
+
+	afterServerAccountPasswordCheck = func() {
+		afterServerAccountPasswordCheck = nil
+		require.NoError(t, store.DeleteServerAccount(ctx, "clerk"))
+		require.NoError(t, store.CreateServerAccount(ctx, "clerk", "new-pass-1", "owner", false, true, nil))
+	}
+	t.Cleanup(func() { afterServerAccountPasswordCheck = nil })
+
+	_, err := store.AuthenticateServerAccount(ctx, "clerk", "old-pass-1")
+	require.ErrorIs(t, err, ErrInvalidCredentials)
+
+	acc, err := store.AuthenticateServerAccount(ctx, "clerk", "new-pass-1")
+	require.NoError(t, err)
+	assert.Equal(t, "owner", acc.Role)
+}
