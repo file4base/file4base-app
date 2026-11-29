@@ -451,6 +451,13 @@ func (h *SolutionHandler) DeleteDatabase(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// Server accounts lose the database before it is dropped: if that
+	// fails, the database stays, rather than its name staying in their scope
+	// for a database created later under it.
+	if err := h.opts.ControlStore.RemoveFromServerAccountScopes(r.Context(), name); err != nil {
+		writeServerAccountsUnavailable(w, r)
+		return
+	}
 	if err := h.dbMgr.DropDatabase(r.Context(), name); err != nil {
 		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Database Deletion Error", err.Error())
 		return

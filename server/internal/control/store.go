@@ -341,6 +341,40 @@ func (s *Store) ListProjects(ctx context.Context) ([]ProjectRecord, error) {
 	return out, rows.Err()
 }
 
+// RemoveFromServerAccountScopes takes a database out of every server
+// account's scope. It runs before the database is dropped, so that a failure
+// stops the drop rather than leave the scope behind: a database created later
+// under the name is not the old accounts' (#190, 3).
+func (s *Store) RemoveFromServerAccountScopes(ctx context.Context, databaseName string) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := removeFromServerAccountScopes(ctx, tx, strings.TrimSpace(databaseName)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// removeFromServerAccountScopes raises the revision of the accounts listing
+// the database first, which ends their sessions there, then removes it.
+func removeFromServerAccountScopes(ctx context.Context, tx *sql.Tx, dbName string) error {
+	for _, q := range []string{
+		`UPDATE server_accounts SET revision = revision + 1
+			WHERE name_key IN (SELECT name_key FROM server_account_databases WHERE database_name = ?)`,
+		`DELETE FROM server_account_databases WHERE database_name = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, dbName); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // DeleteProject removes a project and all its associated users and permissions from the control store.
 func (s *Store) DeleteProject(ctx context.Context, databaseName string) error {
 	if s == nil || s.db == nil {
@@ -353,6 +387,9 @@ func (s *Store) DeleteProject(ctx context.Context, databaseName string) error {
 	}
 	defer tx.Rollback()
 
+	if err := removeFromServerAccountScopes(ctx, tx, dbName); err != nil {
+		return err
+	}
 	for _, q := range []string{
 		`DELETE FROM project_table_permissions WHERE database_name = ?`,
 		`DELETE FROM project_layout_permissions WHERE database_name = ?`,
@@ -360,12 +397,6 @@ func (s *Store) DeleteProject(ctx context.Context, databaseName string) error {
 		// The server-wide SMTP profile is stored under the empty name.
 		`DELETE FROM mail_profiles WHERE database_name = ? AND database_name <> ''`,
 		`DELETE FROM mail_server_profile_grants WHERE database_name = ?`,
-		// Server accounts lose the dropped database from their scope, so a
-		// database created later under the name is not theirs (#190, 3);
-		// their revision rises first, which ends their sessions there.
-		`UPDATE server_accounts SET revision = revision + 1
-			WHERE name_key IN (SELECT name_key FROM server_account_databases WHERE database_name = ?)`,
-		`DELETE FROM server_account_databases WHERE database_name = ?`,
 		`DELETE FROM projects WHERE database_name = ?`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, dbName); err != nil {
