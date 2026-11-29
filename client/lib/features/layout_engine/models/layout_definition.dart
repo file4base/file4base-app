@@ -1,6 +1,15 @@
 import 'dart:math' as math;
 
 import 'package:file4base_client/features/layout_engine/models/chart_definition.dart';
+
+/// The keys of [json] a model does not read, kept as they were so that saving
+/// a layout never drops what the server, a migration or another version of
+/// File4Base stored in it.
+Map<String, dynamic> unknownKeys(Map<String, dynamic> json, Set<String> known) => {
+      for (final e in json.entries)
+        if (!known.contains(e.key)) e.key: e.value,
+    };
+
 /// The kinds of band a layout is divided into (#32).
 ///
 /// A report is these parts in order: the header, a leading grand summary, then
@@ -56,6 +65,7 @@ class LayoutPartModel {
     required this.height,
     this.breakField,
     this.fillColor,
+    this.extra = const {},
   });
 
   factory LayoutPartModel.fromJson(Map<String, dynamic> json) {
@@ -65,8 +75,15 @@ class LayoutPartModel {
       height: (json['height'] as num?)?.toDouble() ?? 120.0,
       breakField: json['break_field'] as String?,
       fillColor: json['fill_color'] as String?,
+      extra: unknownKeys(json, _knownKeys),
     );
   }
+
+  static const _knownKeys = {'id', 'type', 'height', 'break_field', 'fill_color'};
+
+  /// Every other key of the stored part, kept as it was read.
+  final Map<String, dynamic> extra;
+
   final String id;
 
   /// One of [LayoutPartType]. Older layouts may also hold `top_navigation` or
@@ -84,6 +101,7 @@ class LayoutPartModel {
   final String? fillColor;
 
   Map<String, dynamic> toJson() => {
+        ...extra,
         'id': id,
         'type': type,
         'height': height,
@@ -106,6 +124,7 @@ class LayoutPartModel {
       height: height ?? this.height,
       breakField: clearBreakField ? null : (breakField ?? this.breakField),
       fillColor: clearFillColor ? null : (fillColor ?? this.fillColor),
+      extra: extra,
     );
   }
 
@@ -172,6 +191,8 @@ class FieldBindingModel {
     this.placeholder,
     this.unresolvedRelationship = false,
     this.missing = false,
+    this.occurrencePath = const [],
+    this.extra = const {},
   });
 
   factory FieldBindingModel.fromJson(Map<String, dynamic> json) {
@@ -192,8 +213,26 @@ class FieldBindingModel {
       placeholder: json['placeholder'] as String?,
       unresolvedRelationship: json['unresolved_relationship'] as bool? ?? false,
       missing: json['missing'] as bool? ?? false,
+      occurrencePath: json['occurrence_path'] is List
+          ? [for (final o in json['occurrence_path'] as List) if (o is String && o.isNotEmpty) o]
+          : const [],
+      extra: unknownKeys(json, _knownKeys),
     );
   }
+
+  static const _knownKeys = {
+    'table_occurrence', 'relationship_id', 'relationship_side', 'field_name', 'control_style',
+    'value_list_id', 'allow_browse_entry', 'allow_find_entry', 'repetitions_shown', 'first_repetition',
+    'repetition_orientation', 'placeholder', 'unresolved_relationship', 'missing', 'occurrence_path',
+  };
+
+  /// Every other key of the stored binding, kept as it was read, such as
+  /// `concealed` (the field shows its value masked, as a password).
+  final Map<String, dynamic> extra;
+
+  /// True when the field's value is shown masked, as FileMaker's "Conceal".
+  bool get concealed => extra['concealed'] == true;
+
   /// The table occurrence the field is read from. Null, or the layout's own
   /// occurrence, means the record in hand; any other occurrence makes this a
   /// **related field**, read through [relationshipId] (#36).
@@ -236,10 +275,24 @@ class FieldBindingModel {
   /// The text the control shows while it is empty.
   final String? placeholder;
 
-  /// True when the field was read, in FileMaker, through more than one
-  /// relationship: File4Base follows one, so the field is shown as
-  /// unavailable rather than read from a column of the wrong record.
+  /// True when, in FileMaker, no relationship joined the field's occurrence
+  /// to the layout's: the field is shown as unavailable rather than read
+  /// from a column of the wrong record.
   final bool unresolvedRelationship;
+
+  /// For a field of an occurrence several relationships away from the
+  /// layout's, the occurrences reached in turn, by name, the last being
+  /// [tableOccurrence]: the first record at the end of the chain is shown
+  /// and edited, as FileMaker does in an anchor–buoy graph. Empty for a
+  /// field of the record in hand or one relationship away.
+  final List<String> occurrencePath;
+
+  /// True when the field is read along [occurrencePath].
+  bool get isAlongPath => occurrencePath.isNotEmpty && !isRelated;
+
+  /// True when the field shows a record other than the one in hand: one
+  /// relationship away, or several.
+  bool get readsRelated => isRelated || isAlongPath;
 
   /// True when the field is not in the imported tables.
   final bool missing;
@@ -255,7 +308,7 @@ class FieldBindingModel {
   /// says nothing to a reader, so the bare field name is used instead.
   String get qualifiedName {
     final occurrence = tableOccurrence ?? '';
-    if (!isRelated || occurrence.isEmpty || _looksLikeId(occurrence)) return fieldName;
+    if (!(isRelated || isAlongPath) || occurrence.isEmpty || _looksLikeId(occurrence)) return fieldName;
     return '$occurrence::$fieldName';
   }
 
@@ -305,9 +358,12 @@ class FieldBindingModel {
         // Choosing another field or relationship settles what was unreachable.
         unresolvedRelationship: fieldName == null && relationshipId == null && !clearRelationship && unresolvedRelationship,
         missing: fieldName == null && missing,
+        occurrencePath: clearRelationship || relationshipId != null ? const [] : occurrencePath,
+        extra: extra,
       );
 
   Map<String, dynamic> toJson() => {
+        ...extra,
         if (tableOccurrence != null) 'table_occurrence': tableOccurrence,
         if (relationshipId != null) 'relationship_id': relationshipId,
         if (relationshipSide != null) 'relationship_side': relationshipSide,
@@ -322,6 +378,7 @@ class FieldBindingModel {
         if (placeholder != null) 'placeholder': placeholder,
         if (unresolvedRelationship) 'unresolved_relationship': true,
         if (missing) 'missing': true,
+        if (occurrencePath.isNotEmpty) 'occurrence_path': occurrencePath,
       };
 
   /// How many repetitions an object bound to a field with [maxRepetitions]
@@ -358,6 +415,7 @@ class ConditionalFormatRule {
     this.bold = false,
     this.italic = false,
     this.underline = false,
+    this.extra = const {},
   });
 
   factory ConditionalFormatRule.fromJson(Map<String, dynamic> json) {
@@ -369,9 +427,21 @@ class ConditionalFormatRule {
       bold: json['bold'] as bool? ?? false,
       italic: json['italic'] as bool? ?? false,
       underline: json['underline'] as bool? ?? false,
+      extra: unknownKeys(json, _knownKeys),
     );
   }
-  /// One of `<`, `<=`, `=`, `!=`, `>=`, `>`, `contains`, `is_empty`, `is_not_empty`.
+
+  static const _knownKeys = {'operator', 'value', 'text_color', 'fill_color', 'bold', 'italic', 'underline'};
+
+  /// Every other key of the stored rule, kept as it was read.
+  final Map<String, dynamic> extra;
+
+  /// One of `<`, `<=`, `=`, `!=`, `>=`, `>`, `contains`, `is_empty`,
+  /// `is_not_empty`, or `formula`: [value] is then a calculation, evaluated
+  /// by the server against the record shown, and the rule applies while it
+  /// is true (FileMaker's "Formula is").
+  bool get isFormula => operator == 'formula';
+
   final String operator;
   final String value;
   final String? textColor;
@@ -443,10 +513,12 @@ class ConditionalFormatRule {
       bold: bold ?? this.bold,
       italic: italic ?? this.italic,
       underline: underline ?? this.underline,
+      extra: extra,
     );
   }
 
   Map<String, dynamic> toJson() => {
+        ...extra,
         'operator': operator,
         'value': value,
         if (textColor != null) 'text_color': textColor,
@@ -485,6 +557,7 @@ class LayoutObjectStyle {
     this.dateFormat,
     this.timeFormat,
     this.conditionalRules = const [],
+    this.extra = const {},
   });
 
   factory LayoutObjectStyle.fromJson(Map<String, dynamic> json) {
@@ -526,8 +599,21 @@ class LayoutObjectStyle {
       dateFormat: json['date_format'] as String?,
       timeFormat: json['time_format'] as String?,
       conditionalRules: rules,
+      extra: unknownKeys(json, _knownKeys),
     );
   }
+
+  static const _knownKeys = {
+    'fill_color', 'border_color', 'border_width', 'corner_radius', 'font_family', 'font_size',
+    'font_weight', 'font_style', 'underline', 'strikethrough', 'text_case', 'text_color', 'text_align',
+    'line_spacing', 'indent_left', 'indent_right', 'first_line_indent', 'tab_stops_pt', 'number_format',
+    'decimal_places', 'currency_symbol', 'use_thousands_separator', 'date_format', 'time_format',
+    'conditional_rules',
+  };
+
+  /// Every other key of the stored style, kept as it was read.
+  final Map<String, dynamic> extra;
+
   final String? fillColor;
   final String? borderColor;
   final double borderWidth;
@@ -555,25 +641,43 @@ class LayoutObjectStyle {
   final List<ConditionalFormatRule> conditionalRules;
 
   /// Evaluates [conditionalRules] against [rawValue] and returns an effective
-  /// style with the matching rule's overrides applied.
-  LayoutObjectStyle effectiveForValue(Object? rawValue) {
-    if (conditionalRules.isEmpty) return this;
-    var effective = this;
-    for (final rule in conditionalRules) {
-      if (rule.matches(rawValue)) {
-        effective = effective.copyWith(
-          textColor: rule.textColor ?? effective.textColor,
-          fillColor: rule.fillColor ?? effective.fillColor,
-          fontWeight: rule.bold ? 'bold' : effective.fontWeight,
-          fontStyle: rule.italic ? 'italic' : effective.fontStyle,
-          underline: rule.underline ? true : effective.underline,
-        );
-      }
+  /// style with the matching rule's overrides applied. [formulaTrue] answers
+  /// whether the calculation of the rule at an index is true for the record
+  /// shown; without it a formula rule does not apply.
+  LayoutObjectStyle effectiveForValue(Object? rawValue, {bool Function(int index)? formulaTrue}) {
+    final look = conditionalLook(rawValue, formulaTrue: formulaTrue);
+    if (look == null) return this;
+    return copyWith(
+      textColor: look.textColor,
+      fillColor: look.fillColor,
+      fontWeight: look.bold ? 'bold' : null,
+      fontStyle: look.italic ? 'italic' : null,
+      underline: look.underline ? true : null,
+    );
+  }
+
+  /// What the rules of [conditionalRules] that apply give, as one rule: the
+  /// colours of the last that sets each, bold, italic or underlined when any
+  /// is. Null when none applies, so an object drawn its own way (a portal
+  /// row, a related field, a value list's control) changes only then.
+  ConditionalFormatRule? conditionalLook(Object? rawValue, {bool Function(int index)? formulaTrue}) {
+    ConditionalFormatRule? look;
+    for (final (i, rule) in conditionalRules.indexed) {
+      if (!(rule.isFormula ? (formulaTrue?.call(i) ?? false) : rule.matches(rawValue))) continue;
+      look = ConditionalFormatRule(
+        operator: 'formula',
+        textColor: rule.textColor ?? look?.textColor,
+        fillColor: rule.fillColor ?? look?.fillColor,
+        bold: rule.bold || (look?.bold ?? false),
+        italic: rule.italic || (look?.italic ?? false),
+        underline: rule.underline || (look?.underline ?? false),
+      );
     }
-    return effective;
+    return look;
   }
 
   Map<String, dynamic> toJson() => {
+        ...extra,
         if (fillColor != null) 'fill_color': fillColor,
         if (borderColor != null) 'border_color': borderColor,
         'border_width': borderWidth,
@@ -665,6 +769,7 @@ class LayoutObjectStyle {
       dateFormat: clearDateFormat ? null : (dateFormat ?? this.dateFormat),
       timeFormat: clearTimeFormat ? null : (timeFormat ?? this.timeFormat),
       conditionalRules: conditionalRules ?? this.conditionalRules,
+      extra: extra,
     );
   }
 }
@@ -806,6 +911,7 @@ class LayoutMediaModel {
     this.data,
     this.url,
     this.fit = 'contain',
+    this.extra = const {},
   });
 
   factory LayoutMediaModel.fromJson(Map<String, dynamic> json) {
@@ -816,8 +922,15 @@ class LayoutMediaModel {
       data: json['data'] as String?,
       url: json['url'] as String?,
       fit: json['fit'] as String? ?? 'contain',
+      extra: unknownKeys(json, _knownKeys),
     );
   }
+
+  static const _knownKeys = {'kind', 'name', 'mime_type', 'data', 'url', 'fit'};
+
+  /// Every other key of the stored media, kept as it was read.
+  final Map<String, dynamic> extra;
+
   final String kind; // 'image', 'pdf', 'video', 'audio', 'file'
   final String name;
   final String? mimeType;
@@ -828,6 +941,7 @@ class LayoutMediaModel {
   bool get isImage => kind == 'image';
 
   Map<String, dynamic> toJson() => {
+        ...extra,
         'kind': kind,
         'name': name,
         if (mimeType != null) 'mime_type': mimeType,
@@ -843,6 +957,7 @@ class LayoutMediaModel {
         data: data,
         url: url,
         fit: fit ?? this.fit,
+        extra: extra,
       );
 }
 
@@ -865,6 +980,9 @@ class PortalConfigModel {
     this.allowCreation = false,
     this.allowDeletion = false,
     this.sort = '',
+    this.filter = '',
+    this.occurrencePath = const [],
+    this.extra = const {},
   });
 
   factory PortalConfigModel.fromJson(Map<String, dynamic> json) {
@@ -879,8 +997,24 @@ class PortalConfigModel {
       allowCreation: json['allow_creation'] as bool? ?? false,
       allowDeletion: json['allow_deletion'] as bool? ?? false,
       sort: json['sort'] as String? ?? '',
+      filter: json['filter'] as String? ?? '',
+      occurrencePath: json['occurrence_path'] is List
+          ? [for (final o in json['occurrence_path'] as List) o.toString()]
+          : const [],
+      extra: unknownKeys(json, _knownKeys),
     );
   }
+
+  static const _knownKeys = {
+    'relationship_id', 'occurrence', 'relationship_side', 'initial_row', 'row_count', 'row_height',
+    'show_scroll_bar', 'allow_creation', 'allow_deletion', 'sort', 'filter', 'occurrence_path',
+  };
+
+  /// Every other key of the stored portal, kept as it was read: a migrated
+  /// portal's `sort_fields` (FileMaker's whole sort order, which [sort] can
+  /// only partly say) and `filter_problem` among them.
+  final Map<String, dynamic> extra;
+
   /// The relationship followed to reach the records the rows show.
   final String? relationshipId;
 
@@ -918,8 +1052,21 @@ class PortalConfigModel {
   /// `-fee_paid`). Empty means the relationship's own "Sort related records".
   final String sort;
 
+  /// A calculation evaluated from the portal's occurrence against each
+  /// related record: only the records it is true for are shown, as
+  /// FileMaker's "Filter portal records". Empty shows them all.
+  final String filter;
+
+  /// The occurrences reached in turn from the layout's when the portal's is
+  /// several relationships away (#26), the last being [occurrence]: the rows
+  /// are every record reached at the end. Empty when [relationshipId] says.
+  final List<String> occurrencePath;
+
+  /// True when the portal lists the records along [occurrencePath].
+  bool get isAlongPath => occurrencePath.isNotEmpty && !(relationshipId?.isNotEmpty ?? false);
+
   /// True when the portal knows which records to show.
-  bool get isBound => relationshipId != null && relationshipId!.isNotEmpty;
+  bool get isBound => (relationshipId != null && relationshipId!.isNotEmpty) || isAlongPath;
 
   /// The sort order to ask the server for, split into the fields it takes.
   List<String> get sortFields =>
@@ -933,6 +1080,7 @@ class PortalConfigModel {
   }
 
   Map<String, dynamic> toJson() => {
+        ...extra,
         if (relationshipId != null) 'relationship_id': relationshipId,
         if (occurrence != null) 'occurrence': occurrence,
         if (relationshipSide != null) 'relationship_side': relationshipSide,
@@ -943,6 +1091,8 @@ class PortalConfigModel {
         'allow_creation': allowCreation,
         'allow_deletion': allowDeletion,
         if (sort.isNotEmpty) 'sort': sort,
+        if (filter.isNotEmpty) 'filter': filter,
+        if (occurrencePath.isNotEmpty) 'occurrence_path': occurrencePath,
       };
 
   PortalConfigModel copyWith({
@@ -958,7 +1108,16 @@ class PortalConfigModel {
     bool? allowCreation,
     bool? allowDeletion,
     String? sort,
+    String? filter,
   }) {
+    // FileMaker's sort order no longer holds once the rows' records or their
+    // sort change, nor does a filter's problem once the filter does.
+    final rowsChanged = clearRelationship ||
+        (relationshipId != null && relationshipId != this.relationshipId) ||
+        (occurrence != null && occurrence != this.occurrence) ||
+        (relationshipSide != null && relationshipSide != this.relationshipSide);
+    final sortChanged = rowsChanged || (sort != null && sort != this.sort);
+    final filterChanged = rowsChanged || (filter != null && filter != this.filter);
     return PortalConfigModel(
       relationshipId: clearRelationship ? null : (relationshipId ?? this.relationshipId),
       occurrence: clearRelationship ? null : (occurrence ?? this.occurrence),
@@ -970,6 +1129,14 @@ class PortalConfigModel {
       allowCreation: allowCreation ?? this.allowCreation,
       allowDeletion: allowDeletion ?? this.allowDeletion,
       sort: sort ?? this.sort,
+      filter: filter ?? this.filter,
+      // Choosing a relationship, or none, replaces the path.
+      occurrencePath: clearRelationship || relationshipId != null ? const [] : occurrencePath,
+      extra: {
+        for (final e in extra.entries)
+          if (!(sortChanged && e.key == 'sort_fields') && !(filterChanged && e.key == 'filter_problem'))
+            e.key: e.value,
+      },
     );
   }
 }
@@ -997,6 +1164,12 @@ class LayoutObjectModel { // picture / document shown inside the object
     this.media,
     this.hideWhen,
     this.hideInFind = false,
+    this.tabs = const [],
+    this.defaultPanel = 0,
+    this.tabHeight,
+    this.panelControl,
+    this.panelIndex = 0,
+    this.extra = const {},
   });
 
   factory LayoutObjectModel.fromJson(Map<String, dynamic> json) {
@@ -1033,8 +1206,27 @@ class LayoutObjectModel { // picture / document shown inside the object
           : null,
       hideWhen: json['hide_when'] as String?,
       hideInFind: json['hide_in_find'] as bool? ?? false,
+      tabs: json['tabs'] is List ? [for (final t in json['tabs'] as List) t?.toString() ?? ''] : const [],
+      defaultPanel: (json['default_panel'] as num?)?.toInt() ?? 0,
+      tabHeight: (json['tab_height'] as num?)?.toDouble(),
+      panelControl: json['panel'] is Map ? (json['panel'] as Map)['control']?.toString() : null,
+      panelIndex: json['panel'] is Map ? ((json['panel'] as Map)['index'] as num?)?.toInt() ?? 0 : 0,
+      extra: unknownKeys(json, _knownKeys),
     );
   }
+
+  static const _knownKeys = {
+    'id', 'type', 'x', 'y', 'width', 'height', 'text', 'name', 'tooltip', 'field_binding', 'style',
+    'anchors', 'is_locked', 'portal_config', 'chart_config', 'action', 'tab_order', 'media', 'hide_when',
+    'hide_in_find', 'tabs', 'default_panel', 'tab_height', 'panel',
+  };
+
+  /// Every other key of the stored object, kept as it was read, such as
+  /// `portal`: the id of the portal whose rows the object is drawn in, or
+  /// `""` for none, which a migrated layout says because FileMaker nests a
+  /// portal's row objects in it rather than telling them by their bounds.
+  final Map<String, dynamic> extra;
+
   final String id;
   final String type; // 'field', 'label', 'button', 'button_bar', 'portal', 'tab_control', 'slide_control', 'popover_button', 'chart', 'web_viewer', 'rect', 'rounded_rect', 'oval', 'line', 'media'
   final double x;
@@ -1063,6 +1255,27 @@ class LayoutObjectModel { // picture / document shown inside the object
   /// Whether [hideWhen] applies in Find mode too.
   final bool hideInFind;
 
+  /// For a `tab_control` or `slide_control`, the label of each panel, in
+  /// order (a slide control's are empty).
+  final List<String> tabs;
+
+  /// For a tab or slide control, the panel in front when the layout opens;
+  /// for a popover button, -1: its popover, the objects on its panel 0, is
+  /// closed until the button is clicked.
+  final int defaultPanel;
+
+  /// For a tab control, the height of its row of tabs.
+  final double? tabHeight;
+
+  /// The id of the tab or slide control this object sits on a panel of, and
+  /// which panel ([panelIndex]): the object is shown only while that panel
+  /// is in front.
+  final String? panelControl;
+  final int panelIndex;
+
+  /// Tab and slide controls, which show one panel of objects at a time.
+  bool get isPanelControl => type == 'tab_control' || type == 'slide_control';
+
   /// Objects that take keyboard focus in Browse mode and so have a tab order.
   bool get isTabStop => type == 'field' || type == 'button' || type == 'popover_button';
 
@@ -1084,6 +1297,22 @@ class LayoutObjectModel { // picture / document shown inside the object
       other.right <= right &&
       other.bottom <= bottom;
 
+  /// The portal this object says it is a row object of, `""` for none, or
+  /// null when it does not say.
+  String? get portalId => extra['portal'] is String ? extra['portal'] as String : null;
+
+  /// True when this object is drawn in the rows of [portal]: it lies wholly
+  /// inside it, on the same panel, and does not say it is in another
+  /// portal or in none, as a migrated object lying over a portal it is not
+  /// part of does.
+  bool isRowObjectOf(LayoutObjectModel portal) =>
+      type != 'portal' &&
+      portal.contains(this) &&
+      // An object of another panel only overlaps the portal.
+      panelControl == portal.panelControl &&
+      panelIndex == portal.panelIndex &&
+      (portalId == null || portalId == portal.id);
+
   /// Objects that display their `text` (labels, buttons and drawn shapes).
   bool get hasEditableText =>
       type == 'label' || type == 'button' || type == 'popover_button' || isShape;
@@ -1091,6 +1320,7 @@ class LayoutObjectModel { // picture / document shown inside the object
   bool get isShape => type == 'rect' || type == 'rounded_rect' || type == 'oval';
 
   Map<String, dynamic> toJson() => {
+        ...extra,
         'id': id,
         'type': type,
         'x': x,
@@ -1111,6 +1341,10 @@ class LayoutObjectModel { // picture / document shown inside the object
         if (media != null) 'media': media!.toJson(),
         if (hideWhen != null) 'hide_when': hideWhen,
         if (hideInFind) 'hide_in_find': true,
+        if (tabs.isNotEmpty) 'tabs': tabs,
+        if (isPanelControl || defaultPanel != 0) 'default_panel': defaultPanel,
+        if (tabHeight != null) 'tab_height': tabHeight,
+        if (panelControl != null) 'panel': {'control': panelControl, 'index': panelIndex},
       };
 
   /// Copies the object. The `clear*` flags remove an optional value, which a
@@ -1141,7 +1375,15 @@ class LayoutObjectModel { // picture / document shown inside the object
     String? hideWhen,
     bool clearHideWhen = false,
     bool? hideInFind,
+    List<String>? tabs,
+    int? defaultPanel,
   }) {
+    // An object moved or resized is in the portal its new bounds put it in,
+    // as an object drawn in the designer is: what it said no longer holds.
+    final moved = (x != null && x != this.x) ||
+        (y != null && y != this.y) ||
+        (width != null && width != this.width) ||
+        (height != null && height != this.height);
     return LayoutObjectModel(
       id: id ?? this.id,
       type: type ?? this.type,
@@ -1163,8 +1405,43 @@ class LayoutObjectModel { // picture / document shown inside the object
       media: clearMedia ? null : (media ?? this.media),
       hideWhen: clearHideWhen ? null : (hideWhen ?? this.hideWhen),
       hideInFind: hideInFind ?? this.hideInFind,
+      tabs: tabs ?? this.tabs,
+      defaultPanel: defaultPanel ?? this.defaultPanel,
+      tabHeight: tabHeight,
+      panelControl: panelControl,
+      panelIndex: panelIndex,
+      extra: moved ? {for (final e in extra.entries) if (e.key != 'portal') e.key: e.value} : extra,
     );
   }
+}
+
+/// The ids of [objects] that sit on a panel of a tab or slide control that
+/// is not in front, or on a control that is itself not shown: [selected]
+/// gives the panel chosen for a control, by control id, and a control not
+/// in it shows its default panel. [hidden] are objects hidden by their
+/// condition, whose panels' objects are hidden with them.
+Set<String> objectsOffPanel(
+  Iterable<LayoutObjectModel> objects, {
+  Map<String, int> selected = const {},
+  Set<String> hidden = const {},
+}) {
+  final byId = {for (final o in objects) o.id: o};
+  final off = <String>{};
+  for (final o in byId.values) {
+    var current = o;
+    final seen = <String>{};
+    while (current.panelControl != null && seen.add(current.id)) {
+      final control = byId[current.panelControl];
+      if (control == null) break;
+      if (hidden.contains(control.id) ||
+          (selected[control.id] ?? control.defaultPanel) != current.panelIndex) {
+        off.add(o.id);
+        break;
+      }
+      current = control;
+    }
+  }
+  return off;
 }
 
 /// Effects played when a layout is shown in Browse mode.
@@ -1195,6 +1472,7 @@ class LayoutDefinitionModel {
     this.scriptTriggers = const [],
     this.transition = 'none',
     this.labelStock,
+    this.extra = const {},
   });
 
   /// First layout of a table: one row per field, labelled with the field's
@@ -1304,8 +1582,19 @@ class LayoutDefinitionModel {
       labelStock: json['label_stock'] is Map
           ? Map<String, dynamic>.from(json['label_stock'] as Map)
           : null,
+      extra: unknownKeys(json, _knownKeys),
     );
   }
+
+  static const _knownKeys = {
+    'id', 'name', 'table_occurrence', 'width', 'theme', 'default_view', 'date_order', 'parts', 'objects',
+    'background_color', 'background_image', 'on_layout_enter', 'on_layout_exit', 'script_triggers',
+    'transition', 'label_stock',
+  };
+
+  /// Every other key of the stored definition, kept as it was read.
+  final Map<String, dynamic> extra;
+
   final String id;
   final String name;
   final String tableOccurrence;
@@ -1568,6 +1857,7 @@ class LayoutDefinitionModel {
   List<String> get requiredSortOrder => breakFields;
 
   Map<String, dynamic> toJson() => {
+        ...extra,
         'id': id,
         'name': name,
         'table_occurrence': tableOccurrence,
@@ -1625,6 +1915,7 @@ class LayoutDefinitionModel {
       scriptTriggers: scriptTriggers ?? this.scriptTriggers,
       transition: transition ?? this.transition,
       labelStock: clearLabelStock ? null : (labelStock ?? this.labelStock),
+      extra: extra,
     );
   }
 }

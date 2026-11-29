@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:file4base_client/core/api/api_client.dart';
+import 'package:file4base_client/features/data_browser/data_browser_widget.dart';
 import 'package:file4base_client/features/layout_engine/layout_action_runner.dart';
 import 'package:file4base_client/features/layout_engine/models/layout_definition.dart';
 import 'package:file4base_client/features/script_workspace/script_debugger.dart';
@@ -262,18 +263,22 @@ class _FullExtendedHost implements LayoutActionHost, ExtendedLayoutActionHost, R
   }
 
   @override
-  Future<bool> actionGoToRelatedRecord({
+  Future<int> actionGoToRelatedRecord({
     required String relatedTable,
     String? layoutName,
     bool showOnlyRelated = true,
     bool newWindow = false,
+    bool matchFoundSet = false,
   }) async {
     log.add('gtrr:$relatedTable|layout=$layoutName|only=$showOnlyRelated|newWin=$newWindow');
     if (layoutName != null && layoutName.isNotEmpty) {
-      return actionGoToLayout(layoutName);
+      return await actionGoToLayout(layoutName) ? 0 : 105;
     }
-    return true;
+    return 0;
   }
+
+  @override
+  String? get goToRelatedRecordMessage => null;
 
   @override
   Future<GoToRecordOutcome> actionGoToPortalRow(String target, {bool select = false}) async {
@@ -589,6 +594,39 @@ void main() {
     expect(result.completed, isTrue, reason: result.message);
     expect(host.records[0]['status'], 'not_found');
     expect(host.records[0]['name'], 'captured_105');
+  });
+
+  for (final (found, code) in [(-3, 3), (-102, 102), (-401, 401), (-20, 20)]) {
+    test('a find that fails with error $code leaves Get(LastError) = $code (#149)', () async {
+      final host = _FullExtendedHost()..nextFindCount = found;
+      final runner = _runner(host, {
+        's1': {
+          'id': 's1',
+          'name': 'FailedFind',
+          'is_active': true,
+          'steps': [
+            _step(1, 'Set Error Capture', {'state': true}),
+            _step(2, 'Perform Find', {'restore': true, 'find_requests': [{'action': 'find', 'criteria': [{'field': 'status', 'value': '>1'}]}]}),
+            _step(3, 'Set Field', {'field': 'name', 'value': 'Get(LastError)', 'value_is_calculation': true}),
+          ],
+        },
+      });
+
+      final result = await runner.run(const ButtonActionModel.performScript(id: 's1', name: 'FailedFind'));
+      expect(result.completed, isTrue, reason: result.message);
+      expect(host.records[0]['name'].toString(), '$code');
+    });
+  }
+
+  test('only the refusal to compute gives 3; a missing field 102; any other failure 401 (#149)', () {
+    ApiException problem(int status, String title) => ApiException(statusCode: status, title: title, detail: 'x');
+    expect(DataBrowserWidgetState.findErrorCode(problem(422, 'Too Many Records to Compute')), 3);
+    expect(DataBrowserWidgetState.findErrorCode(problem(400, 'Unknown Field')), 102);
+    expect(DataBrowserWidgetState.findErrorCode(problem(400, 'Invalid Value')), 401);
+    expect(DataBrowserWidgetState.findErrorCode(problem(422, 'Unstored Calculation')), 401);
+    expect(DataBrowserWidgetState.findErrorCode(problem(403, 'Forbidden')), 401);
+    expect(DataBrowserWidgetState.findErrorCode(problem(500, 'Internal Server Error')), 401);
+    expect(DataBrowserWidgetState.findErrorCode(Exception('connection refused')), 401);
   });
 
   test('Go to Record [Next; Exit after last: On] terminates loop identically in runner and debugger (#133)', () async {

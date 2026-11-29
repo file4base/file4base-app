@@ -2,12 +2,15 @@ package migration
 
 import (
 	"fmt"
+	"html"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/file4base/file4base-app/server/internal/calc"
 	"github.com/file4base/file4base-app/server/internal/schema"
 	"github.com/google/uuid"
 )
@@ -17,7 +20,9 @@ import (
 // FileMaker writes each part of a layout with its height (<Definition
 // size>), its own style and the objects drawn in it, and each object with
 // its <Bounds> in layout coordinates: the top of the layout is 0 and the
-// parts follow each other down. File4Base places objects the same way (a
+// parts follow each other down. An object inside a portal, a panel, a
+// group, a grouped button, a button bar or a popover's panel is written
+// from that container's top-left corner, and placed here on the layout. File4Base places objects the same way (a
 // part is the band its objects' tops fall in), so a part keeps its height
 // and an object its box, and the layout reads as it did.
 //
@@ -46,13 +51,20 @@ type layoutObjectContext struct {
 	binding       formulaBinding
 	valueLists    map[string]string // lower-cased name -> value list id
 	relationships []schema.BundleRelationship
-	library       map[string]*xmlNode // library reference id -> <BinaryData>
-	themes        map[string]*fmTheme // theme name -> its CSS
-	defaultTheme  *fmTheme            // for a layout that names no theme
-	dateOrder     string              // dmy, mdy or iso: how the file writes dates; empty when unknown
+	library       map[string]*xmlNode    // library reference id -> <BinaryData>
+	themes        map[string]*fmTheme    // theme name -> its CSS
+	defaultTheme  *fmTheme               // for a layout that names no theme
+	dateOrder     string                 // dmy, mdy or iso: how the file writes dates; empty when unknown
+	edges         map[string][][2]string // occurrence id -> {occurrence joined, relationship}
+	occNames      map[string]string      // occurrence id -> name
 
 	counts map[string]*LayoutObjectCount
 	media  map[string]map[string]interface{}
+
+	// nestedAbsolute: the file writes the bounds of objects inside a
+	// container in layout coordinates, not from the container's corner
+	// (see nestedInLayoutCoordinates).
+	nestedAbsolute bool
 }
 
 func newLayoutObjectContext(root *xmlNode, bundle *schema.SolutionBundle, binding formulaBinding, dateOrder string) *layoutObjectContext {
@@ -65,6 +77,10 @@ func newLayoutObjectContext(root *xmlNode, bundle *schema.SolutionBundle, bindin
 		dateOrder:     dateOrder,
 		counts:        map[string]*LayoutObjectCount{},
 		media:         map[string]map[string]interface{}{},
+		occNames:      map[string]string{},
+	}
+	for _, occ := range bundle.TableOccurrences {
+		ctx.occNames[occ.ID] = occ.Name
 	}
 	for _, vl := range bundle.ValueLists {
 		key := strings.ToLower(vl.Name)
@@ -101,7 +117,73 @@ func newLayoutObjectContext(root *xmlNode, bundle *schema.SolutionBundle, bindin
 	if ctx.defaultTheme == nil && len(ctx.themes) == 1 {
 		ctx.defaultTheme = only
 	}
+	ctx.nestedAbsolute = nestedInLayoutCoordinates(root)
 	return ctx
+}
+
+// nestedInLayoutCoordinates tells how a file writes the bounds of the
+// objects inside a container: a portal, a tab or slide control and its
+// panels, a group, a grouped button, a button bar or a popover's panel.
+// FileMaker's Save as XML writes them from the top-left corner of the
+// container they are in, so a portal's row objects sit in its first row
+// whatever the portal's place on the layout. An XML written by another
+// tool may give them in layout coordinates, as FileMaker gives the
+// containers on the layout. The file is taken to use layout coordinates
+// only when more of its nested objects lie within their container read
+// that way than read from the container's corner. A popover's panel is
+// the exception: FileMaker places it on the layout, wherever its button
+// is.
+func nestedInLayoutCoordinates(root *xmlNode) bool {
+	box := func(n *xmlNode) (b [4]float64, ok bool) {
+		bn := findFirstChild(n, "Bounds")
+		if bn == nil {
+			return b, false
+		}
+		for i, k := range []string{"top", "left", "bottom", "right"} {
+			b[i], _ = strconv.ParseFloat(firstAttr(bn, k), 64)
+		}
+		return b, true
+	}
+	within := func(b, c [4]float64) bool {
+		const slack = 1 + 1e-6 // FileMaker rounds bounds to fractions of a point
+		return b[0] >= c[0]-slack && b[1] >= c[1]-slack && b[2] <= c[2]+slack && b[3] <= c[3]+slack
+	}
+	layoutOnly, cornerOnly := 0, 0
+	// portalRows: the rows a portal container shows, 0 for another
+	// container.
+	var walk func(n *xmlNode, container *[4]float64, portalRows int)
+	walk = func(n *xmlNode, container *[4]float64, portalRows int) {
+		for _, c := range n.Children {
+			b, ok := box(c)
+			if c.Name != "LayoutObject" || !ok {
+				walk(c, container, portalRows)
+				continue
+			}
+			if container != nil && firstAttr(c, "type") != "PopoverPanel" {
+				asWritten := within(b, *container)
+				fromCorner := within(b, [4]float64{0, 0, container[2] - container[0], container[3] - container[1]})
+				if portalRows > 0 {
+					// A portal's row objects are in its first row.
+					row := (container[2] - container[0]) / float64(portalRows)
+					asWritten = within(b, [4]float64{container[0], container[1], container[0] + row, container[3]})
+					fromCorner = within(b, [4]float64{0, 0, row, container[3] - container[1]})
+				}
+				switch {
+				case asWritten && !fromCorner:
+					layoutOnly++
+				case fromCorner && !asWritten:
+					cornerOnly++
+				}
+			}
+			rows := 0
+			if o := childPath(c, "Portal", "Options"); o != nil && firstAttr(c, "type") == "Portal" {
+				rows, _ = strconv.Atoi(firstAttr(o, "show"))
+			}
+			walk(c, &b, rows)
+		}
+	}
+	walk(root, nil, 0)
+	return layoutOnly > cornerOnly
 }
 
 // isNativeLayout reports whether a layout is written the <FMSaveAsXML> way,
@@ -166,9 +248,6 @@ var pendingObjectKinds = map[string]string{
 	"PopoverPanel":    "popover",
 	"Web Viewer":      "web viewer",
 	"Chart":           "chart",
-	"Tab Control":     "tab control",
-	"Slide Control":   "slide control",
-	"Panel":           "panel",
 	"Group":           "group",
 	"External Object": "external object",
 }
@@ -185,14 +264,26 @@ type nativeLayout struct {
 	ids            map[string]bool
 	objectIDs      map[*xmlNode]string
 
-	pending      map[string]int // FileMaker kinds left out, by readable name
-	frontPanels  int            // tab and slide controls shown by their front panel only
-	hideUnbound  int
-	unreachable  int
-	missingField int
-	noImage      int
-	vectorImage  int
-	mergeKept    int
+	pending        map[string]int // FileMaker kinds left out, by readable name
+	hideUnbound    int
+	unreachable    int
+	alongPath      int
+	missingField   int
+	noImage        int
+	buttonsUnrun   int             // buttons whose single step File4Base does not run
+	buttonsUnbound int             // buttons whose single step names a field not among the imported ones
+	buttonIcons    int             // icons dropped from buttons that have a label
+	portalsFar     int             // portals of an occurrence several relationships away, listed along the path
+	portalFilter   int             // portal filters that could not be bound, the portal kept empty
+	portalSort     int             // portal sort fields of another occurrence or in a value list's order, left out of the sort
+	formatsLeft    int             // conditional formats not kept
+	formatsDiffer  int             // "Value is" conditions kept as a calculation that compares with other values
+	formatsOff     int             // conditional formats switched off in FileMaker, left out
+	popovers       map[string]bool // ids of the popover buttons, whose panels open over the layout
+	inPortal       bool            // converting a portal's row objects
+	origin         [2]float64      // layout coordinates (x, y) the bounds being read are written from
+	vectorImage    int
+	mergeKept      int
 }
 
 // convertNativeLayout converts the parts and objects of a <FMSaveAsXML>
@@ -265,8 +356,54 @@ func convertNativeLayout(ln *xmlNode, ctx *layoutObjectContext, def map[string]i
 	if l.objects == nil {
 		l.objects = []map[string]interface{}{}
 	}
+	// A popover opens over everything else: its objects are drawn last.
+	if len(l.popovers) > 0 {
+		var under, over []map[string]interface{}
+		for _, o := range l.objects {
+			if p, _ := o["panel"].(map[string]interface{}); p != nil && l.popovers[fmt.Sprint(p["control"])] {
+				over = append(over, o)
+			} else {
+				under = append(under, o)
+			}
+		}
+		l.objects = append(under, over...)
+	}
+	markOutsidePortals(l.objects)
 	def["objects"] = l.objects
 	return l.report()
+}
+
+// markOutsidePortals says `"portal": ""` on each object that lies within a
+// portal's bounds, on its panel, without being one of its row objects: a
+// client would otherwise take it for one, as an object's bounds are all
+// that tell where a layout drawn in the designer puts it.
+func markOutsidePortals(objects []map[string]interface{}) {
+	num := func(o map[string]interface{}, k string) float64 { f, _ := o[k].(float64); return f }
+	panel := func(o map[string]interface{}) string {
+		if p, _ := o["panel"].(map[string]interface{}); p != nil {
+			return fmt.Sprint(p["control"], "#", p["index"])
+		}
+		return ""
+	}
+	var portals []map[string]interface{}
+	for _, o := range objects {
+		if o["type"] == "portal" {
+			portals = append(portals, o)
+		}
+	}
+	for _, o := range objects {
+		if _, said := o["portal"]; said || o["type"] == "portal" {
+			continue
+		}
+		for _, p := range portals {
+			if panel(o) == panel(p) && num(o, "x") >= num(p, "x") && num(o, "y") >= num(p, "y") &&
+				num(o, "x")+num(o, "width") <= num(p, "x")+num(p, "width") &&
+				num(o, "y")+num(o, "height") <= num(p, "y")+num(p, "height") {
+				o["portal"] = ""
+				break
+			}
+		}
+	}
 }
 
 // nativeLayoutView reads the view a layout opens in from its options.
@@ -347,13 +484,25 @@ func (l *nativeLayout) convertObject(obj *xmlNode) {
 		// sit.
 		if g := findFirstChild(obj, "GroupedButton"); g != nil {
 			if list := findFirstChild(g, "ObjectList"); list != nil {
-				l.convertList(list)
+				l.inside(obj, func() { l.convertList(list) })
 			}
 		}
 		l.ctx.count(kind).Migrated++
 		return
 	case "Tab Control", "Slide Control":
-		l.convertFrontPanel(obj, kind)
+		l.panelControl(obj, kind)
+		return
+	case "Grouped Button":
+		l.groupedButton(obj)
+		return
+	case "Button Bar":
+		l.buttonBar(obj)
+		return
+	case "Portal":
+		l.portal(obj)
+		return
+	case "Popover Button":
+		l.popover(obj)
 		return
 	}
 
@@ -371,6 +520,8 @@ func (l *nativeLayout) convertObject(obj *xmlNode) {
 		ok = l.shape(obj, kind, base)
 	case kind == "Graphic":
 		ok = l.graphic(obj, base)
+	case kind == "Button":
+		ok = l.button(obj, findFirstChild(obj, "Button"), base)
 	default:
 		readable := pendingObjectKinds[kind]
 		if readable == "" {
@@ -381,27 +532,324 @@ func (l *nativeLayout) convertObject(obj *xmlNode) {
 	}
 	if ok {
 		base["id"] = l.objectID(obj)
+		l.conditionalFormats(obj, base)
+		l.textHideSelf(obj, base)
 		l.objects = append(l.objects, base)
 		l.ctx.count(kind).Migrated++
 	}
 }
 
-// convertFrontPanel keeps the objects of the panel a tab or slide control
-// shows first. File4Base has no tab panels yet, so the other panels are
-// left out rather than drawn on top of each other.
-func (l *nativeLayout) convertFrontPanel(obj *xmlNode, kind string) {
-	holder := findFirstChild(obj, "TabControl", "SlideControl")
-	if holder == nil {
+// fmConditionOperands is, by the type of a <Condition>, how many values of
+// its <Range> the condition compares with: 0 is FileMaker's "Formula is",
+// 1 to 20 its "Value is" conditions, in the order of its menu: between, not
+// between, equal to, not equal to, greater than, less than, greater than or
+// equal to, less than or equal to, containing, not containing, beginning
+// with, ending with, empty, before today, today, after today, more than x
+// days passed, more than x days ahead, less than x days passed and less than
+// x days ahead.
+var fmConditionOperands = map[string]int{
+	"0": 0, "1": 2, "2": 2, "3": 1, "4": 1, "5": 1, "6": 1, "7": 1, "8": 1, "9": 1, "10": 1,
+	"11": 1, "12": 1, "13": 0, "14": 0, "15": 0, "16": 0, "17": 1, "18": 1, "19": 1, "20": 1,
+}
+
+// conditionalFormats keeps an object's conditional formatting, bound from the
+// layout's occurrence, with the text colour, fill, bold, italic and
+// underline it gives. FileMaker writes every condition as the calculation it
+// evaluates, a "Value is" condition too (greater than 0 as Self>0, a date
+// as Date(3;15;1990)): each is kept as that calculation, Self included,
+// which Browse mode answers as the object's value (a field's, so it
+// compares as the field's type does, or the text a text or a button
+// shows). Formats that cannot be bound, and formats of other objects, are
+// reported.
+func (l *nativeLayout) conditionalFormats(obj *xmlNode, out map[string]interface{}) {
+	f := childPath(obj, "Conditions", "Formatting")
+	if f == nil {
 		return
 	}
-	list := findFirstChild(holder, "ObjectList")
-	if list == nil {
+	style, _ := out["style"].(map[string]interface{})
+	var rules []interface{}
+	for _, c := range f.Children {
+		if c.Name != "Condition" {
+			continue
+		}
+		// Bit 0 of <Options> is the condition's check box in FileMaker's
+		// dialog: a condition switched off is never applied.
+		if opt := findFirstChild(c, "Options"); opt != nil {
+			if o, err := strconv.Atoi(strings.TrimSpace(opt.Text)); err == nil && o&1 == 0 {
+				l.formatsOff++
+				continue
+			}
+		}
+		operands, known := fmConditionOperands[firstAttr(c, "type")]
+		formula := calculationText(c)
+		if !formattedKinds[out["type"]] || style == nil || !known || formula == "" {
+			l.formatsLeft++
+			continue
+		}
+		bound, ok := l.bindCondition(formula)
+		if !ok || !l.selfReadable(obj, out, formula) {
+			l.formatsLeft++
+			continue
+		}
+		if !rangeInFormula(findFirstChild(c, "Range"), operands, formula) {
+			l.formatsDiffer++
+		}
+		css := resolveStyle(nil, nil, findFirstChild(c, "LocalCSS"))
+		rule := map[string]interface{}{"operator": "formula", "value": bound}
+		if color, ok := cssColor(css.text("color")); ok {
+			rule["text_color"] = color
+		}
+		if fill, ok := cssColor(css["self"]["background-color"]); ok {
+			rule["fill_color"] = fill
+		}
+		weight := strings.ToLower(css.text("font-weight"))
+		if n, err := strconv.Atoi(weight); (err == nil && n >= 600) || weight == "bold" || weight == "bolder" {
+			rule["bold"] = true
+		}
+		if strings.EqualFold(css.text("font-style"), "italic") {
+			rule["italic"] = true
+		}
+		if strings.Contains(strings.ToLower(css.text("text-decoration")), "underline") {
+			rule["underline"] = true
+		}
+		rules = append(rules, rule)
+	}
+	if len(rules) > 0 {
+		style["conditional_rules"] = rules
+	}
+}
+
+// formattedKinds are the objects whose conditional formatting is kept:
+// fields, texts and buttons (a popover's and a button bar's segments too),
+// the objects FileMaker's dialog formats. A grouped button's formats, which
+// FileMaker applies to the objects it groups, are not kept.
+var formattedKinds = map[interface{}]bool{"field": true, "label": true, "button": true, "popover_button": true}
+
+// selfReadable reports whether the Self of a condition of the object obj,
+// converted as out, can be answered. In a text's and a button's conditions
+// Self is the text they show, which Browse mode sends: one that merges
+// fields shows another text on each record, and one FileMaker computes
+// (a button's calculated label) is not known, so a condition reading those
+// is not kept. In a field's, Self is the value the object shows (in each
+// repetition and each portal row it shows), and the condition is kept when
+// that field is one the import has: it is bound once more with Self written
+// as the object's field, Occurrence::Field as FileMaker names them, to tell.
+func (l *nativeLayout) selfReadable(obj *xmlNode, out map[string]interface{}, formula string) bool {
+	opts, _ := l.ctx.binding.options(l.table)
+	if out["type"] != "field" {
+		if textSelfKnown(obj, out) {
+			return true
+		}
+		replaced, err := calc.ReplaceSelf(formula, opts, "")
+		return err == nil && replaced == formula
+	}
+	ref := childPath(obj, "Field", "FieldReference")
+	name, occName := "", l.occName
+	if ref != nil {
+		name = referencedFieldName(ref)
+		if to := findFirstChild(ref, "TableOccurrenceReference"); to != nil && firstAttr(to, "name") != "" {
+			occName = firstAttr(to, "name")
+		}
+	}
+	if name == "" || strings.ContainsAny(name+occName, "{}") {
+		// Self names nothing a formula can write: the formula stands only
+		// if it does not read it.
+		replaced, err := calc.ReplaceSelf(formula, opts, "")
+		return err == nil && replaced == formula
+	}
+	replaced, err := calc.ReplaceSelf(formula, opts, calc.QuoteQualifiedName(occName, name))
+	if err != nil || replaced == formula {
+		return true
+	}
+	_, ok := l.bindCondition(replaced)
+	return ok
+}
+
+// textSelfKnown reports whether Browse mode knows the Self of the text or
+// button obj, converted as out: the text it shows, unless it merges a
+// field or FileMaker computes it (see selfReadable).
+func textSelfKnown(obj *xmlNode, out map[string]interface{}) bool {
+	text, _ := out["text"].(string)
+	return !strings.Contains(text, "{{") && !fmMergeField.MatchString(text) && !calculatedLabel(obj)
+}
+
+// textHideSelf drops the hide condition of a text or a button that reads a
+// Self Browse mode does not know (see textSelfKnown), which it would
+// answer with another text: it is reported as a hide condition that could
+// not be bound, as FileMaker's would show the object otherwise.
+func (l *nativeLayout) textHideSelf(obj *xmlNode, out map[string]interface{}) {
+	hide, _ := out["hide_when"].(string)
+	if hide == "" || !formattedKinds[out["type"]] || out["type"] == "field" || textSelfKnown(obj, out) {
+		return
+	}
+	// The bound formula reads the imported names.
+	if replaced, err := calc.ReplaceSelf(hide, calc.Options{Library: l.ctx.binding.stored}, ""); err == nil && replaced == hide {
+		return
+	}
+	delete(out, "hide_when")
+	delete(out, "hide_in_find")
+	l.hideUnbound++
+}
+
+// calculatedLabel reports whether the button obj (a popover button, a
+// segment of a button bar) shows a label FileMaker computes, which the
+// migration keeps only when it is a constant.
+func calculatedLabel(obj *xmlNode) bool {
+	for _, holder := range []string{"Button", "PopoverButton"} {
+		lb := childPath(obj, holder, "Label")
+		if lb == nil || findFirstChild(lb, "Text") != nil || findFirstChild(lb, "Calculation") == nil {
+			continue
+		}
+		if _, ok := calcLiteral(calculationText(lb)); !ok {
+			return true
+		}
+	}
+	return false
+}
+
+// bindCondition binds a conditional format's or a hide condition's
+// calculation from the layout's occurrence, as FileMaker reads it. Browse
+// mode evaluates a portal row's from the portal's occurrence, against the
+// row's record, as it does the portal filter: the layout's own fields are
+// then written qualified, for them to read the layout's record still.
+func (l *nativeLayout) bindCondition(formula string) (string, bool) {
+	if !l.inPortal {
+		return l.bindFormula(formula)
+	}
+	return l.bindQualified(formula)
+}
+
+// bindQualified binds a formula of a portal row from the layout's
+// occurrence, with the layout's own fields written qualified: Browse mode
+// reads a field named alone from the row, and one of the layout's
+// occurrence from the layout's record (see the evaluate route's context).
+func (l *nativeLayout) bindQualified(formula string) (string, bool) {
+	bound, ok := l.bindFormula(formula)
+	if !ok {
+		return "", false
+	}
+	// The bound formula reads the imported names.
+	opts := calc.Options{Library: l.ctx.binding.stored}
+	qualified, unresolved, err := calc.Rewrite(bound, opts, func(occurrence, field string) (string, bool) {
+		if occurrence == "" {
+			occurrence = l.occName
+		}
+		return calc.QuoteQualifiedName(occurrence, field), true
+	})
+	if err != nil || len(unresolved) > 0 {
+		return "", false
+	}
+	return qualified, true
+}
+
+// rangeInFormula reports whether the calculation FileMaker keeps for a
+// "Value is" condition compares with the values its <Range> shows (the
+// first operands of Start and End): a number is one of the formula's
+// numbers, sign included; anything else is one of its quoted texts, or its
+// digits are among the formula's, as 15/03/1990 is written Date(3;15;1990).
+// An export was seen to keep, for a condition showing greater than one
+// number, a calculation comparing with another.
+func rangeInFormula(r *xmlNode, operands int, formula string) bool {
+	if operands == 0 || r == nil {
+		return true
+	}
+	texts, numbers, digits := formulaLiterals(formula)
+	for _, tag := range []string{"Start", "End"}[:operands] {
+		n := findFirstChild(r, tag)
+		if n == nil || strings.TrimSpace(n.Text) == "" {
+			continue
+		}
+		// FileMaker writes the quotes of a value typed in quotes, which
+		// it compares as that text, as &quot;.
+		v := html.UnescapeString(strings.TrimSpace(n.Text))
+		if len(v) >= 2 && strings.HasPrefix(v, `"`) && strings.HasSuffix(v, `"`) {
+			v = v[1 : len(v)-1]
+		}
+		if slices.ContainsFunc(texts, func(t string) bool { return strings.EqualFold(t, v) }) {
+			continue
+		}
+		if fmNumber.MatchString(v) {
+			if !slices.Contains(numbers, fmNumberValue(v)) {
+				return false
+			}
+			continue
+		}
+		runs := fmDigitRuns.FindAllString(v, -1)
+		if len(runs) == 0 {
+			return false
+		}
+		for _, d := range runs {
+			if !digits[strings.TrimLeft(d, "0")] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+var (
+	fmDigitRuns     = regexp.MustCompile(`[0-9]+`)
+	fmNumber        = regexp.MustCompile(`^-?[0-9]+(?:[.,][0-9]+)?$`)
+	fmNumberLiteral = regexp.MustCompile(`-?[0-9]+(?:[.,][0-9]+)?`)
+)
+
+// fmNumberValue is the value of a number written with "." or ",".
+func fmNumberValue(s string) float64 {
+	f, _ := strconv.ParseFloat(strings.Replace(s, ",", ".", 1), 64)
+	return f
+}
+
+// formulaLiterals are the quoted texts of a formula, unescaped, the numbers
+// written outside them, and their runs of digits without leading zeros.
+func formulaLiterals(formula string) (texts []string, numbers []float64, digits map[string]bool) {
+	digits = map[string]bool{}
+	var outside, text strings.Builder
+	quoted := false
+	runes := []rune(formula)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		switch {
+		case !quoted && r == '"':
+			quoted = true
+			text.Reset()
+		case quoted && r == '\\' && i+1 < len(runes):
+			i++
+			text.WriteRune(runes[i])
+		case quoted && r == '"':
+			quoted = false
+			texts = append(texts, text.String())
+			outside.WriteRune(' ')
+		case quoted:
+			text.WriteRune(r)
+		default:
+			outside.WriteRune(r)
+		}
+	}
+	for _, n := range fmNumberLiteral.FindAllString(outside.String(), -1) {
+		numbers = append(numbers, fmNumberValue(n))
+	}
+	for _, d := range fmDigitRuns.FindAllString(outside.String(), -1) {
+		digits[strings.TrimLeft(d, "0")] = true
+	}
+	return texts, numbers, digits
+}
+
+// panelControl converts a tab or slide control: the control itself, drawn
+// beneath its panels, with its tab labels and the panel in front when the
+// layout opens, then the objects of every panel, each saying which panel of
+// which control it sits on, so only the panel in front is shown.
+func (l *nativeLayout) panelControl(obj *xmlNode, kind string) {
+	holder := findFirstChild(obj, "TabControl", "SlideControl")
+	base := l.baseObject(obj)
+	if holder == nil || base == nil {
 		return
 	}
 	var panels []*xmlNode
-	for _, p := range list.Children {
-		if p.Name == "LayoutObject" && firstAttr(p, "type") == "Panel" {
-			panels = append(panels, p)
+	if list := findFirstChild(holder, "ObjectList"); list != nil {
+		for _, p := range list.Children {
+			if p.Name == "LayoutObject" && firstAttr(p, "type") == "Panel" {
+				panels = append(panels, p)
+			}
 		}
 	}
 	if len(panels) == 0 {
@@ -411,13 +859,49 @@ func (l *nativeLayout) convertFrontPanel(obj *xmlNode, kind string) {
 	if front < 0 || front >= len(panels) {
 		front = 0
 	}
-	if inner := findFirstChild(panels[front], "TabPanel", "SlidePanel"); inner != nil {
-		if objects := findFirstChild(inner, "ObjectList"); objects != nil {
-			l.convertList(objects)
+	id := l.objectID(obj)
+	base["id"] = id
+	class := "tab_control"
+	if kind == "Slide Control" {
+		base["type"] = "slide_control"
+		class = "slide_control"
+	} else {
+		base["type"] = "tab_control"
+		if h, err := strconv.ParseFloat(firstAttr(holder, "height"), 64); err == nil && h > 0 {
+			base["tab_height"] = h
 		}
 	}
-	l.frontPanels++
-	l.pending[pendingObjectKinds[kind]]++
+	base["style"] = l.style(obj, []string{class}, true)
+	base["default_panel"] = front
+	tabs := make([]interface{}, len(panels))
+	l.objects = append(l.objects, base)
+	l.ctx.count(kind).Migrated++
+	for i, p := range panels {
+		inner := findFirstChild(p, "TabPanel", "SlidePanel")
+		label := ""
+		if inner != nil {
+			if c := findFirstChild(inner, "Calculation"); c != nil {
+				label, _ = calcLiteral(calculationText(c))
+			}
+		}
+		if label == "" && kind == "Tab Control" {
+			label = fmt.Sprintf("Tab %d", i+1)
+		}
+		tabs[i] = label
+		start := len(l.objects)
+		if inner != nil {
+			if objects := findFirstChild(inner, "ObjectList"); objects != nil {
+				l.inside(obj, func() { l.inside(p, func() { l.convertList(objects) }) })
+			}
+		}
+		for _, o := range l.objects[start:] {
+			if _, nested := o["panel"]; !nested {
+				o["panel"] = map[string]interface{}{"control": id, "index": i}
+			}
+		}
+		l.ctx.count("Panel").Migrated++
+	}
+	base["tabs"] = tabs
 }
 
 // baseObject reads what every object has: its box, name, tooltip and hide
@@ -430,7 +914,7 @@ func (l *nativeLayout) baseObject(obj *xmlNode) map[string]interface{} {
 	num := func(k string) float64 { f, _ := strconv.ParseFloat(firstAttr(b, k), 64); return f }
 	top, left, bottom, right := num("top"), num("left"), num("bottom"), num("right")
 	out := map[string]interface{}{
-		"x": left, "y": top,
+		"x": l.origin[0] + left, "y": l.origin[1] + top,
 		"width": math.Max(0, right-left), "height": math.Max(0, bottom-top),
 	}
 	if name := firstAttr(obj, "name"); name != "" {
@@ -445,7 +929,7 @@ func (l *nativeLayout) baseObject(obj *xmlNode) map[string]interface{} {
 		if hide := findFirstChild(cond, "Hide"); hide != nil {
 			formula := calculationText(hide)
 			if formula != "" {
-				if bound, ok := l.bindFormula(formula); ok {
+				if bound, ok := l.bindCondition(formula); ok {
 					out["hide_when"] = bound
 					if parseBoolAttr(hide, "findMode") {
 						out["hide_in_find"] = true
@@ -457,6 +941,20 @@ func (l *nativeLayout) baseObject(obj *xmlNode) map[string]interface{} {
 		}
 	}
 	return out
+}
+
+// inside converts the objects of a container with their bounds read from
+// its top-left corner, as FileMaker writes them (see
+// nestedInLayoutCoordinates).
+func (l *nativeLayout) inside(container *xmlNode, convert func()) {
+	outer := l.origin
+	if b := findFirstChild(container, "Bounds"); b != nil && !l.ctx.nestedAbsolute {
+		top, _ := strconv.ParseFloat(firstAttr(b, "top"), 64)
+		left, _ := strconv.ParseFloat(firstAttr(b, "left"), 64)
+		l.origin = [2]float64{outer[0] + left, outer[1] + top}
+	}
+	convert()
+	l.origin = outer
 }
 
 // bindFormula binds a calculation of the layout to the imported names.
@@ -606,14 +1104,40 @@ func (l *nativeLayout) column(ref *xmlNode) (column string, occ boundOccurrence,
 	return column, o, ok
 }
 
-// relationshipBetween is the relationship joining two occurrences directly.
-func (l *nativeLayout) relationshipBetween(a, b string) string {
-	for _, r := range l.ctx.relationships {
-		if (r.LeftOccurrenceID == a && r.RightOccurrenceID == b) || (r.LeftOccurrenceID == b && r.RightOccurrenceID == a) {
-			return r.ID
+// occurrencePath is the chain of occurrences FileMaker follows from the
+// occurrence from to the occurrence to, to included, and the relationship
+// of each step. FileMaker's graph has no cycle, so there is one at most:
+// one step to an occurrence joined to the layout's, more in an anchor–buoy
+// graph. Nil when nothing joins them.
+func (c *layoutObjectContext) occurrencePath(from, to string) (occurrences, relationships []string) {
+	if c.edges == nil {
+		c.edges = map[string][][2]string{}
+		for _, r := range c.relationships {
+			c.edges[r.LeftOccurrenceID] = append(c.edges[r.LeftOccurrenceID], [2]string{r.RightOccurrenceID, r.ID})
+			c.edges[r.RightOccurrenceID] = append(c.edges[r.RightOccurrenceID], [2]string{r.LeftOccurrenceID, r.ID})
 		}
 	}
-	return ""
+	prev := map[string][2]string{from: {}}
+	queue := []string{from}
+	for len(queue) > 0 && from != to {
+		at := queue[0]
+		queue = queue[1:]
+		for _, e := range c.edges[at] {
+			if _, seen := prev[e[0]]; seen {
+				continue
+			}
+			prev[e[0]] = [2]string{at, e[1]}
+			if e[0] == to {
+				for id := to; id != from; id = prev[id][0] {
+					occurrences = append([]string{id}, occurrences...)
+					relationships = append([]string{prev[id][1]}, relationships...)
+				}
+				return occurrences, relationships
+			}
+			queue = append(queue, e[0])
+		}
+	}
+	return nil, nil
 }
 
 func (l *nativeLayout) field(obj *xmlNode, kind string, out map[string]interface{}) bool {
@@ -641,11 +1165,21 @@ func (l *nativeLayout) field(obj *xmlNode, kind string, out map[string]interface
 		binding["table_occurrence"] = occ.name
 	}
 	if ok && occ.id != l.occID {
-		if rel := l.relationshipBetween(l.occID, occ.id); rel != "" {
-			binding["relationship_id"] = rel
-		} else {
-			// FileMaker follows several relationships to get there;
-			// File4Base reads related fields through one.
+		occurrences, relationships := l.ctx.occurrencePath(l.occID, occ.id)
+		switch {
+		case len(relationships) == 1:
+			binding["relationship_id"] = relationships[0]
+		case len(occurrences) > 1:
+			// Several relationships away: the first record at the end of
+			// the chain is shown, as FileMaker shows it.
+			path := make([]interface{}, len(occurrences))
+			for i, id := range occurrences {
+				path[i] = l.ctx.occNames[id]
+			}
+			binding["occurrence_path"] = path
+			l.alongPath++
+		default:
+			// Nothing joins them: FileMaker shows <Unrelated Table>.
 			l.unreachable++
 			binding["unresolved_relationship"] = true
 		}
@@ -658,10 +1192,19 @@ func (l *nativeLayout) field(obj *xmlNode, kind string, out map[string]interface
 			}
 			binding["repetitions_shown"] = n
 		}
-		if vl := findFirstChild(display, "ValueListReference"); vl != nil && control[0] != "edit_box" && control[0] != "drop_down_calendar" {
+		// Kept for every control, as FileMaker keeps it: an edit box's
+		// value list is the one it auto-completes from and the Data API
+		// names it, though only a list control shows it here.
+		if vl := findFirstChild(display, "ValueListReference"); vl != nil {
 			if id := l.ctx.valueLists[strings.ToLower(firstAttr(vl, "name"))]; id != "" {
 				binding["value_list_id"] = id
 			}
+		}
+		// Display Style 5 is taken as the concealed edit box, the one
+		// style number no other control uses (unverified: no export seen
+		// has one).
+		if control[0] == "edit_box" && kind == "Edit Box" && firstAttr(display, "Style") == "5" {
+			binding["concealed"] = true
 		}
 		if ph := findFirstChild(display, "Placeholder"); ph != nil {
 			if text, ok := calcLiteral(calculationText(ph)); ok && text != "" {
@@ -898,9 +1441,6 @@ func (l *nativeLayout) report() []ReportItem {
 			parts = append(parts, plural(l.pending[k], k))
 		}
 		detail := "Layout objects not migrated yet: " + strings.Join(parts, ", ")
-		if l.frontPanels > 0 {
-			detail += "; a tab or slide control shows the objects of its front panel only, without the control itself"
-		}
 		items = append(items, ReportItem{Category: CategoryUnsupported, Domain: "layout", SourceName: l.name, TargetName: l.name, Detail: detail})
 	}
 	var review []string
@@ -908,7 +1448,7 @@ func (l *nativeLayout) report() []ReportItem {
 		review = append(review, plural(l.hideUnbound, "object")+" with a \"Hide object when\" calculation that could not be bound to the imported fields, so always shown")
 	}
 	if l.unreachable > 0 {
-		review = append(review, plural(l.unreachable, "field")+" read through more than one relationship, shown as unavailable")
+		review = append(review, plural(l.unreachable, "field")+" of an occurrence no relationship joins to the layout's, shown as unavailable")
 	}
 	if l.missingField > 0 {
 		review = append(review, plural(l.missingField, "field object")+" showing a field that is not in the imported tables")
@@ -918,6 +1458,33 @@ func (l *nativeLayout) report() []ReportItem {
 	}
 	if l.vectorImage > 0 {
 		review = append(review, plural(l.vectorImage, "vector (SVG) picture")+" that may need replacing by a PNG")
+	}
+	if l.buttonsUnrun > 0 {
+		review = append(review, plural(l.buttonsUnrun, "button")+" running a script step File4Base does not run, kept switched off")
+	}
+	if l.buttonsUnbound > 0 {
+		review = append(review, plural(l.buttonsUnbound, "button")+" whose script step names a field that is not among the imported fields, kept switched off")
+	}
+	if l.buttonIcons > 0 {
+		review = append(review, plural(l.buttonIcons, "button")+" with both an icon and a label, shown with its label only")
+	}
+	if l.portalsFar > 0 {
+		review = append(review, plural(l.portalsFar, "portal")+" showing the records of an occurrence several relationships away, listed along the path; no record can be created in them")
+	}
+	if l.portalFilter > 0 {
+		review = append(review, plural(l.portalFilter, "portal")+" whose filter calculation could not be bound, showing no records until it is set again")
+	}
+	if l.portalSort > 0 {
+		review = append(review, plural(l.portalSort, "portal sort field")+" of another occurrence or in a value list's order, left out of the portal's sort")
+	}
+	if l.formatsLeft > 0 {
+		review = append(review, plural(l.formatsLeft, "conditional format")+" not kept (a condition that could not be bound, or on an object other than a field, a text or a button)")
+	}
+	if l.formatsOff > 0 {
+		review = append(review, plural(l.formatsOff, "conditional format")+" switched off in FileMaker, left out")
+	}
+	if l.formatsDiffer > 0 {
+		review = append(review, plural(l.formatsDiffer, "conditional format")+" whose \"Value is\" condition shows other values than the calculation FileMaker keeps for it, kept as that calculation")
 	}
 	if l.mergeKept > 0 {
 		review = append(review, plural(l.mergeKept, "merge field")+" of a related field or a variable, shown as FileMaker wrote it")
@@ -934,4 +1501,622 @@ func plural(n int, noun string) string {
 		return "1 " + noun
 	}
 	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+// button converts a FileMaker button (holder is its <Button> element):
+// its label, its look, and what a click runs. A button showing only an
+// icon is drawn as the icon, with a button without a fill over it.
+//
+// A click runs a script (bound to the imported scripts once they are
+// known, see bindLayoutButtons) or a single step, converted as a step of a
+// script is. A button whose step File4Base does not run is kept, switched
+// off, and reported.
+func (l *nativeLayout) button(obj, holder *xmlNode, out map[string]interface{}) bool {
+	out["type"] = "button"
+	style := l.style(obj, []string{"button"}, true)
+	label := ""
+	if holder != nil {
+		if lb := findFirstChild(holder, "Label"); lb != nil && (findFirstChild(lb, "Text") != nil || findFirstChild(lb, "Calculation") != nil) {
+			if t := findFirstChild(lb, "Text"); t != nil {
+				if st := findFirstChild(t, "StyledText"); st != nil {
+					if d := findFirstChild(st, "Data"); d != nil {
+						label = strings.TrimSpace(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(d.Text))
+					}
+				}
+			} else if text, ok := calcLiteral(calculationText(lb)); ok {
+				label = text
+			}
+		}
+	}
+	out["text"] = l.mergeText(label)
+	if icon := l.buttonIcon(obj, holder, out); icon != nil {
+		if label == "" {
+			// The icon is the button: drawn, with the click over it.
+			l.objects = append(l.objects, icon)
+			style["fill_color"] = "#00000000"
+			style["border_width"] = 0.0
+		} else {
+			l.buttonIcons++
+		}
+	}
+	out["style"] = style
+	if holder != nil {
+		if action := l.buttonAction(findFirstChild(holder, "action")); action != nil {
+			out["action"] = action
+		}
+	}
+	return true
+}
+
+// buttonIcon is the picture a button shows from the file's library, as a
+// media object in the button's box, or nil.
+func (l *nativeLayout) buttonIcon(obj, holder *xmlNode, box map[string]interface{}) map[string]interface{} {
+	if holder == nil {
+		return nil
+	}
+	ref := childPath(holder, "IconData", "BinaryData", "LibraryReference")
+	if ref == nil {
+		return nil
+	}
+	img := l.ctx.image(firstAttr(ref, "id"))
+	if img == nil {
+		return nil
+	}
+	media := map[string]interface{}{"kind": "image", "name": "Icon", "fit": "contain"}
+	for k, v := range img {
+		media[k] = v
+	}
+	out := map[string]interface{}{
+		"type": "media", "x": box["x"], "y": box["y"], "width": box["width"], "height": box["height"],
+		"media": media, "style": map[string]interface{}{},
+	}
+	// Stable like the button's own id, and distinct from it.
+	if uid := findFirstChild(obj, "UUID"); uid != nil && l.layoutID != "" && strings.TrimSpace(uid.Text) != "" {
+		out["id"] = uuid.NewSHA1(uuid.NameSpaceOID, []byte(l.layoutID+"/"+strings.TrimSpace(uid.Text)+"/icon")).String()
+	} else {
+		out["id"] = uuid.NewString()
+	}
+	return out
+}
+
+// childPath follows nested elements by name, nil when one is missing.
+func childPath(n *xmlNode, names ...string) *xmlNode {
+	for _, name := range names {
+		if n == nil {
+			return nil
+		}
+		n = findFirstChild(n, name)
+	}
+	return n
+}
+
+// buttonAction converts what a click on a button runs: a script, by its
+// FileMaker id and name until the scripts are imported, or one step.
+func (l *nativeLayout) buttonAction(action *xmlNode) map[string]interface{} {
+	if action == nil {
+		return nil
+	}
+	if ref := findFirstChild(action, "ScriptReference"); ref != nil {
+		out := map[string]interface{}{"type": "perform_script", "script_name": firstAttr(ref, "name")}
+		// Marked as migrated, so bindLayoutButtons binds it, even without an id.
+		out[sourceScriptIDKey] = firstAttr(ref, "id")
+		if external := findFirstChild(ref, "DataSourceReference", "FileReference"); external != nil {
+			// A script of another file: its id is that file's, and must
+			// never find one of ours (see readTrigger).
+			reference := firstAttr(external, "name", "Name")
+			if reference == "" {
+				reference = "another file"
+			}
+			out["file_reference"] = reference
+		}
+		if calc := findFirstChild(action, "Calculation"); calc != nil {
+			param := strings.TrimSpace(calculationText(calc))
+			if param == "" {
+				return out
+			}
+			if bound, ok := l.bindFormula(param); ok {
+				out["parameter"] = bound
+			} else {
+				out["parameter"] = param
+				out["parameter_problem"] = "the parameter could not be bound to the imported fields"
+				out["enabled"] = false
+			}
+		}
+		return out
+	}
+	step := findFirstChild(action, "Step")
+	if step == nil {
+		return nil
+	}
+	resolved := canonicalScriptStep(firstAttr(step, "name"), firstAttr(step, "id"))
+	params, _, _ := decodeStepParams(step, resolved.Canonical)
+	// As convertScriptNode does: a protected PDF must not be written
+	// unprotected.
+	if resolved.Canonical == "Save Records as PDF" && pdfSecurityRequested(step) {
+		params["pdf_security"] = true
+	}
+	if id := firstAttr(step, "id"); id != "" {
+		params["filemaker_step_id"] = id
+	}
+	out := map[string]interface{}{"type": "single_step", "step_type": resolved.Canonical, "params": params}
+	fieldsBound := l.bindStepFields(params)
+	if !fieldsBound {
+		out["field_problem"] = "a field the step names is not among the imported fields"
+	}
+	if !resolved.Supported || !fieldsBound || strings.EqualFold(firstAttr(step, "enable"), "false") {
+		out["enabled"] = false
+		if !resolved.Supported {
+			l.buttonsUnrun++
+		} else if !fieldsBound {
+			l.buttonsUnbound++
+		}
+	}
+	return out
+}
+
+// bindStepFields points every field a button's step names (its target, its
+// sort or find fields...) at the column the import gave that field. The
+// step decoder only sanitises the source name, and two source fields
+// sanitised alike (Unit Price, Unit_Price) are imported as two columns
+// (unit_price, unit_price_2): only the table's field map tells which one is
+// meant. It answers false when a field of an imported table cannot be
+// placed. A field of an occurrence that is not known here is left as the
+// decoder wrote it; one of another file's table gets that file's name for it.
+func (l *nativeLayout) bindStepFields(v interface{}) bool {
+	ok := true
+	switch t := v.(type) {
+	case map[string]interface{}:
+		if label, _ := t["field_label"].(string); label != "" {
+			if field, _ := t["field"].(string); field != "" && !strings.HasPrefix(field, "$") && !l.bindStepField(t, label) {
+				ok = false
+			}
+		}
+		for _, child := range t {
+			if !l.bindStepFields(child) {
+				ok = false
+			}
+		}
+	case []interface{}:
+		for _, child := range t {
+			if !l.bindStepFields(child) {
+				ok = false
+			}
+		}
+	case []map[string]interface{}:
+		for _, child := range t {
+			if !l.bindStepFields(child) {
+				ok = false
+			}
+		}
+	}
+	return ok
+}
+
+// bindStepField binds one entry naming the source field label, read
+// through the occurrence the entry names (field_table or table, as the
+// source or sanitised) or else the layout's.
+func (l *nativeLayout) bindStepField(entry map[string]interface{}, label string) bool {
+	occName, _ := entry["field_table"].(string)
+	if occName == "" {
+		occName, _ = entry["table"].(string)
+	}
+	if occName == "" {
+		occName = l.occName
+	}
+	o, found := l.ctx.binding.occByName[strings.ToLower(occName)]
+	if !found {
+		// The sanitised name the DDR decoder writes: taken only when one
+		// occurrence has it.
+		matches := 0
+		for _, candidate := range l.ctx.binding.occByName {
+			if sanitizeIdentifier(candidate.name) == occName {
+				o, matches = candidate, matches+1
+			}
+		}
+		if matches != 1 {
+			return true
+		}
+	}
+	if o.external {
+		// Named as the other file's migration names its columns, as a
+		// field object of that occurrence is (see column).
+		entry["field"] = externalFieldName(label)
+		return true
+	}
+	names := l.ctx.binding.fields[o.table]
+	if names == nil {
+		return true
+	}
+	column, ok := names.resolve(label)
+	if !ok {
+		return false
+	}
+	entry["field"] = column
+	return true
+}
+
+// portal converts a portal showing the records of an occurrence one
+// relationship from the layout's: the rows it shows, from which, their
+// sort and filter; then the objects of its first row, which every row
+// repeats with its own record. A portal reaching its occurrence through
+// several relationships lists the records along that path
+// (occurrence_path), as a field there reads the first of them.
+func (l *nativeLayout) portal(obj *xmlNode) {
+	p := findFirstChild(obj, "Portal")
+	base := l.baseObject(obj)
+	if p == nil || base == nil {
+		return
+	}
+	to := findFirstChild(p, "TableOccurrenceReference")
+	if to == nil {
+		l.pending["portal"]++
+		return
+	}
+	occ, found := l.ctx.binding.occByName[strings.ToLower(firstAttr(to, "name"))]
+	var occurrences, relationships []string
+	if found && !l.occExternal {
+		occurrences, relationships = l.ctx.occurrencePath(l.occID, occ.id)
+	}
+	if len(relationships) == 0 {
+		l.pending["portal"]++
+		return
+	}
+	config := map[string]interface{}{
+		"occurrence":      occ.name,
+		"show_scroll_bar": true,
+	}
+	if len(relationships) == 1 {
+		config["relationship_id"] = relationships[0]
+		// As in FileMaker, the empty last row is offered only where the
+		// relationship allows creating records on the portal's side.
+		config["allow_creation"] = true
+	} else {
+		// Several relationships away: every record reached at the end of
+		// the chain is listed. No record is created through it.
+		path := make([]interface{}, len(occurrences))
+		for i, id := range occurrences {
+			path[i] = l.ctx.occNames[id]
+		}
+		config["occurrence_path"] = path
+		config["allow_creation"] = false
+		l.portalsFar++
+	}
+	if o := findFirstChild(p, "Options"); o != nil {
+		if n, err := strconv.Atoi(firstAttr(o, "index")); err == nil && n > 1 {
+			config["initial_row"] = n
+		}
+		if n, err := strconv.Atoi(firstAttr(o, "show")); err == nil && n > 0 {
+			config["row_count"] = n
+			// FileMaker divides the portal into its rows, however short.
+			if h, _ := base["height"].(float64); h > 0 {
+				config["row_height"] = h / float64(n)
+			}
+		}
+	}
+	if spec := findFirstChild(p, "SortSpecification"); spec != nil {
+		// sort is what the portal sorts its rows by here: fields of its own
+		// occurrence, ascending or descending. sort_fields is FileMaker's
+		// whole sort order, fields of another occurrence and value list
+		// orders included.
+		var keys []string
+		var fields []interface{}
+		for _, sort := range findNodes(spec, "Sort") {
+			ref := childPath(sort, "PrimaryField", "FieldReference")
+			if ref == nil {
+				continue
+			}
+			column, at, ok := l.column(ref)
+			if !ok {
+				l.portalSort++
+				continue
+			}
+			order := "ascending"
+			switch firstAttr(sort, "type") {
+			case "Descending":
+				order = "descending"
+			case "Custom":
+				order = "custom"
+			}
+			field := map[string]interface{}{"field_name": column, "table_occurrence": at.name, "order": order}
+			if order == "custom" {
+				if vl := findFirstChild(sort, "ValueListReference"); vl != nil {
+					if id := l.ctx.valueLists[strings.ToLower(firstAttr(vl, "name"))]; id != "" {
+						field["value_list_id"] = id
+					}
+				}
+			}
+			fields = append(fields, field)
+			if at.id != occ.id || order == "custom" {
+				l.portalSort++
+				continue
+			}
+			if order == "descending" {
+				column = "-" + column
+			}
+			keys = append(keys, column)
+		}
+		if len(keys) > 0 {
+			config["sort"] = strings.Join(keys, ",")
+		}
+		if len(fields) > 0 {
+			config["sort_fields"] = fields
+		}
+	}
+	if c := findFirstChild(p, "Calculation"); c != nil {
+		// A field of a file closed at export is named by its id only.
+		if formula := strings.TrimSpace(markNamelessFieldReferences(c, calculationText(c))); formula != "" {
+			// FileMaker evaluates the filter on each related record, from
+			// the layout: Browse mode reads a field named alone from the
+			// row, so one of the portal's occurrence is written so, bound
+			// from it; one of another solution's table is named only
+			// through its occurrence, so its filter is bound from the
+			// layout, the layout's fields qualified.
+			var filter string
+			var ok bool
+			if occ.external {
+				filter, ok = l.bindQualified(formula)
+			} else {
+				fb := l.ctx.binding.bind(occ.table, formula, occ.name, fmt.Sprintf("the portal filter of the layout %q", l.name))
+				filter, ok = fb.rewritten, fb.why == ""
+			}
+			if ok {
+				config["filter"] = filter
+			} else {
+				// Rows the filter would leave out are never shown.
+				config["filter"] = "0"
+				config["filter_problem"] = true
+				l.portalFilter++
+			}
+		}
+	}
+	base["type"] = "portal"
+	base["portal_config"] = config
+	base["style"] = l.style(obj, []string{"portal"}, false)
+	base["id"] = l.objectID(obj)
+	l.objects = append(l.objects, base)
+	l.ctx.count("Portal").Migrated++
+	if list := findFirstChild(p, "ObjectList"); list != nil {
+		outer, first := l.inPortal, len(l.objects)
+		l.inPortal = true
+		l.inside(obj, func() { l.convertList(list) })
+		l.inPortal = outer
+		// The portal's row objects say they are its, as FileMaker nests
+		// them in it: their bounds alone do not tell. FileMaker draws them
+		// within the portal, so one jutting out of it, often by a fraction
+		// of a point at its border, is drawn to the portal's edge.
+		for _, o := range l.objects[first:] {
+			if _, ok := o["portal"]; !ok {
+				o["portal"] = base["id"]
+				// A popover's panel opened from a row is drawn over the
+				// layout, not in the row.
+				if _, onPanel := o["panel"]; !onPanel {
+					clipToBox(o, base)
+				}
+			}
+		}
+	}
+}
+
+// clipToBox trims the box of o to the part of it within box, when they
+// overlap, so that a client adding up its x and width (y and height) finds
+// it within box.
+func clipToBox(o, box map[string]interface{}) {
+	num := func(m map[string]interface{}, k string) float64 { f, _ := m[k].(float64); return f }
+	clip := func(pos, size, boxPos, boxSize string) bool {
+		start, end := num(o, pos), num(o, pos)+num(o, size)
+		limit := num(box, pos) + num(box, boxSize)
+		if start >= num(box, pos) && end <= limit {
+			return true
+		}
+		start, end = math.Max(start, num(box, pos)), math.Min(end, limit)
+		if end <= start {
+			return false
+		}
+		extent := end - start
+		for extent > 0 && start+extent > limit {
+			extent = math.Nextafter(extent, 0)
+		}
+		o[pos], o[size] = start, extent
+		return true
+	}
+	if !overlaps(o, box) {
+		return
+	}
+	clip("x", "width", "x", "width")
+	clip("y", "height", "y", "height")
+}
+
+// overlaps reports whether the boxes of a and b share some area.
+func overlaps(a, b map[string]interface{}) bool {
+	num := func(m map[string]interface{}, k string) float64 { f, _ := m[k].(float64); return f }
+	return num(a, "x") < num(b, "x")+num(b, "width") && num(b, "x") < num(a, "x")+num(a, "width") &&
+		num(a, "y") < num(b, "y")+num(b, "height") && num(b, "y") < num(a, "y")+num(a, "height")
+}
+
+// popover converts a popover button: the button, then its panel's
+// background and objects, each saying it is on the button's only panel,
+// closed when the layout opens (default_panel -1), so a click on the button
+// shows them and another hides them.
+func (l *nativeLayout) popover(obj *xmlNode) {
+	holder := findFirstChild(obj, "PopoverButton")
+	base := l.baseObject(obj)
+	if holder == nil || base == nil {
+		return
+	}
+	l.button(obj, holder, base)
+	delete(base, "action")
+	base["type"] = "popover_button"
+	base["default_panel"] = -1
+	id := l.objectID(obj)
+	base["id"] = id
+	l.conditionalFormats(obj, base)
+	l.textHideSelf(obj, base)
+	l.objects = append(l.objects, base)
+	l.ctx.count("Popover Button").Migrated++
+	if l.popovers == nil {
+		l.popovers = map[string]bool{}
+	}
+	l.popovers[id] = true
+	var panel *xmlNode
+	for _, c := range holder.Children {
+		if c.Name == "LayoutObject" && firstAttr(c, "type") == "PopoverPanel" {
+			panel = c
+		}
+	}
+	if panel == nil {
+		return
+	}
+	start := len(l.objects)
+	// The panel is placed on the layout, its objects from its corner.
+	outer := l.origin
+	l.origin = [2]float64{}
+	defer func() { l.origin = outer }()
+	if back := l.baseObject(panel); back != nil {
+		back["type"] = "rect"
+		style := l.style(panel, []string{"popover"}, false)
+		if _, filled := style["fill_color"]; !filled {
+			style["fill_color"] = "#FFFFFF"
+		}
+		if w, _ := style["border_width"].(float64); w <= 0 {
+			style["border_width"] = 1.0
+			style["border_color"] = "#BDBDBD"
+		}
+		back["style"] = style
+		back["id"] = l.objectID(panel)
+		l.objects = append(l.objects, back)
+		l.ctx.count("PopoverPanel").Migrated++
+	}
+	if list := findFirstChild(panel, "ObjectList"); list != nil {
+		l.inside(panel, func() { l.convertList(list) })
+	}
+	for _, o := range l.objects[start:] {
+		if _, nested := o["panel"]; !nested {
+			o["panel"] = map[string]interface{}{"control": id, "index": 0}
+		}
+	}
+}
+
+// groupedButton keeps the objects a grouped button draws, and puts over
+// them a button without a fill or a label that runs its action.
+func (l *nativeLayout) groupedButton(obj *xmlNode) {
+	g := findFirstChild(obj, "GroupedButton")
+	if g == nil {
+		return
+	}
+	if list := findFirstChild(g, "ObjectList"); list != nil {
+		l.inside(obj, func() { l.convertList(list) })
+	}
+	base := l.baseObject(obj)
+	if base == nil {
+		return
+	}
+	base["type"] = "button"
+	base["text"] = ""
+	base["style"] = map[string]interface{}{"fill_color": "#00000000", "border_width": 0.0}
+	if action := l.buttonAction(findFirstChild(g, "action")); action != nil {
+		base["action"] = action
+	}
+	base["id"] = l.objectID(obj)
+	// Its formats are reported, not kept (see formattedKinds).
+	l.conditionalFormats(obj, map[string]interface{}{"type": "grouped_button"})
+	l.objects = append(l.objects, base)
+	l.ctx.count("Grouped Button").Migrated++
+}
+
+// buttonBar keeps each segment of a button bar as a button at its place.
+func (l *nativeLayout) buttonBar(obj *xmlNode) {
+	list := childPath(obj, "ButtonBar", "ObjectList")
+	if list == nil {
+		return
+	}
+	l.inside(obj, func() {
+		for _, seg := range list.Children {
+			if seg.Name != "LayoutObject" {
+				continue
+			}
+			if firstAttr(seg, "type") == "Popover Button" {
+				l.popover(seg) // a segment opening a popover
+				continue
+			}
+			base := l.baseObject(seg)
+			if base == nil {
+				continue
+			}
+			if l.button(seg, findFirstChild(seg, "Button"), base) {
+				base["id"] = l.objectID(seg)
+				l.conditionalFormats(seg, base)
+				l.textHideSelf(seg, base)
+				l.objects = append(l.objects, base)
+				l.ctx.count("Button").Migrated++
+			}
+		}
+	})
+	l.ctx.count("Button Bar").Migrated++
+}
+
+// bindLayoutButtons binds the script each migrated button runs to the
+// imported scripts, as a trigger's is: by FileMaker id, then by a name only
+// one script has. A button whose script is not found, or whose name several
+// scripts share, is kept switched off, and the solution's report says how
+// many there are.
+func bindLayoutButtons(bundle *schema.SolutionBundle, scripts scriptIndex, solution string) []ReportItem {
+	missing, ambiguous, external := 0, 0, 0
+	for li := range bundle.Layouts {
+		forEachLayoutObject(bundle.Layouts[li].Definition, func(obj map[string]interface{}) {
+			action, _ := obj["action"].(map[string]interface{})
+			if action == nil || action["type"] != "perform_script" {
+				return
+			}
+			_, fromSource := action[sourceScriptIDKey]
+			if !fromSource {
+				return // not a migrated button
+			}
+			id, matches := scripts.resolve(action)
+			delete(action, sourceScriptIDKey)
+			switch {
+			case id != "":
+				action["script_id"] = id
+				return
+			case action["file_reference"] != nil:
+				external++
+			case matches > 1:
+				ambiguous++
+			default:
+				missing++
+			}
+			action["enabled"] = false
+		})
+	}
+	var parts []string
+	if missing > 0 {
+		parts = append(parts, fmt.Sprintf("%d run a script that is not among the imported scripts", missing))
+	}
+	if ambiguous > 0 {
+		parts = append(parts, fmt.Sprintf("%d run a script whose name several imported scripts share", ambiguous))
+	}
+	if external > 0 {
+		parts = append(parts, fmt.Sprintf("%d run a script of another FileMaker file", external))
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return []ReportItem{{Category: CategoryManualActionRequired, Domain: "layout", SourceName: solution,
+		Detail: "Migrated buttons kept switched off: " + strings.Join(parts, "; ") + ". Choose their script in Layout mode"}}
+}
+
+// forEachLayoutObject calls fn with every object of a layout definition,
+// as converted or as read back from JSON.
+func forEachLayoutObject(def map[string]interface{}, fn func(map[string]interface{})) {
+	switch objects := def["objects"].(type) {
+	case []map[string]interface{}:
+		for _, o := range objects {
+			fn(o)
+		}
+	case []interface{}:
+		for _, raw := range objects {
+			if o, ok := raw.(map[string]interface{}); ok {
+				fn(o)
+			}
+		}
+	}
 }

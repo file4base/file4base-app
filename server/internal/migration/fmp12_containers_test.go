@@ -145,8 +145,10 @@ func TestNativeContainerPrefersOriginalFileOverPreviews(t *testing.T) {
 	}
 }
 
-// #125: Inline forks directly under [table].[5].[row].[fid] are reconstructed
-// and truncated forks (declared length != assembled length) are refused.
+// #125: Inline forks directly under [table].[5].[row].[fid] are reconstructed.
+// #142: a truncated fork (declared length != assembled length) cannot be
+// recovered from any input, so its cell is migrated empty and reported while
+// the record itself is migrated.
 func TestNativeContainerInlineForkAndTruncationGuard(t *testing.T) {
 	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R'}
 	wantHash := sha256.Sum256(pngBytes)
@@ -194,9 +196,30 @@ func TestNativeContainerInlineForkAndTruncationGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if truncConv.Report.Counts.RejectedCount == 0 || truncConv.Report.Counts.RecordsReady != 0 || truncConv.Report.Counts.ContainerFilesMissing != 1 {
-		t.Fatalf("truncated container was not rejected: %+v", truncConv.Report.Counts)
+	counts := truncConv.Report.Counts
+	if counts.RejectedCount != 0 || counts.RecordsReady != 1 || counts.ContainerFilesMissing != 1 || counts.ContainerFilesLost != 1 {
+		t.Fatalf("truncated container was not migrated empty: %+v", counts)
 	}
+	row = truncConv.TableRows["documents"][0]
+	if v, ok := row["attachment"]; ok && v != nil {
+		t.Fatalf("truncated container kept partial bytes: %v", v)
+	}
+	if row["title"] != "Truncated" {
+		t.Fatalf("the rest of the record was not migrated: %+v", row)
+	}
+	assertLostContainerReported(t, truncConv, "documents.attachment (row 1)", "truncated")
+}
+
+// assertLostContainerReported checks that a container cell migrated empty is
+// listed, with its reason, among the actions the user has to take.
+func assertLostContainerReported(t *testing.T, c *ConvertedSolution, table, reason string) {
+	t.Helper()
+	for _, it := range c.Report.ManualActionRequired {
+		if it.Domain == "data" && strings.Contains(it.Detail, table) && strings.Contains(it.Detail, "migrated empty") && strings.Contains(it.Detail, reason) {
+			return
+		}
+	}
+	t.Fatalf("lost container cell not reported (%q): %+v", reason, c.Report.ManualActionRequired)
 }
 
 // #125: External container storage references resolve when backing files are
@@ -323,8 +346,65 @@ func TestNativeContainerRefusesDeclaredLengthInsideASegment(t *testing.T) {
 	content := bytes.Repeat([]byte{0xab}, 48) // three 16-byte segments
 	c := convertSingleSection31Container(t, encodeHBAM7FNAM("image", "logo.jpg"),
 		map[string][]byte{"JPEG": content}, map[string]uint32{"JPEG": 40})
-	if c.Report.Counts.ContainerFilesReconstructed != 0 || c.Report.Counts.ContainerFilesMissing != 1 {
+	if c.Report.Counts.ContainerFilesReconstructed != 0 || c.Report.Counts.ContainerFilesMissing != 1 || c.Report.Counts.ContainerFilesLost != 1 {
 		t.Fatalf("a length that is not a segment boundary was accepted: %+v", c.Report.Counts)
+	}
+	if c.Report.Counts.RejectedCount != 0 || c.Report.Counts.RecordsReady != 1 {
+		t.Fatalf("the misaligned fork blocked the record: %+v", c.Report.Counts)
+	}
+	if v, ok := c.TableRows["documents"][0]["attachment"]; ok && v != nil {
+		t.Fatalf("misaligned fork kept bytes: %v", v)
+	}
+}
+
+// #142: a cell referring to a Section 31 object the table does not have holds
+// no data anywhere in the file. It is migrated empty and reported; it must not
+// block every record of the file.
+func TestNativeContainerDanglingObjectReferenceKeepsRecords(t *testing.T) {
+	jpeg := []byte{0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9}
+	payload := appendHBAM7TableCatalog(nil, 129, "Documents", []testHBAM7FieldSpec{
+		{id: 1, name: "Title", fieldClass: hbamFieldClassNormal, dataType: hbamDataTypeText},
+		{id: 2, name: "Attachment", fieldClass: hbamFieldClassNormal, dataType: hbamDataTypeContainer},
+	})
+	payload = appendHBAM7SingleRow(payload, 129, 1, map[byte]string{1: "Kept"})
+	payload = appendSection5ContainerRef(payload, 129, 1, 2, "01")
+	payload = appendHBAM7SingleRow(payload, 129, 2, map[byte]string{1: "Orphan"})
+	payload = appendSection5ContainerRef(payload, 129, 2, 2, "02") // object 2 does not exist
+	payload = appendSection31Object(payload, 129, 1, encodeHBAM7FNAM("image", "kept.jpg"),
+		map[string][]byte{"JPEG": jpeg}, nil)
+
+	c, err := AnalyzeAndConvertNative(MigrationRequest{DesignXML: containerDesign}, buildSyntheticHBAM7(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := c.Report.Counts
+	if counts.RejectedCount != 0 || counts.RecordsReady != 2 {
+		t.Fatalf("the dangling reference blocked the records: %+v %+v", counts, c.Report.Rejected)
+	}
+	if counts.ContainerCellsDetected != 2 || counts.ContainerFilesReconstructed != 1 || counts.ContainerFilesLost != 1 {
+		t.Fatalf("unexpected container counts: %+v", counts)
+	}
+	rows := map[string]map[string]interface{}{}
+	for _, row := range c.TableRows["documents"] {
+		rows[row["title"].(string)] = row
+	}
+	if got, _ := rows["Kept"]["attachment"].([]byte); !bytes.Equal(got, jpeg) {
+		t.Fatalf("the valid container was not migrated: %v", rows["Kept"])
+	}
+	if v, ok := rows["Orphan"]["attachment"]; ok && v != nil {
+		t.Fatalf("the orphaned cell was not left empty: %v", v)
+	}
+	assertLostContainerReported(t, c, "documents.attachment (row 2)", "no reconstructable payload")
+}
+
+// Secure external storage holds the file, encrypted, outside the .fmp12: the
+// user can make it migratable in FileMaker, so it keeps blocking the import
+// instead of being migrated empty.
+func TestNativeContainerSecureExternalStorageStillBlocks(t *testing.T) {
+	c := convertSingleSection31Container(t, encodeHBAM7FNAM("image", "secret.jpg"),
+		map[string][]byte{"ENCR": {1, 2, 3, 4}}, nil)
+	if c.Report.Counts.RejectedCount == 0 || c.Report.Counts.RecordsReady != 0 || c.Report.Counts.ContainerFilesLost != 0 {
+		t.Fatalf("secure external storage did not block the import: %+v", c.Report.Counts)
 	}
 }
 

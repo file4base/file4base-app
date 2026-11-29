@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:file4base_client/core/api/api_client.dart';
 import 'package:file4base_client/core/services/auto_save_service.dart';
+import 'package:file4base_client/features/security/set_password_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:qr/qr.dart';
@@ -51,7 +52,7 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
   /// The capabilities each role holds (#39). Defaults are what a server
   /// without them reports: every role holds everything.
   List<RolePrivilegesModel> _rolePrivileges = const [
-    RolePrivilegesModel(role: 'owner'),
+    RolePrivilegesModel(role: 'owner', fmRest: true),
     RolePrivilegesModel(role: 'admin'),
     RolePrivilegesModel(role: 'user'),
   ];
@@ -60,7 +61,7 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
   bool _isLoading = true;
   String? _errorMessage;
   String _searchQuery = '';
-  String _statusFilter = 'all'; // 'all', 'active', 'inactive'
+  String _statusFilter = 'all'; // 'all', 'active', 'inactive', 'pending'
 
   @override
   void initState() {
@@ -144,6 +145,7 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
     return _users.where((u) {
       if (_statusFilter == 'active' && !u.isActive) return false;
       if (_statusFilter == 'inactive' && u.isActive) return false;
+      if (_statusFilter == 'pending' && !u.passwordPending) return false;
       if (_searchQuery.isNotEmpty) {
         final query = _searchQuery.toLowerCase();
         final matchName = u.username.toLowerCase().contains(query);
@@ -156,6 +158,10 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
 
   int get _activeCount => _users.where((u) => u.isActive).length;
   int get _inactiveCount => _users.where((u) => !u.isActive).length;
+
+  /// Accounts a migration or a solution import created without a usable
+  /// password (#198).
+  int get _pendingPasswordCount => _users.where((u) => u.passwordPending).length;
 
   bool _isCurrentUser(UserModel user) => user.id == widget.currentUser.id || user.username == widget.currentUser.username;
 
@@ -202,8 +208,9 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
   }
 
   bool _isLastActiveOwner(UserModel user) {
-    if (user.role != 'owner' || !user.isActive) return false;
-    final activeOwners = _users.where((u) => u.role == 'owner' && u.isActive).length;
+    if (user.role != 'owner' || !user.isActive || user.passwordPending) return false;
+    // An owner still waiting for a password cannot sign in (#198).
+    final activeOwners = _users.where((u) => u.role == 'owner' && u.isActive && !u.passwordPending).length;
     return activeOwners <= 1;
   }
 
@@ -267,128 +274,34 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
   }
 
   Future<void> _showChangePasswordDialog(UserModel user) async {
-    final passwordController = TextEditingController();
-    final confirmController = TextEditingController();
-    var obscure = true;
-    String? dialogError;
-
-    await showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlgState) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          title: Row(
-            children: [
-              const Icon(Icons.key_outlined, color: Color(0xFF1E88E5), size: 22),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text('Change password: ${user.username}', style: const TextStyle(fontSize: 16)),
-              ),
-            ],
-          ),
-          content: SizedBox(
-            width: 420,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Enter the new password for account "${user.username}".',
-                  style: const TextStyle(fontSize: 12, color: Colors.grey),
-                ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: passwordController,
-                  obscureText: obscure,
-                  decoration: InputDecoration(
-                    labelText: 'New password',
-                    border: const OutlineInputBorder(),
-                    isDense: true,
-                    prefixIcon: const Icon(Icons.lock_outline, size: 18),
-                    suffixIcon: IconButton(
-                      icon: Icon(obscure ? Icons.visibility_off : Icons.visibility, size: 18),
-                      onPressed: () => setDlgState(() => obscure = !obscure),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: confirmController,
-                  obscureText: obscure,
-                  decoration: InputDecoration(
-                    labelText: 'Confirm password',
-                    border: const OutlineInputBorder(),
-                    isDense: true,
-                    prefixIcon: const Icon(Icons.lock_reset, size: 18),
-                    suffixIcon: IconButton(
-                      icon: Icon(obscure ? Icons.visibility_off : Icons.visibility, size: 18),
-                      onPressed: () => setDlgState(() => obscure = !obscure),
-                    ),
-                  ),
-                ),
-                if (dialogError != null) ...[
-                  const SizedBox(height: 12),
-                  Text(dialogError!, style: const TextStyle(color: Colors.red, fontSize: 12)),
-                ],
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF1E88E5),
-                foregroundColor: Colors.white,
-              ),
-              icon: const Icon(Icons.check, size: 18),
-              label: const Text('Save password'),
-              onPressed: () async {
-                final p1 = passwordController.text;
-                final p2 = confirmController.text;
-                if (p1.isEmpty) {
-                  setDlgState(() => dialogError = 'Password cannot be empty.');
-                  return;
-                }
-                if (p1 != p2) {
-                  setDlgState(() => dialogError = 'Passwords do not match.');
-                  return;
-                }
-
-                try {
-                  await widget.apiClient.updateUser(
-                    user.id,
-                    role: user.role,
-                    password: p1,
-                    isActive: user.isActive,
-                    database: widget.databaseName,
-                  );
-                  widget.onModified?.call();
-                  AutoSaveService.instance.markDirty();
-                  if (ctx.mounted) Navigator.of(ctx).pop();
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text('Password for "${user.username}" updated successfully.'),
-                        backgroundColor: Colors.green.shade700,
-                      ),
-                    );
-                  }
-                } catch (e) {
-                  setDlgState(() => dialogError = e.toString().replaceFirst('Exception: ', ''));
-                }
-              },
-            ),
-          ],
-        ),
+    final updated = await SetPasswordDialog.show(
+      context,
+      apiClient: widget.apiClient,
+      user: user,
+      databaseName: widget.databaseName,
+      isOwnAccount: _isCurrentUser(user),
+    );
+    if (updated == null || !mounted) return;
+    widget.onModified?.call();
+    AutoSaveService.instance.markDirty();
+    setState(() {
+      final index = _users.indexWhere((u) => u.id == user.id);
+      if (index != -1) _users[index] = updated;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(user.passwordPending
+            ? 'Password for "${user.username}" set.${updated.isActive ? ' The account can now sign in.' : ' Activate the account to let it sign in.'}'
+            : 'Password for "${user.username}" updated successfully.'),
+        backgroundColor: Colors.green.shade700,
       ),
     );
   }
 
   Future<void> _showAccountDialog({UserModel? userToEdit}) async {
     final isNew = userToEdit == null;
+    // Your own password changes in its own dialog, which asks for the current one (#209).
+    final isOwnAccount = !isNew && _isCurrentUser(userToEdit);
     final usernameController = TextEditingController(text: userToEdit?.username ?? '');
     final passwordController = TextEditingController();
     var selectedRole = userToEdit?.role ?? 'user';
@@ -537,9 +450,14 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
                                 child: TextField(
                                   controller: passwordController,
                                   obscureText: obscurePassword,
+                                  enabled: !isOwnAccount,
                                   decoration: InputDecoration(
                                     labelText: isNew ? 'Initial password *' : 'New password (optional)',
-                                    hintText: isNew ? 'Required' : 'Leave blank to keep the current password',
+                                    hintText: isNew
+                                        ? 'Required'
+                                        : isOwnAccount
+                                            ? 'Use Change password (key icon) for your own account'
+                                            : 'Leave blank to keep the current password',
                                     border: const OutlineInputBorder(),
                                     isDense: true,
                                     prefixIcon: const Icon(Icons.lock_outline, size: 18),
@@ -1555,8 +1473,13 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
                     label: Text('Inactive', style: TextStyle(fontSize: 11)),
                   ),
                 ],
-                selected: {_statusFilter},
-                onSelectionChanged: (set) => setState(() => _statusFilter = set.first),
+                // The pending filter is chosen from the notice below, and
+                // leaves none of these selected.
+                emptySelectionAllowed: true,
+                selected: {if (_statusFilter != 'pending') _statusFilter},
+                onSelectionChanged: (set) {
+                  if (set.isNotEmpty) setState(() => _statusFilter = set.first);
+                },
               ),
               const SizedBox(width: 12),
 
@@ -1575,6 +1498,10 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
             ],
           ),
           const SizedBox(height: 14),
+          if (_pendingPasswordCount > 0 || _statusFilter == 'pending') ...[
+            _buildPendingPasswordNotice(),
+            const SizedBox(height: 10),
+          ],
 
           // Accounts Table
           Expanded(
@@ -1626,6 +1553,8 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
                               itemBuilder: (ctx, idx) {
                                 final user = filtered[idx];
                                 final isCurrent = _isCurrentUser(user);
+                                // The server refuses these to anyone but a super-owner (#209).
+                                final superOwnerLocked = user.superOwner && !_viewerIsSuperOwner && !isCurrent;
                                 final isLastOwner = _isLastActiveOwner(user);
                                 final perms = _userPermissionsMap[user.id] ?? [];
                                 final accessibleLayouts = perms.where((p) => p.accessLevel != 'none').length;
@@ -1657,7 +1586,7 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
                                                   value: user.isActive,
                                                   activeThumbColor: Colors.green,
                                                   materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                                  onChanged: (isCurrent || (user.isActive && isLastOwner))
+                                                  onChanged: (isCurrent || superOwnerLocked || (user.isActive && isLastOwner))
                                                       ? null
                                                       : (val) => _toggleUserActive(user, val),
                                                 ),
@@ -1741,6 +1670,31 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
                                                                 style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.tealAccent),
                                                               ),
                                                             ],
+                                                          ),
+                                                        ),
+                                                      if (user.passwordPending)
+                                                        Tooltip(
+                                                          message: 'Created by a migration or a solution import without a password: '
+                                                              'it cannot sign in until a password is set.',
+                                                          child: Container(
+                                                            key: Key('password-pending-badge-${user.username}'),
+                                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                                            decoration: BoxDecoration(
+                                                              color: Colors.amber.shade900.withValues(alpha: 0.3),
+                                                              borderRadius: BorderRadius.circular(10),
+                                                              border: Border.all(color: Colors.amberAccent, width: 0.8),
+                                                            ),
+                                                            child: const Row(
+                                                              mainAxisSize: MainAxisSize.min,
+                                                              children: [
+                                                                Icon(Icons.key_off_outlined, size: 10, color: Colors.amberAccent),
+                                                                SizedBox(width: 3),
+                                                                Text(
+                                                                  'No password',
+                                                                  style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.amberAccent),
+                                                                ),
+                                                              ],
+                                                            ),
                                                           ),
                                                         ),
                                                     ],
@@ -1830,9 +1784,21 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
                                               visualDensity: VisualDensity.compact,
                                               padding: const EdgeInsets.all(4),
                                               constraints: const BoxConstraints(),
-                                              icon: const Icon(Icons.key_outlined, size: 18),
-                                              tooltip: 'Change password',
-                                              onPressed: () => _showChangePasswordDialog(user),
+                                              icon: Icon(
+                                                Icons.key_outlined,
+                                                size: 18,
+                                                color: user.passwordPending ? Colors.amberAccent : null,
+                                              ),
+                                              tooltip: user.isOwner && !widget.currentUser.isOwner
+                                                  ? 'Only an owner can set the password of an owner account'
+                                                  : superOwnerLocked
+                                                      ? 'Only a super-owner can manage a super-owner account'
+                                                      : user.passwordPending
+                                                          ? 'Set a password so that it can sign in'
+                                                          : 'Change password',
+                                              onPressed: (user.isOwner && !widget.currentUser.isOwner) || superOwnerLocked
+                                                  ? null
+                                                  : () => _showChangePasswordDialog(user),
                                             ),
                                             const SizedBox(width: 2),
 
@@ -1842,8 +1808,10 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
                                               padding: const EdgeInsets.all(4),
                                               constraints: const BoxConstraints(),
                                               icon: const Icon(Icons.edit_outlined, size: 18),
-                                              tooltip: 'Edit account and privileges',
-                                              onPressed: () => _showAccountDialog(userToEdit: user),
+                                              tooltip: superOwnerLocked
+                                                  ? 'Only a super-owner can manage a super-owner account'
+                                                  : 'Edit account and privileges',
+                                              onPressed: superOwnerLocked ? null : () => _showAccountDialog(userToEdit: user),
                                             ),
                                             const SizedBox(width: 2),
 
@@ -1866,12 +1834,16 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
                                               icon: Icon(
                                                 Icons.delete_outline,
                                                 size: 18,
-                                                color: (isCurrent || (user.role == 'owner' && _users.where((u) => u.role == 'owner').length <= 1))
+                                                color: (isCurrent || superOwnerLocked || (user.role == 'owner' && _users.where((u) => u.role == 'owner').length <= 1))
                                                     ? Colors.grey.shade700
                                                     : Colors.redAccent,
                                               ),
-                                              tooltip: isCurrent ? 'You cannot delete your own account' : 'Delete account',
-                                              onPressed: (isCurrent || (user.role == 'owner' && _users.where((u) => u.role == 'owner').length <= 1))
+                                              tooltip: isCurrent
+                                                  ? 'You cannot delete your own account'
+                                                  : superOwnerLocked
+                                                      ? 'Only a super-owner can manage a super-owner account'
+                                                      : 'Delete account',
+                                              onPressed: (isCurrent || superOwnerLocked || (user.role == 'owner' && _users.where((u) => u.role == 'owner').length <= 1))
                                                   ? null
                                                   : () => _deleteUser(user),
                                             ),
@@ -1888,6 +1860,42 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
                 ),
               ),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Says which accounts cannot sign in for want of a password (#198), and
+  /// lists only them on request.
+  Widget _buildPendingPasswordNotice() {
+    final count = _pendingPasswordCount;
+    final showing = _statusFilter == 'pending';
+    return Container(
+      key: const Key('password-pending-notice'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.amber.shade900.withValues(alpha: 0.18),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.6)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.key_off_outlined, size: 16, color: Colors.amberAccent),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              count == 0
+                  ? 'Every account has a password.'
+                  : '$count ${count == 1 ? 'account has' : 'accounts have'} no password: created by a migration or a '
+                      'solution import, ${count == 1 ? 'it' : 'they'} cannot sign in until you set one with the key button.',
+              style: const TextStyle(fontSize: 12),
+            ),
+          ),
+          TextButton(
+            key: const Key('password-pending-filter'),
+            onPressed: () => setState(() => _statusFilter = showing ? 'all' : 'pending'),
+            child: Text(showing ? 'Show all accounts' : 'Show only these', style: const TextStyle(fontSize: 12)),
           ),
         ],
       ),
@@ -2037,7 +2045,9 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
                     'by the privileges below. It does not restrict access by client: the '
                     'desktop client, the Web Client and a direct REST call all speak to the '
                     'same API with the same session token, so the server cannot tell them '
-                    'apart and a setting that claimed to would restrict nothing.',
+                    'apart and a setting that claimed to would restrict nothing. The '
+                    'FileMaker Data API is the exception: it is a separate API with its own '
+                    'sign-in, which the server refuses to roles not granted it.',
                     style: TextStyle(fontSize: 12, color: Colors.blue.shade900),
                   ),
                 ),
@@ -2061,12 +2071,17 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
           ],
           const SizedBox(height: 16),
 
+          // A few cards, built at once rather than lazily as a ListView
+          // would, so every switch exists whether it is scrolled to or not.
           Expanded(
-            child: ListView(
-              children: [
-                for (final capability in Capability.all)
-                  _buildCapabilityCard(capability, isOwner),
-              ],
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final capability in Capability.all)
+                    _buildCapabilityCard(capability, isOwner),
+                ],
+              ),
             ),
           ),
         ],
@@ -2093,9 +2108,11 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Icon(
-                  capability == Capability.bulkExport
-                      ? Icons.file_download_outlined
-                      : Icons.file_upload_outlined,
+                  switch (capability) {
+                    Capability.bulkExport => Icons.file_download_outlined,
+                    Capability.bulkImport => Icons.file_upload_outlined,
+                    _ => Icons.api_outlined,
+                  },
                   size: 28,
                   color: const Color(0xFF1E88E5),
                 ),

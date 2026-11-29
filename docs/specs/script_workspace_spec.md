@@ -189,7 +189,16 @@ A transfer moves records between two solutions, so the step is deliberately unfo
 - the variable naming the transfer **holds nothing**;
 - the step is pointed the **wrong way** for the definition it names;
 - the transfer reaches **another solution** and this session is not signed in to it. The message names the solution. A definition carries no credential, so authority comes from a session of each end;
-- the transfer ran and was **refused**: nothing was written, and the message carries the counts and the first rejected rows, each with its row number, the two fields and the value.
+- the transfer ran and was **refused**: nothing was written, and the message carries the counts and the first rejections, each with its row number, the two fields and the value.
+
+### Records skipped due to errors (`#231`)
+
+Under `on_rejected: "skip"` — the policy of every transfer created for a migrated FileMaker step — a run imports what FileMaker's Import Records would and skips the rest: a value the destination field cannot hold or its validation refuses is left out of its record, and a record failing *not empty* or a validation by calculation is not written (see [`importing_and_exporting_records.md`](importing_and_exporting_records.md)). The records written are kept and **the script goes on**, as in FileMaker:
+
+- when records were skipped, the step sets `Get(LastError)` to **729**, *Errors occurred during import; records could not be imported* (FileMaker Pro help, *FileMaker error codes*). Values left out of records that were imported set no error: FileMaker's documentation names no code for them;
+- without `Set Error Capture [On]`, the user is shown the import summary — the counts and the first rejections — as FileMaker shows its Import Summary. With it, nothing is shown and the script reads the error and the variables below.
+
+`on_rejected: "abort"` stays the all-or-nothing option: any rejection refuses the run, and the script stops.
 
 ### What a script can read afterwards
 
@@ -200,7 +209,7 @@ A committed run leaves its counts in global variables, so the steps after it can
 | `$$transferAdded` | Records created in the destination. |
 | `$$transferUpdated` | Destination records a match key found and updated. |
 | `$$transferSkipped` | Records passed over for want of a match. |
-| `$$transferRejected` | Rows the destination could not hold. Non-zero only under `on_rejected: "skip"`, since `abort` stops the script. |
+| `$$transferRejected` | Records skipped and values left out, each counted once. Non-zero only under `on_rejected: "skip"`, since `abort` stops the script. |
 | `$$transferCommitted` | `1` when the destination transaction was committed. |
 
 ---
@@ -292,3 +301,15 @@ The pages are those `Print` draws (`LayoutPrintService.slicePages`): the layout 
 - A path calculation that reads a related field is not evaluated on the client.
 - Append works within one run of File4Base only; a PDF from an earlier run is not appended to.
 - In a PDF of the found set, a summary field is computed by the server from the find that made the found set: records omitted from it afterwards (`Omit Record`, `Show Omitted Only`) are still counted. Preview mode has the same limitation.
+
+## 9. `Perform Find` errors (`#149`)
+
+`Perform Find`, `Constrain Found Set`, `Extend Found Set` and `Modify Last Find` with criteria set `Get ( LastError )` to:
+
+- **0** when records were found, **401** when none were;
+- **20** when an *OnModeExit* script kept the window in Find mode;
+- **3** when the server refuses to compute an unstored calculation for so many records (`422 Too Many Records to Compute`): the find was not run;
+- **102** when a criterion names a field the table does not have (`400 Unknown Field`), as FileMaker's *Field is missing*;
+- **401** for any other failure (another `400` or `422`, no access, the network), whose FileMaker code is not certain; a script that tests for 401 after a failed find keeps working.
+
+A failed find leaves the found set as it was, and the window shows the server's reason in a message.

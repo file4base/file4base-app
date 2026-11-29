@@ -79,7 +79,16 @@ func NewStore(dbPath string) (*Store, error) {
 		}
 	}
 
-	db, err := sql.Open("sqlite", cleanPath)
+	// Transactions take the write lock when they begin, so that two
+	// processes sharing the store wait for each other (busy_timeout) rather
+	// than fail when one turns its read into a write (SQLITE_BUSY).
+	dsn := cleanPath
+	if strings.Contains(dsn, "?") {
+		dsn += "&_txlock=immediate"
+	} else {
+		dsn += "?_txlock=immediate"
+	}
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed opening sqlite control store: %w", err)
 	}
@@ -180,7 +189,10 @@ func (s *Store) initSchema(ctx context.Context) error {
 		}
 	}
 	// Stores created before accounts carried a role get the column in place.
-	return s.ensureServerAccountRoleColumn(ctx)
+	if err := s.ensureServerAccountRoleColumn(ctx); err != nil {
+		return err
+	}
+	return s.initScheduleSchema(ctx)
 }
 
 // Close closes the underlying SQLite connection.
