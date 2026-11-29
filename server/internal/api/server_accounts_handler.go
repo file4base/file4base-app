@@ -245,7 +245,7 @@ func writeServerAccountError(w http.ResponseWriter, r *http.Request, err error) 
 			control.ErrLastSuperOwner.Error())
 	case errors.Is(err, control.ErrInvalidServerAccountName):
 		telemetry.WriteValidationProblem(w, r, err.Error(),
-			[]telemetry.InvalidParam{{Name: "name", Reason: "no @, no whitespace, not empty, at most 128 characters"}})
+			[]telemetry.InvalidParam{{Name: "name", Reason: "no @, no whitespace, not empty, at most 64 bytes"}})
 	case errors.Is(err, control.ErrInvalidServerAccount):
 		telemetry.WriteValidationProblem(w, r, err.Error(), nil)
 	default:

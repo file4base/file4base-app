@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -214,4 +215,17 @@ func TestServerAccount_DatabaseNamesCompareExactly(t *testing.T) {
 	reaches, err = store.ServerAccountReaches(ctx, "nobody", "sales")
 	require.NoError(t, err)
 	assert.False(t, reaches)
+}
+
+// #190, point 4: a name fits the sys_users.username column (64), where each
+// database keeps the account's row.
+func TestServerAccount_NameFitsTheDatabaseRow(t *testing.T) {
+	ctx := context.Background()
+	store := newServerAccountStore(t)
+	require.NoError(t, store.CreateServerAccount(ctx, strings.Repeat("a", 64), "pw-1", "user", false, true, nil))
+	assert.ErrorIs(t, store.CreateServerAccount(ctx, strings.Repeat("b", 65), "pw-1", "user", false, true, nil),
+		ErrInvalidServerAccountName)
+	// Bytes, not characters: 33 two-byte letters are 66 bytes.
+	assert.ErrorIs(t, store.CreateServerAccount(ctx, strings.Repeat("é", 33), "pw-1", "user", false, true, nil),
+		ErrInvalidServerAccountName)
 }

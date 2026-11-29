@@ -44,7 +44,10 @@ func invalidServerAccount(reason string) error {
 // or a disabled account, so a caller cannot tell them apart.
 var ErrInvalidCredentials = errors.New("invalid credentials")
 
-const maxServerAccountNameLength = 128
+// maxServerAccountNameLength is the limit of sys_users.username (VARCHAR(64)),
+// where each database keeps the account's row: a longer name could be
+// created but never sign in.
+const maxServerAccountNameLength = 64
 
 // ServerAccount is a server-level identity and the databases it reaches.
 type ServerAccount struct {
