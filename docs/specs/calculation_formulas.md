@@ -147,7 +147,8 @@ by `Sum ( Customers::Fee )` with it, 50,000 about 11 seconds, and 10,000 about
 70 seconds without it. MariaDB has no index on lines, so it takes about 100
 seconds for 10,000 such companies, past the default time limit: narrow such a
 find by a stored field first. An export computes the calculation once for
-the whole found set it writes and reads every page of it from those values;
+the whole found set it writes and finds and sorts every page of it by those
+values (each cell shows the calculation as evaluated when its page is read);
 a client reading a found set a page at a time computes it for each page.
 On MariaDB, text values are read back with `JSON_VALUE`, which unescapes
 them on every version (`JSON_TABLE` does not before 11.4), so quotes, backslashes and line breaks find,

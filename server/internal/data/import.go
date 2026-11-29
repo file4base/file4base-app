@@ -1453,6 +1453,13 @@ func (s *Service) exportRows(
 	for {
 		page, err := found.page(ctx, MaxPageSize, len(all))
 		if err != nil {
+			// The request's time ran out while the pages were read, after the
+			// values were computed: the export is too big for one request, and
+			// refused as such rather than as a failed query.
+			if found.find.join != "" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, fmt.Errorf("%w: the export ran out of time after %d records; narrow it with a criterion on a stored field",
+					ErrTooManyToCompute, len(all))
+			}
 			return nil, err
 		}
 		all = append(all, page...)
