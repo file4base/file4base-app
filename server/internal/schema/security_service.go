@@ -105,6 +105,9 @@ const (
 // The message is deliberately identical for unknown users and wrong passwords.
 var ErrInvalidCredentials = errors.New("invalid username or password")
 
+// ErrPasswordRequired is a sign-in without a password.
+var ErrPasswordRequired = errors.New("password is required")
+
 var (
 	dummyHashOnce sync.Once
 	dummyHash     []byte
@@ -137,7 +140,7 @@ func isValidAccessLevel(level string) bool {
 // also be supplied in totpCode.
 func (s *Service) Authenticate(ctx context.Context, username, password string, totpCode ...string) (*AuthUser, error) {
 	if strings.TrimSpace(password) == "" {
-		return nil, errors.New("password is required")
+		return nil, ErrPasswordRequired
 	}
 	cleanUser := strings.ToLower(strings.TrimSpace(username))
 	if cleanUser == "" {

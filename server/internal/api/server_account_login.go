@@ -76,6 +76,16 @@ func serverAccountReaches(acc *control.ServerAccount, database string) bool {
 func (h *SecurityHandler) signInServerAccount(w http.ResponseWriter, r *http.Request, dbName string, driver dbal.DatabaseDriver, svc *schema.Service, throttleKey, username, password string) {
 	ctx := r.Context()
 
+	// A refusal reads as the database's own sign-in does, so that it does
+	// not tell which names are server accounts reaching the database.
+	if strings.TrimSpace(password) == "" {
+		if locked, retryAfter := h.throttle.Fail(throttleKey); locked {
+			writeLockedOut(w, r, retryAfter)
+			return
+		}
+		telemetry.WriteProblem(w, r, http.StatusUnauthorized, "Authentication Failed", schema.ErrPasswordRequired.Error())
+		return
+	}
 	acc, err := h.controlStore.AuthenticateServerAccount(ctx, username, password)
 	if err != nil && !errors.Is(err, control.ErrInvalidCredentials) {
 		telemetry.WriteInternalError(w, r, errors.New("failed checking the server account"))
@@ -86,7 +96,7 @@ func (h *SecurityHandler) signInServerAccount(w http.ResponseWriter, r *http.Req
 			writeLockedOut(w, r, retryAfter)
 			return
 		}
-		telemetry.WriteProblem(w, r, http.StatusUnauthorized, "Authentication Failed", control.ErrInvalidCredentials.Error())
+		telemetry.WriteProblem(w, r, http.StatusUnauthorized, "Authentication Failed", schema.ErrInvalidCredentials.Error())
 		return
 	}
 
