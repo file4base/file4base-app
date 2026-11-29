@@ -74,7 +74,8 @@ type restoreReport struct {
 // lockRestore lets one restore of a database run at a time, and none
 // while a backup of it is being taken: on MariaDB, which cannot restore in
 // one transaction, a backup taken meanwhile could hold a database half
-// restored, and displace a good backup.
+// restored, and displace a good backup. A scheduled maintenance holds it
+// off as a backup does. The marks are this process's own.
 func (h *ServerAdminHandler) lockRestore(database string) (func(), bool) {
 	key := strings.ToLower(database)
 	h.restoreMu.Lock()
@@ -158,7 +159,7 @@ func (h *ServerAdminHandler) RestoreBackup(w http.ResponseWriter, r *http.Reques
 	unlock, ok := h.lockRestore(targetDB)
 	if !ok {
 		telemetry.WriteProblem(w, r, http.StatusConflict, "Restore In Progress",
-			"a restore or a backup of "+targetDB+" is running; restore it once it ends")
+			"a restore, a backup or a maintenance of "+targetDB+" is running; restore it once it ends")
 		return
 	}
 	defer unlock()

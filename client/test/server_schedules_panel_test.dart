@@ -53,15 +53,24 @@ class _SchedulesApi extends ApiClient {
     },
   ];
   final List<Map<String, dynamic>> created = [];
+  int failLoads = 0;
+  int loads = 0;
   final List<(String, Map<String, dynamic>)> updates = [];
   final List<String> runs = [];
 
   @override
-  Future<Map<String, dynamic>> listServerSchedules() async => {
-        'schedules': schedules,
-        'time_zone': 'Europe/Paris',
-        'scheduler_running': true,
-      };
+  Future<Map<String, dynamic>> listServerSchedules() async {
+    loads++;
+    if (failLoads > 0) {
+      failLoads--;
+      throw Exception('the server did not answer');
+    }
+    return {
+      'schedules': schedules,
+      'time_zone': 'Europe/Paris',
+      'scheduler_running': true,
+    };
+  }
 
   @override
   Future<Map<String, dynamic>> listDatabases() async => {
@@ -157,10 +166,59 @@ void main() {
       'name': 'Night copy',
       'type': 'backup',
       'databases': <String>[],
-      'cron': '0 2 * * *',
+      'cron': '0 3 * * *',
       'enabled': true,
       'keep': 7,
-    });
+    }, reason: 'at 03:00, which no daylight-saving change of Europe or North America skips or repeats');
+  });
+
+  testWidgets('a weekly schedule is never sent without a day', (tester) async {
+    final api = _SchedulesApi();
+    await _pump(tester, api);
+
+    await tester.tap(find.text('New Schedule'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Daily'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Weekly').last);
+    await tester.pumpAndSettle();
+    for (final day in ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']) {
+      await tester.tap(find.widgetWithText(FilterChip, day));
+      await tester.pump();
+    }
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(api.created, isEmpty);
+    expect(find.text('Choose the days it runs on.'), findsOneWidget);
+  });
+
+  testWidgets('a skip after a failure leaves the failure in view', (tester) async {
+    final api = _SchedulesApi();
+    api.schedules[1]['last_skip'] = {
+      'id': 4,
+      'schedule_id': 'sch_2',
+      'trigger': 'schedule',
+      'status': 'skipped',
+      'started_at': '2026-11-29T03:30:00Z',
+      'error': 'the server was not running',
+    };
+    await _pump(tester, api);
+    expect(find.textContaining('Failed · then Skipped', findRichText: true), findsOneWidget);
+    expect(find.text('crm: the solution does not exist'), findsOneWidget);
+  });
+
+  testWidgets('a failed refresh keeps the list and is tried again', (tester) async {
+    final api = _SchedulesApi();
+    await _pump(tester, api);
+    api.failLoads = 1;
+    await tester.pump(const Duration(seconds: 31));
+    await tester.pump();
+    expect(find.text('Nightly backup'), findsOneWidget, reason: 'the list stays');
+    expect(find.textContaining('could not be refreshed'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 31));
+    await tester.pump();
+    expect(api.loads, 3, reason: 'the poll goes on after a failure');
+    expect(find.textContaining('could not be refreshed'), findsNothing);
   });
 
   testWidgets('a backup schedule is never saved without a count of copies to keep', (tester) async {

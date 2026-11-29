@@ -54,6 +54,9 @@ type scheduleJSON struct {
 		DurationMs int64  `json:"duration_ms"`
 		SizeBytes  int64  `json:"size_bytes"`
 	} `json:"last_run"`
+	LastSkip *struct {
+		Status string `json:"status"`
+	} `json:"last_skip"`
 }
 
 type runJSON struct {
@@ -78,7 +81,7 @@ type scheduleHarness struct {
 	store *control.Store
 }
 
-func newScheduleHarness(t *testing.T, store *control.Store, start time.Time) *scheduleHarness {
+func newScheduleHarness(t *testing.T, store *control.Store, start time.Time, tune ...func(*api.Options)) *scheduleHarness {
 	t.Helper()
 	if store == nil {
 		var err error
@@ -93,6 +96,9 @@ func newScheduleHarness(t *testing.T, store *control.Store, start time.Time) *sc
 		o.ControlStore = store
 		o.Schedules = &api.ScheduleOptions{Context: ctx, Interval: 10 * time.Millisecond, Location: paris,
 			Now: clock.Now, Stopped: stopped}
+		for _, f := range tune {
+			f(o)
+		}
 	})
 	// The scheduler stops, and its run ends, before the databases go.
 	t.Cleanup(func() {
