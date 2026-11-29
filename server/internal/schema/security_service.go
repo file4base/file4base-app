@@ -112,6 +112,10 @@ var (
 
 // burnPasswordCheck spends the same time as a real bcrypt comparison so that
 // response timing does not reveal whether a username exists.
+// BurnPasswordCheck takes as long as a wrong password, for a sign-in
+// refused before any password is compared.
+func BurnPasswordCheck(password string) { burnPasswordCheck(password) }
+
 func burnPasswordCheck(password string) {
 	dummyHashOnce.Do(func() {
 		dummyHash, _ = bcrypt.GenerateFromPassword([]byte("file4base-timing-equalizer"), bcrypt.DefaultCost)

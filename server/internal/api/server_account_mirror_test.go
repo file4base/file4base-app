@@ -63,7 +63,8 @@ func TestServerAccountMirror_DatabaseOwnerCannotBecomeSuperOwner(t *testing.T) {
 	// Mallory, owner of aliceDB, gets a password of her choosing into the row.
 	s.forgeMirrorPassword(s.aliceDB, row.ID, "forged-pass-1")
 
-	// /auth/link from a solution that reads aliceDB refuses it.
+	// /auth/link from a solution that reads aliceDB refuses it: root3 is a
+	// server account there, which cannot link yet.
 	rec := s.do(http.MethodPost, "/api/v1/file-references", s.bobToken,
 		map[string]interface{}{"name": "Alice", "database": s.aliceDB}, nil)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
@@ -72,7 +73,7 @@ func TestServerAccountMirror_DatabaseOwnerCannotBecomeSuperOwner(t *testing.T) {
 	}
 	rec = s.do(http.MethodPost, "/api/v1/auth/link", s.bobToken,
 		map[string]string{"database": s.aliceDB, "username": "root3", "password": "forged-pass-1"}, &linked)
-	assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 	assert.Empty(t, linked.Token)
 
 	// Nor do the credentials that authorize a drop.

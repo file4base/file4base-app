@@ -24,20 +24,33 @@ import (
 // refuses the sign-in rather than check the name against the database's own
 // accounts.
 func (h *SecurityHandler) takesServerAccountPath(ctx context.Context, username, database string, driver dbal.DatabaseDriver) (bool, error) {
-	if h.controlStore == nil || strings.Contains(username, "@") {
+	return takesServerAccountPath(ctx, h.controlStore, username, database, driver)
+}
+
+func takesServerAccountPath(ctx context.Context, store *control.Store, username, database string, driver dbal.DatabaseDriver) (bool, error) {
+	if store == nil || strings.Contains(username, "@") {
 		return false, nil
 	}
 	if driver.Dialect().Engine() != dbal.EnginePostgres {
 		return false, nil
 	}
-	return h.controlStore.ServerAccountReaches(ctx, username, database)
+	return store.ServerAccountReaches(ctx, username, database)
 }
+
+var (
+	// errServerAccountsUnavailable is a sign-in refused because the control
+	// store could not be read.
+	errServerAccountsUnavailable = errors.New("the server accounts could not be read; try again later")
+	// errServerAccountCannotLink is a linked sign-in with the name of a
+	// server account that reaches the solution.
+	errServerAccountCannotLink = errors.New("a server account of that name signs in to this database, and server accounts cannot link yet")
+)
 
 // writeServerAccountsUnavailable refuses a sign-in whose name could not be
 // looked up in the control store.
 func writeServerAccountsUnavailable(w http.ResponseWriter, r *http.Request) {
 	telemetry.WriteProblem(w, r, http.StatusServiceUnavailable, "Accounts Unavailable",
-		"the server accounts could not be read; try again later")
+		errServerAccountsUnavailable.Error())
 }
 
 // serverAccountReaches reports whether a server account may sign in to a

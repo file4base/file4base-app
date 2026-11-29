@@ -423,7 +423,15 @@ func (h *SolutionHandler) DeleteDatabase(w http.ResponseWriter, r *http.Request)
 			}
 			if driver, err := h.dbMgr.DriverFor(r.Context(), name); err == nil {
 				svc := schema.NewService(driver)
-				if svc.HasSystemCatalog(r.Context()) {
+				// The name of a server account that reaches the database is
+				// the server account's there: the database account of that
+				// name does not authorise the drop.
+				isServer, lookupErr := takesServerAccountPath(r.Context(), h.opts.ControlStore, creds.Username, name, driver)
+				if lookupErr != nil {
+					writeServerAccountsUnavailable(w, r)
+					return
+				}
+				if !isServer && svc.HasSystemCatalog(r.Context()) {
 					if user, err := svc.Authenticate(r.Context(), creds.Username, creds.Password); err == nil && user.Role == auth.RoleOwner {
 						authorized = true
 						h.throttle.Succeed(key)

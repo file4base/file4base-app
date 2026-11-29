@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/file4base/file4base-app/server/internal/auth"
+	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/schema"
 )
 
@@ -87,6 +88,21 @@ func (h *Handler) login(w http.ResponseWriter, req *request) {
 	if err := svc.EnsureSystemTables(ctx); err != nil {
 		writeError(w, engineError("-1"))
 		return
+	}
+	if h.deps.ServerAccounts != nil && !strings.Contains(username, "@") && driver.Dialect().Engine() == dbal.EnginePostgres {
+		reaches, err := h.deps.ServerAccounts.ServerAccountReaches(ctx, username, database)
+		if err != nil {
+			writeError(w, engineError("-1"))
+			return
+		}
+		if reaches {
+			if h.deps.Throttle != nil {
+				h.deps.Throttle.Fail(key)
+			}
+			schema.BurnPasswordCheck(password)
+			writeError(w, engineError("212"))
+			return
+		}
 	}
 	user, err := svc.Authenticate(ctx, username, password)
 	if err != nil {
