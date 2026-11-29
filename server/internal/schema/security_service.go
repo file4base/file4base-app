@@ -153,15 +153,15 @@ func (s *Service) Authenticate(ctx context.Context, username, password string, t
 	var id, uName, hash, role, mfaSecret string
 	var isActive, mfaEnabled, superOwner bool
 
-	q := `SELECT id, username, password_hash, role, COALESCE(is_active, TRUE), COALESCE(mfa_enabled, FALSE), COALESCE(mfa_secret, ''), COALESCE(super_owner, FALSE) FROM sys_users WHERE LOWER(username) = LOWER($1) LIMIT 1`
+	q := `SELECT id, username, password_hash, role, COALESCE(is_active, TRUE), COALESCE(mfa_enabled, FALSE), COALESCE(mfa_secret, ''), COALESCE(super_owner, FALSE) FROM sys_users WHERE LOWER(username) = LOWER($1) AND id NOT LIKE 'srv-%' LIMIT 1`
 	if dialect.Engine() != dbal.EnginePostgres {
-		q = `SELECT id, username, password_hash, role, COALESCE(is_active, TRUE), COALESCE(mfa_enabled, FALSE), COALESCE(mfa_secret, ''), COALESCE(super_owner, FALSE) FROM sys_users WHERE LOWER(username) = LOWER(?) LIMIT 1`
+		q = `SELECT id, username, password_hash, role, COALESCE(is_active, TRUE), COALESCE(mfa_enabled, FALSE), COALESCE(mfa_secret, ''), COALESCE(super_owner, FALSE) FROM sys_users WHERE LOWER(username) = LOWER(?) AND id NOT LIKE 'srv-%' LIMIT 1`
 	}
 	if err := db.QueryRowContext(ctx, q, cleanUser).Scan(&id, &uName, &hash, &role, &isActive, &mfaEnabled, &mfaSecret, &superOwner); err != nil {
 		// Fallback for older unmigrated catalog tables in tests
-		qLegacy := `SELECT id, username, password_hash, role, COALESCE(is_active, TRUE) FROM sys_users WHERE LOWER(username) = LOWER($1) LIMIT 1`
+		qLegacy := `SELECT id, username, password_hash, role, COALESCE(is_active, TRUE) FROM sys_users WHERE LOWER(username) = LOWER($1) AND id NOT LIKE 'srv-%' LIMIT 1`
 		if dialect.Engine() != dbal.EnginePostgres {
-			qLegacy = `SELECT id, username, password_hash, role, COALESCE(is_active, TRUE) FROM sys_users WHERE LOWER(username) = LOWER(?) LIMIT 1`
+			qLegacy = `SELECT id, username, password_hash, role, COALESCE(is_active, TRUE) FROM sys_users WHERE LOWER(username) = LOWER(?) AND id NOT LIKE 'srv-%' LIMIT 1`
 		}
 		if errLegacy := db.QueryRowContext(ctx, qLegacy, cleanUser).Scan(&id, &uName, &hash, &role, &isActive); errLegacy != nil {
 			burnPasswordCheck(password)

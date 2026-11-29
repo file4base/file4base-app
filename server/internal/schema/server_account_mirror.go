@@ -63,9 +63,12 @@ func (s *Service) EnsureServerAccountMirror(ctx context.Context, accountID, name
 	db := s.driver.DB()
 	now := time.Now().UTC()
 
+	// A database account of the name, in any letter case, comes first:
+	// it is the one that takes the name.
 	var holder string
 	err := db.QueryRowContext(ctx,
-		`SELECT id FROM sys_users WHERE lower(username) = lower($1)`, name).Scan(&holder)
+		`SELECT id FROM sys_users WHERE lower(username) = lower($1)
+			ORDER BY (id LIKE 'srv-%'), id LIMIT 1`, name).Scan(&holder)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:

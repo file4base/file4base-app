@@ -171,3 +171,32 @@ func TestServerAccountMirror_RecreatedAccountGetsANewRow(t *testing.T) {
 	_, err = svc.EnsureServerAccountMirror(ctx, testAccountID(), classic)
 	assert.ErrorIs(t, err, schema.ErrServerAccountNameTaken)
 }
+
+// Fable review: sys_users.username is unique in its letter case only, so a
+// server account's row bob and a database account Bob can both exist. The
+// database account still signs in, and still takes the name from the
+// server account, whichever row the database returns first.
+func TestServerAccountMirror_DatabaseAccountInAnotherCaseWins(t *testing.T) {
+	if testdb.Engine() != dbal.EnginePostgres {
+		t.Skip("server accounts sign in to PostgreSQL databases only")
+	}
+	svc, driver := mirrorTestService(t)
+	ctx := context.Background()
+	name := fmt.Sprintf("srvcase_%d", uniqueTestStamp())
+	accountID := testAccountID()
+
+	mirror, err := svc.EnsureServerAccountMirror(ctx, accountID, name)
+	require.NoError(t, err)
+	classic, err := svc.CreateUser(ctx, strings.ToUpper(name), "classic-pass-1", "user")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = driver.DB().ExecContext(context.Background(), `DELETE FROM sys_users WHERE id IN ($1, $2)`, mirror, classic.ID)
+	})
+
+	user, err := svc.Authenticate(ctx, name, "classic-pass-1")
+	require.NoError(t, err)
+	assert.Equal(t, classic.ID, user.ID)
+
+	_, err = svc.EnsureServerAccountMirror(ctx, accountID, name)
+	assert.ErrorIs(t, err, schema.ErrServerAccountNameTaken)
+}
