@@ -203,3 +203,27 @@ func TestServerAccountLogin_UndoneChangesDoNotReviveTokens(t *testing.T) {
 	put("scope", map[string]interface{}{"databases": []string{s.aliceDB}})
 	assert.Equal(t, http.StatusUnauthorized, session(third.Token))
 }
+
+// #190, finding 3: a database dropped and created again under its name is
+// not reached by the old database's server accounts.
+func TestServerAccountLogin_RecreatedDatabaseIsNotReached(t *testing.T) {
+	requireServerAccountSignIn(t)
+	s := newServerToolsHarness(t, true)
+	createServerAccount(t, s, map[string]interface{}{
+		"name": "clerk", "password": "clerk-pass-1", "role": "owner", "databases": []string{s.aliceDB, s.bobDB},
+	})
+	code, _ := signIn(t, s, s.aliceDB, "clerk", "clerk-pass-1")
+	require.Equal(t, http.StatusOK, code)
+
+	rec := s.do(http.MethodDelete, "/api/v1/databases/"+s.aliceDB, s.aliceToken, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = s.do(http.MethodPost, "/api/v1/databases", "", map[string]string{
+		"database": s.aliceDB, "user": "mallory", "password": "mallory-pass-1",
+	}, nil)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	code, _ = signIn(t, s, s.aliceDB, "clerk", "clerk-pass-1")
+	assert.Equal(t, http.StatusUnauthorized, code)
+	code, _ = signIn(t, s, s.bobDB, "clerk", "clerk-pass-1")
+	assert.Equal(t, http.StatusOK, code, "the other databases are still reached")
+}

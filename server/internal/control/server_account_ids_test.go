@@ -157,3 +157,35 @@ func TestServerAccount_SignInStampIsTheStateItChecked(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, current, acc.SessionStamp(), "the old check does not open a session with the new state")
 }
+
+// #190, finding 3: dropping a database takes it out of every server
+// account's scope in the same transaction, so a database created later
+// under its name is not reached by the old one's accounts.
+func TestServerAccount_DroppedDatabaseLeavesTheScope(t *testing.T) {
+	ctx := context.Background()
+	store := newServerAccountStore(t)
+	require.NoError(t, store.UpsertProject(ctx, ProjectRecord{Database: "sales", Name: "Sales", Engine: "postgres"}))
+	require.NoError(t, store.CreateServerAccount(ctx, "clerk", "clerk-pass-1", "owner", false, false, []string{"sales", "hr"}))
+	require.NoError(t, store.CreateServerAccount(ctx, "other", "other-pass-1", "user", false, false, []string{"hr"}))
+	clerk, err := store.GetServerAccount(ctx, "clerk")
+	require.NoError(t, err)
+	other, err := store.GetServerAccount(ctx, "other")
+	require.NoError(t, err)
+	hrStamp, err := store.ServerAccountSessionStamp(ctx, clerk.ID, "hr")
+	require.NoError(t, err)
+
+	require.NoError(t, store.DeleteProject(ctx, "sales"))
+
+	after, err := store.GetServerAccount(ctx, "clerk")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"hr"}, after.Databases)
+	_, err = store.ServerAccountSessionStamp(ctx, clerk.ID, "sales")
+	assert.ErrorIs(t, err, ErrServerAccountNotFound, "a new sales is not reached")
+	now, err := store.ServerAccountSessionStamp(ctx, clerk.ID, "hr")
+	require.NoError(t, err)
+	assert.NotEqual(t, hrStamp, now, "the account's sessions are signed out")
+
+	untouched, err := store.GetServerAccount(ctx, "other")
+	require.NoError(t, err)
+	assert.Equal(t, other.Revision, untouched.Revision, "accounts that did not reach it are left alone")
+}

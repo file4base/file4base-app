@@ -360,6 +360,12 @@ func (s *Store) DeleteProject(ctx context.Context, databaseName string) error {
 		// The server-wide SMTP profile is stored under the empty name.
 		`DELETE FROM mail_profiles WHERE database_name = ? AND database_name <> ''`,
 		`DELETE FROM mail_server_profile_grants WHERE database_name = ?`,
+		// Server accounts lose the dropped database from their scope, so a
+		// database created later under the name is not theirs (#190, 3);
+		// their revision rises first, which ends their sessions there.
+		`UPDATE server_accounts SET revision = revision + 1
+			WHERE name_key IN (SELECT name_key FROM server_account_databases WHERE database_name = ?)`,
+		`DELETE FROM server_account_databases WHERE database_name = ?`,
 		`DELETE FROM projects WHERE database_name = ?`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, dbName); err != nil {
