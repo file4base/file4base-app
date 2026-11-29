@@ -347,7 +347,7 @@ func (h *ServerAdminHandler) writeSnapshotFor(ctx context.Context, dbName, suffi
 	}
 
 	if backupHookForTest != nil {
-		backupHookForTest()
+		backupHookForTest(ctx)
 	}
 	tableData := make(map[string]interface{}, len(tables))
 	for _, t := range tables {
@@ -417,7 +417,7 @@ func lockTablesForSnapshot(ctx context.Context, live *schema.Service, snap *dbal
 
 // backupHookForTest runs, in tests, between reading the design of a backup
 // and its records.
-var backupHookForTest func()
+var backupHookForTest func(context.Context)
 
 // newBackupID names a backup of dbName taken at now, and reserves the name
 // by creating its temporary file, which writeBackupFile then writes: two

@@ -1708,7 +1708,7 @@ func (h *ServerAdminHandler) RunDatabaseOptimize(w http.ResponseWriter, r *http.
 			fmt.Sprintf("the operation is %q or %q", maintenanceVacuumAnalyze, maintenanceAnalyze))
 		return
 	}
-	if err := h.optimizeDatabase(r.Context(), dbName, op); err != nil {
+	if err := h.optimizeDatabase(r.Context(), dbName, op, 0); err != nil {
 		h.recordAudit("maintenance", "Optimize & Analyze Database", sess.Username, dbName, dbName, "error", err.Error())
 		telemetry.WriteProblem(w, r, http.StatusInternalServerError, "Maintenance Failed", err.Error())
 		return

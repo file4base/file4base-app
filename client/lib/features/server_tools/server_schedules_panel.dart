@@ -54,15 +54,21 @@ class _ServerSchedulesPanelState extends State<ServerSchedulesPanel> {
       // The list follows the runs: quickly while one is going or waiting,
       // slowly otherwise.
       final busy = list.any((s) => s['running'] == true || s['queued'] == true);
-      _poll?.cancel();
-      _poll = Timer(Duration(seconds: busy ? 3 : 30), () => unawaited(_load()));
+      _rearm(Duration(seconds: busy ? 3 : 30));
     } on Exception catch (e) {
       if (!mounted) return;
       setState(() {
         _loading = false;
         _error = _message(e);
       });
+      // A failed poll is tried again: the list it had stays meanwhile.
+      _rearm(const Duration(seconds: 30));
     }
+  }
+
+  void _rearm(Duration after) {
+    _poll?.cancel();
+    _poll = Timer(after, () => unawaited(_load()));
   }
 
   String _message(Object e) => e.toString().replaceFirst('Exception: ', '');
@@ -103,7 +109,7 @@ class _ServerSchedulesPanelState extends State<ServerSchedulesPanel> {
                     Text(
                       'Backups of the solutions, kept to a number of copies, and their maintenance. '
                       'Frequencies are read in the server time zone${_timeZone.isEmpty ? '' : ' ($_timeZone)'}, '
-                      "run times are shown in this computer's; a run the server was down for is skipped, not run late.",
+                      "run times are shown in this computer's; a run that cannot start within five minutes of its time is skipped, not run late.",
                       style: TextStyle(fontSize: 12, color: muted),
                     ),
                   ],
@@ -121,7 +127,16 @@ class _ServerSchedulesPanelState extends State<ServerSchedulesPanel> {
             Padding(
               padding: const EdgeInsets.only(top: 10),
               child: Text(
-                'This server process does not run schedules (FILE4BASE_SERVER_SCHEDULER=false, or no persistent control store).',
+                'No server process runs the schedules now: they are off (FILE4BASE_SERVER_SCHEDULER=false, or no persistent '
+                'control store), or the process running them is stopped or stuck. They are kept, and do not run.',
+                style: TextStyle(fontSize: 12, color: theme.colorScheme.error),
+              ),
+            ),
+          if (_error != null && _schedules.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(
+                'The list could not be refreshed: $_error',
                 style: TextStyle(fontSize: 12, color: theme.colorScheme.error),
               ),
             ),
@@ -134,7 +149,9 @@ class _ServerSchedulesPanelState extends State<ServerSchedulesPanel> {
 
   Widget _buildList(ThemeData theme, Color muted) {
     if (_loading) return const Center(child: CircularProgressIndicator());
-    if (_error != null) return Center(child: Text(_error!, style: TextStyle(color: theme.colorScheme.error)));
+    if (_error != null && _schedules.isEmpty) {
+      return Center(child: Text(_error!, style: TextStyle(color: theme.colorScheme.error)));
+    }
     if (_schedules.isEmpty) {
       return Center(
         child: Text('No schedule yet. "New Schedule" backs up the solutions every night.', style: TextStyle(color: muted)),
@@ -226,7 +243,7 @@ class _ServerSchedulesPanelState extends State<ServerSchedulesPanel> {
               style: const TextStyle(fontSize: 12),
             ),
           ),
-          Expanded(flex: 3, child: _lastRun(s['last_run'], theme, small)),
+          Expanded(flex: 3, child: _lastRun(s['last_run'], s['last_skip'], theme, small)),
           SizedBox(
             width: _actionsWidth,
             child: Row(
@@ -257,8 +274,10 @@ class _ServerSchedulesPanelState extends State<ServerSchedulesPanel> {
     );
   }
 
-  Widget _lastRun(Object? raw, ThemeData theme, TextStyle small) {
+  /// The last run, and an occurrence skipped since, which does not hide it.
+  Widget _lastRun(Object? raw, Object? rawSkip, ThemeData theme, TextStyle small) {
     if (raw is! Map) return Text('Never run', style: small);
+    final skip = rawSkip is Map ? Map<String, dynamic>.from(rawSkip) : null;
     final run = Map<String, dynamic>.from(raw);
     final status = run['status']?.toString() ?? '';
     final error = run['error']?.toString() ?? '';
@@ -273,12 +292,26 @@ class _ServerSchedulesPanelState extends State<ServerSchedulesPanel> {
       if (status == 'success' || status == 'failed') formatDuration((run['duration_ms'] as num?)?.toInt() ?? 0),
       if (((run['size_bytes'] as num?)?.toInt() ?? 0) > 0) formatBytes((run['size_bytes'] as num).toInt()),
     ];
+    final skipped = skip == null ? '' : 'Skipped ${formatRunTime(skip['started_at']?.toString())}';
     return Tooltip(
-      message: error,
+      message: [
+        error,
+        if (skip != null) '$skipped: ${skip['error'] ?? ''}',
+      ].where((m) => m.isNotEmpty).join('\n'),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(statusLabel(status), style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: color)),
+          Text.rich(
+            TextSpan(
+              children: [
+                TextSpan(text: statusLabel(status), style: TextStyle(color: color)),
+                if (skip != null) TextSpan(text: ' · then $skipped', style: TextStyle(color: Colors.orange.shade800)),
+              ],
+            ),
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
           Text(error.isEmpty ? facts.join(' · ') : error, style: small, maxLines: 1, overflow: TextOverflow.ellipsis),
         ],
       ),
@@ -367,7 +400,9 @@ enum ScheduleFrequency { hourly, daily, weekly, custom }
 
 /// The parts of a cron expression the dialog edits.
 class ScheduleTiming {
-  ScheduleTiming(this.frequency, {this.minute = 0, this.hour = 2, Set<int>? days, this.cron = ''})
+  // 03:00 is neither skipped nor repeated by the daylight-saving changes of
+  // Europe and North America.
+  ScheduleTiming(this.frequency, {this.minute = 0, this.hour = 3, Set<int>? days, this.cron = ''})
     : days = days ?? {1, 2, 3, 4, 5, 6, 0};
 
   /// Reads [expr] as one of the frequencies, or as custom.
@@ -489,8 +524,8 @@ class _ScheduleDialogState extends State<_ScheduleDialog> {
     final dbs = [for (final d in e?['databases'] as List<dynamic>? ?? const []) d.toString()];
     _allSolutions = dbs.isEmpty;
     _selected = dbs.toSet();
-    _timing = ScheduleTiming.parse(e?['cron']?.toString() ?? '0 2 * * *');
-    _cron = TextEditingController(text: e?['cron']?.toString() ?? '0 2 * * *');
+    _timing = ScheduleTiming.parse(e?['cron']?.toString() ?? '0 3 * * *');
+    _cron = TextEditingController(text: e?['cron']?.toString() ?? '0 3 * * *');
     _keep = TextEditingController(text: (e?['keep'] as num?)?.toString() ?? '7');
     _enabled = e?['enabled'] as bool? ?? true;
   }
@@ -522,6 +557,10 @@ class _ScheduleDialogState extends State<_ScheduleDialog> {
     };
     if (!_allSolutions && _selected.isEmpty) {
       setState(() => _error = 'Choose the solutions, or all of them.');
+      return;
+    }
+    if (_timing.frequency == ScheduleFrequency.weekly && _timing.days.isEmpty) {
+      setState(() => _error = 'Choose the days it runs on.');
       return;
     }
     setState(() {
@@ -638,7 +677,7 @@ class _ScheduleDialogState extends State<_ScheduleDialog> {
                   controller: _cron,
                   decoration: const InputDecoration(
                     labelText: 'Minute, hour, day of month, month, day of week',
-                    hintText: '0 2 * * *',
+                    hintText: '0 3 * * *',
                     border: OutlineInputBorder(),
                     isDense: true,
                   ),

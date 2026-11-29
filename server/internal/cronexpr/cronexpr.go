@@ -157,16 +157,17 @@ func (s *Schedule) Next(after time.Time) time.Time { return s.next(after) }
 
 // NextIn is Next with the expression read as wall-clock time in loc, as
 // the server schedules are (#188). A time a change to daylight saving time
-// skips is not due that day, and one a change back repeats is due once, at
-// its first occurrence. The time returned is in UTC.
+// skips is due at the first instant after the change, once however many of
+// its times the change skips (03:00 for 02:30 on the night Paris goes from
+// 02:00 to 03:00), as cron has always run them; a time a change back
+// repeats is due once, at its first occurrence. The time returned is in UTC.
 func (s *Schedule) NextIn(after time.Time, loc *time.Location) time.Time {
 	if loc == nil || loc == time.UTC {
 		return s.next(after)
 	}
 	// The search runs on the wall clock, as if it were UTC, where every day
 	// has all its minutes once; each time found is then placed in loc.
-	a := after.In(loc)
-	wall := time.Date(a.Year(), a.Month(), a.Day(), a.Hour(), a.Minute(), a.Second(), a.Nanosecond(), time.UTC)
+	wall := wallClock(after, loc)
 	for i := 0; i < 4*24*60; i++ {
 		n := s.next(wall)
 		if n.IsZero() {
@@ -182,12 +183,34 @@ func (s *Schedule) NextIn(after time.Time, loc *time.Location) time.Time {
 				break
 			}
 		}
-		if sameWallMinute(t, n) && t.After(after) {
+		if !sameWallMinute(t, n) {
+			// n is in a gap: due when the gap ends. time.Date placed it on
+			// one side of the change or the other.
+			start, end := t.ZoneBounds()
+			if wallClock(t, loc).After(n) {
+				t = start
+			} else {
+				t = end
+			}
+		}
+		if t.After(after) {
 			return t.UTC()
 		}
-		wall = n // skipped (or already past, as the first of a repeated hour)
+		// Already past (the first of a repeated hour, or the end of a gap
+		// already due): go on from the wall time it was found at, or from
+		// the end of the gap, so a gap is due once.
+		if w := wallClock(t, loc); w.After(n) {
+			n = w
+		}
+		wall = n
 	}
 	return time.Time{}
+}
+
+// wallClock is t's wall-clock time in loc, as if it were UTC.
+func wallClock(t time.Time, loc *time.Location) time.Time {
+	a := t.In(loc)
+	return time.Date(a.Year(), a.Month(), a.Day(), a.Hour(), a.Minute(), a.Second(), a.Nanosecond(), time.UTC)
 }
 
 func sameWallMinute(t, wall time.Time) bool {

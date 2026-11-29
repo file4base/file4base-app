@@ -427,9 +427,10 @@ func main() {
 	tlsStore := localca.New(localca.DefaultDir())
 
 	// Server schedules (#188, #204): backups and maintenance, run by one
-	// goroutine of this process. FILE4BASE_SERVER_SCHEDULER=false keeps a
-	// process from running them, as when another process over the same
-	// control store does.
+	// goroutine of the process holding the scheduler lease in the control
+	// store; another process over the same store waits to take it over.
+	// FILE4BASE_SERVER_SCHEDULER=false keeps a process from ever running
+	// them.
 	var serverSchedules *api.ScheduleOptions
 	serverSchedulesCtx, stopServerSchedules := context.WithCancel(context.Background())
 	defer stopServerSchedules()
@@ -439,8 +440,13 @@ func main() {
 		close(serverSchedulesDone)
 		log.Println("Server schedules disabled: the control store is in memory, so schedules and their history would be lost at the next start")
 	case envBool("FILE4BASE_SERVER_SCHEDULER", true):
-		serverSchedules = &api.ScheduleOptions{Context: serverSchedulesCtx, Stopped: serverSchedulesDone}
-		log.Printf("Server schedules running (time zone %s)", time.Local)
+		serverSchedules = &api.ScheduleOptions{
+			Context: serverSchedulesCtx, Stopped: serverSchedulesDone,
+			RunTimeout:  envDuration("FILE4BASE_SERVER_SCHEDULE_TIMEOUT", api.DefaultScheduleRunTimeout),
+			LockTimeout: envDuration("FILE4BASE_SERVER_SCHEDULE_LOCK_TIMEOUT", api.DefaultScheduleLockTimeout),
+		}
+		log.Printf("Server schedules enabled (time zone %s; each run bounded to %s)",
+			api.TimeZoneName(time.Local), serverSchedules.RunTimeout)
 	default:
 		close(serverSchedulesDone)
 		log.Println("Server schedules disabled (FILE4BASE_SERVER_SCHEDULER=false): backup and maintenance schedules do not run in this process")
