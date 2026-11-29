@@ -358,7 +358,10 @@ func (s *Store) DeleteServerAccount(ctx context.Context, name string) error {
 
 // AuthenticateServerAccount checks a name and password. An unknown name costs
 // the same bcrypt comparison as a wrong password, and every failure, including a
-// disabled account, returns ErrInvalidCredentials.
+// disabled account, returns ErrInvalidCredentials. The account's revision is
+// the one read with the password hash it verified, so SessionStamp is the
+// state that was checked: a change landing after the read (a new password, a
+// demotion) gives the session an old stamp, refused on its first request.
 func (s *Store) AuthenticateServerAccount(ctx context.Context, name, password string) (*ServerAccount, error) {
 	_, key, err := normalizeServerAccountName(name)
 	if err != nil {
@@ -367,8 +370,9 @@ func (s *Store) AuthenticateServerAccount(ctx context.Context, name, password st
 	}
 	var hash string
 	var active int
+	var revision int64
 	err = s.db.QueryRowContext(ctx,
-		`SELECT password_hash, is_active FROM server_accounts WHERE name_key = ?`, key).Scan(&hash, &active)
+		`SELECT password_hash, is_active, revision FROM server_accounts WHERE name_key = ?`, key).Scan(&hash, &active, &revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		burnServerAccountCheck(password)
 		return nil, ErrInvalidCredentials
@@ -382,7 +386,18 @@ func (s *Store) AuthenticateServerAccount(ctx context.Context, name, password st
 	if active == 0 {
 		return nil, ErrInvalidCredentials
 	}
-	return s.loadServerAccount(ctx, s.db, key)
+	acc, err := s.loadServerAccount(ctx, s.db, key)
+	if err != nil {
+		return nil, err
+	}
+	acc.Revision = revision
+	return acc, nil
+}
+
+// SessionStamp is the stamp of a session opened with the account as read:
+// see serverAccountStamp.
+func (a *ServerAccount) SessionStamp() string {
+	return serverAccountStamp(a.ID, a.Revision)
 }
 
 func (s *Store) loadServerAccount(ctx context.Context, q queryer, key string) (*ServerAccount, error) {

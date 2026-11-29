@@ -79,12 +79,9 @@ func (h *SecurityHandler) signInServerAccount(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	stamp, err := h.controlStore.ServerAccountSessionStamp(ctx, acc.ID, dbName)
-	if err != nil {
-		telemetry.WriteInternalError(w, r, errors.New("failed reading the server account"))
-		return
-	}
-	token, sess, err := h.sessions.CreateForServerAccount(userID, acc.Name, acc.Role, dbName, stamp, acc.SuperOwner, acc.ID)
+	// The stamp of the state the password was checked against, not a later
+	// read: a change in between ends the session on its first request.
+	token, sess, err := h.sessions.CreateForServerAccount(userID, acc.Name, acc.Role, dbName, acc.SessionStamp(), acc.SuperOwner, acc.ID)
 	if err != nil {
 		telemetry.WriteInternalError(w, r, errors.New("failed creating session"))
 		return

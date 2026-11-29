@@ -135,3 +135,25 @@ func TestServerAccount_UndoneChangesDoNotReviveSessions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, acc.Revision+6, after.Revision)
 }
+
+// #190, finding 3 (sign-in race): the stamp a sign-in gets is the state its
+// password check read. A change landing after that read is not taken into the
+// new session: its stamp no longer matches.
+func TestServerAccount_SignInStampIsTheStateItChecked(t *testing.T) {
+	ctx := context.Background()
+	store := newServerAccountStore(t)
+	require.NoError(t, store.CreateServerAccount(ctx, "clerk", "clerk-pass-1", "user", false, true, nil))
+
+	acc, err := store.AuthenticateServerAccount(ctx, "clerk", "clerk-pass-1")
+	require.NoError(t, err)
+	current, err := store.ServerAccountSessionStamp(ctx, acc.ID, "sales")
+	require.NoError(t, err)
+	assert.Equal(t, current, acc.SessionStamp(), "nothing changed: the session is valid")
+
+	// A password change and a promotion land after the check.
+	require.NoError(t, store.SetServerAccountPassword(ctx, "clerk", "clerk-pass-2"))
+	require.NoError(t, store.SetServerAccountRole(ctx, "clerk", "owner"))
+	current, err = store.ServerAccountSessionStamp(ctx, acc.ID, "sales")
+	require.NoError(t, err)
+	assert.NotEqual(t, current, acc.SessionStamp(), "the old check does not open a session with the new state")
+}
