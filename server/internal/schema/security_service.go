@@ -162,6 +162,15 @@ func (s *Service) Authenticate(ctx context.Context, username, password string, t
 		}
 	}
 
+	// The row of a server account is an identity, never a credential: the
+	// server account signs in through the control store only. Whatever hash
+	// such a row holds, it is not compared, and it takes as long as a wrong
+	// password.
+	if IsServerAccountMirror(id) {
+		burnPasswordCheck(password)
+		return nil, ErrInvalidCredentials
+	}
+
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)); err != nil {
 		return nil, ErrInvalidCredentials
 	}
@@ -224,6 +233,11 @@ func (s *Service) StoredSuperOwner(ctx context.Context, id string) (bool, error)
 // match or the account does not exist, and spends a bcrypt comparison either
 // way.
 func (s *Service) VerifyUserPassword(ctx context.Context, id, password string) error {
+	// A server account's row holds no password (see Authenticate).
+	if IsServerAccountMirror(id) {
+		burnPasswordCheck(password)
+		return ErrInvalidCredentials
+	}
 	q := `SELECT password_hash FROM sys_users WHERE id = $1`
 	if s.driver.Dialect().Engine() != dbal.EnginePostgres {
 		q = `SELECT password_hash FROM sys_users WHERE id = ?`

@@ -9,11 +9,6 @@ import (
 	"github.com/file4base/file4base-app/server/internal/schema"
 )
 
-// serverAccountIDPrefix marks the local mirror of a server account (#187).
-// TODO(#211): server accounts are refused at the Data API until the account
-// design note decides how they reach it.
-const serverAccountIDPrefix = "srv-"
-
 // dataAPIContainer is the client kind Server Tools lists Data API sessions
 // under.
 const dataAPIContainer = "fmi-data-api"
@@ -107,7 +102,10 @@ func (h *Handler) login(w http.ResponseWriter, req *request) {
 	if h.deps.Throttle != nil {
 		h.deps.Throttle.Succeed(key)
 	}
-	if strings.HasPrefix(user.ID, serverAccountIDPrefix) {
+	// TODO(#211): server accounts are refused at the Data API until it
+	// enforces their grants. schema.Authenticate already refuses their rows;
+	// this keeps the refusal explicit.
+	if schema.IsServerAccountMirror(user.ID) {
 		writeError(w, engineError("212"))
 		return
 	}

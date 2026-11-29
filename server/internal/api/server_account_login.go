@@ -68,7 +68,7 @@ func (h *SecurityHandler) signInServerAccount(w http.ResponseWriter, r *http.Req
 	h.throttle.Succeed(throttleKey)
 	h.syncProjectSecurity(ctx, dbName, svc)
 
-	userID, err := svc.EnsureServerAccountMirror(ctx, acc.Name, acc.Role, acc.SuperOwner)
+	userID, err := svc.EnsureServerAccountMirror(ctx, acc.Name)
 	if errors.Is(err, schema.ErrServerAccountNameTaken) {
 		telemetry.WriteProblem(w, r, http.StatusConflict, "Name Already Used",
 			"this database already has a database account named '"+acc.Name+"'; rename one of them to sign in with the server account")
