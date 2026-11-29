@@ -1,6 +1,7 @@
 package data
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -48,4 +49,28 @@ func TestSortRecords(t *testing.T) {
 	r = records()
 	sortRecords(dbal.EnginePostgres, fields, []SortField{{Field: "label"}}, r)
 	assert.Equal(t, []string{"c", "d", "b", "a", "e"}, ids(r), "text ignoring case and accents first")
+}
+
+// Computing an unstored calculation takes at most its share of what is left
+// of the request's time, so that a computing the request has no time for is
+// refused before the request times out, with the limit kept when it is the
+// shorter (#149).
+func TestComputeLimits(t *testing.T) {
+	limits := UnstoredFindLimits{Records: 10, Duration: 90 * time.Second, Bytes: 100}
+	assert.Equal(t, limits, computeLimits(context.Background(), limits), "a request with no deadline keeps the limits")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	got := computeLimits(ctx, limits)
+	assert.InDelta(t, float64(45*time.Second), float64(got.Duration), float64(time.Second), "three quarters of what is left")
+	assert.Equal(t, limits.Records, got.Records)
+	assert.Equal(t, limits.Bytes, got.Bytes)
+
+	short := limits
+	short.Duration = 30 * time.Second
+	assert.Equal(t, 30*time.Second, computeLimits(ctx, short).Duration, "the limit, when it is the shorter")
+
+	past, cancelPast := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelPast()
+	assert.Zero(t, computeLimits(past, limits).Duration, "no time left, none to compute")
 }

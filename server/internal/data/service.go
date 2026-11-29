@@ -1012,12 +1012,45 @@ func (s *Service) ExecuteFind(ctx context.Context, tableName string, requests []
 func (s *Service) findRows(
 	ctx context.Context, tableName string, requests []FindRequest, opts QueryOptions, defaultLimit int,
 ) ([]map[string]interface{}, error) {
-	fields, err := s.tableFields(ctx, tableName)
+	found, err := s.prepareFind(ctx, tableName, requests, opts)
 	if err != nil {
 		return nil, err
 	}
-	if opts.Offset < 0 {
-		opts.Offset = 0
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = defaultLimit
+	} else if limit > MaxPageSize {
+		// Clamp, do not fall back to the default: a caller asking for more
+		// than the maximum must still get a full page and keep paging.
+		limit = MaxPageSize
+	}
+	return found.page(ctx, limit, max(opts.Offset, 0))
+}
+
+// preparedFind is a find, or every record of a table, in an order, ready to
+// be read a page at a time. The unstored calculations it finds or sorts by
+// are computed once, when it is prepared, so every page it reads reads the
+// same values, and a whole found set read page by page, as an export reads
+// it, computes them once rather than once a page.
+type preparedFind struct {
+	s           *Service
+	table       string
+	fields      fieldSet
+	find        findClauses
+	orderClause string
+	// anyRequest says whether a find was given, for the error of a failed
+	// read.
+	anyRequest bool
+}
+
+// prepareFind prepares the records the requests find, every record without
+// any, in the order opts sorts them; its limit and offset are not read.
+func (s *Service) prepareFind(
+	ctx context.Context, tableName string, requests []FindRequest, opts QueryOptions,
+) (*preparedFind, error) {
+	fields, err := s.tableFields(ctx, tableName)
+	if err != nil {
+		return nil, err
 	}
 	order := opts.SortOrder()
 	for _, level := range order {
@@ -1033,40 +1066,35 @@ func (s *Service) findRows(
 	if err != nil {
 		return nil, err
 	}
+	return &preparedFind{s: s, table: tableName, fields: fields, find: find, orderClause: orderClause,
+		anyRequest: len(requests) > 0}, nil
+}
 
-	limit := opts.Limit
-	if limit <= 0 {
-		limit = defaultLimit
-	} else if limit > MaxPageSize {
-		// Clamp, do not fall back to the default: a caller asking for more
-		// than the maximum must still get a full page and keep paging.
-		limit = MaxPageSize
-	}
-
-	dialect := s.driver.Dialect()
+// page reads limit records of the found set from offset on.
+func (p *preparedFind) page(ctx context.Context, limit, offset int) ([]map[string]interface{}, error) {
+	dialect := p.s.driver.Dialect()
 	sqlQuery := fmt.Sprintf(
 		"%sSELECT %s FROM %s%s %s %s LIMIT %d OFFSET %d",
-		find.with,
-		selectList(dialect, fields),
-		dialect.QuoteIdentifier(tableName),
-		find.join,
-		find.where,
-		orderClause,
+		p.find.with,
+		selectList(dialect, p.fields),
+		dialect.QuoteIdentifier(p.table),
+		p.find.join,
+		p.find.where,
+		p.orderClause,
 		limit,
-		opts.Offset,
+		offset,
 	)
 
-	db := s.driver.DB()
-	rows, err := db.QueryContext(ctx, sqlQuery, find.values...)
+	rows, err := p.s.driver.DB().QueryContext(ctx, sqlQuery, p.find.values...)
 	if err != nil {
-		if len(requests) == 0 {
-			return nil, fmt.Errorf("query failed for table %s: %w", tableName, err)
+		if !p.anyRequest {
+			return nil, fmt.Errorf("query failed for table %s: %w", p.table, err)
 		}
 		return nil, fmt.Errorf("find query failed: %w", err)
 	}
 	defer rows.Close()
 
-	return s.readRows(ctx, tableName, rows, fields)
+	return p.s.readRows(ctx, p.table, rows, p.fields)
 }
 
 // readRows reads the records a query returned, their unstored calculations

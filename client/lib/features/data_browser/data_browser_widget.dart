@@ -5799,7 +5799,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
     }
     // OnModeExit decides before the found set is replaced (#26); its False
     // cancels the find.
-    if (!await _mayLeaveModeFor(OperationalMode.browse)) return -1;
+    if (!await _mayLeaveModeFor(OperationalMode.browse)) return -20;
     try {
       final results = _layoutIsReport
           ? await widget.apiClient.executeFindAll(widget.table.name, payload)
@@ -5825,8 +5825,21 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
       // A refused find, such as one on an unstored calculation over too
       // many records (#149), is an error, not an empty found set.
       _notify('Perform Find: ${_findFailure(e)}', error: true);
-      return -2;
+      return -findErrorCode(e);
     }
+  }
+
+  /// The FileMaker error code a failed Perform Find leaves in
+  /// Get ( LastError ): 3 when the server refuses to compute an unstored
+  /// calculation for so many records (#149), 102 for a field the table does
+  /// not have, and 401, as before, for any other failure, whose FileMaker
+  /// code is not known for certain.
+  static int findErrorCode(Object error) {
+    if (error is ApiException) {
+      if (error.statusCode == 422 && error.title == 'Too Many Records to Compute') return 3;
+      if (error.statusCode == 400 && error.title == 'Unknown Field') return 102;
+    }
+    return 401;
   }
 
   @override
