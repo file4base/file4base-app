@@ -6,7 +6,20 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/file4base/file4base-app/server/internal/dbal"
+	"github.com/file4base/file4base-app/server/internal/testdb"
 )
+
+// requireServerAccountSignIn skips a test of the server-account sign-in on an
+// engine it does not support yet: server accounts sign in to PostgreSQL
+// databases only, and CI runs the whole suite on MariaDB too (#217).
+func requireServerAccountSignIn(t *testing.T) {
+	t.Helper()
+	if testdb.Engine() != dbal.EnginePostgres {
+		t.Skip("server accounts sign in to PostgreSQL databases only")
+	}
+}
 
 type signInReply struct {
 	Token    string `json:"token"`
@@ -35,6 +48,7 @@ func createServerAccount(t *testing.T, s *serverToolsHarness, body map[string]in
 }
 
 func TestServerAccountLogin_SignsInToReachedDatabasesOnly(t *testing.T) {
+	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "Clerk", "password": "clerk-pass-1", "databases": []string{s.aliceDB},
@@ -61,6 +75,7 @@ func TestServerAccountLogin_SignsInToReachedDatabasesOnly(t *testing.T) {
 }
 
 func TestServerAccountLogin_LeftoverRowNeverTakesThePassword(t *testing.T) {
+	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "clerk", "password": "clerk-pass-1", "databases": []string{s.aliceDB},
@@ -78,6 +93,7 @@ func TestServerAccountLogin_LeftoverRowNeverTakesThePassword(t *testing.T) {
 }
 
 func TestServerAccountLogin_SessionEndsWithAccountChanges(t *testing.T) {
+	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "clerk", "password": "clerk-pass-1", "databases": []string{s.aliceDB},
@@ -123,6 +139,7 @@ func TestServerAccountLogin_SessionEndsWithAccountChanges(t *testing.T) {
 }
 
 func TestServerAccountLogin_NameUsedByDatabaseAccountIsRefused(t *testing.T) {
+	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	// bob is a database account of bobDB, so a server account of that name
 	// cannot be signed in there without merging the two.
@@ -134,6 +151,7 @@ func TestServerAccountLogin_NameUsedByDatabaseAccountIsRefused(t *testing.T) {
 }
 
 func TestServerAccountLogin_SuperOwnerAccountReachesServerTools(t *testing.T) {
+	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "root3", "password": "root3-pass-1", "super_owner": true, "all_databases": true,
