@@ -189,7 +189,7 @@ func (s *Service) bindUnstored(
 	}
 
 	c := &unstoredCompute{s: s, table: tableName, fields: fields, want: want, what: what,
-		limits: currentUnstoredFindLimits(), started: time.Now()}
+		limits: computeLimits(ctx, currentUnstoredFindLimits()), started: time.Now()}
 	if c.find, err = buildFindClauses(s.driver.Dialect(), fields, tableName, candidateRequests(requests, unstored), related); err != nil {
 		return nil, err
 	}
@@ -197,11 +197,13 @@ func (s *Service) bindUnstored(
 		return nil, err
 	}
 	// The time limit stops a count or a page still being read or computed,
-	// so that no one statement can take the request past it.
+	// so that no one statement can take the request past it. Its deadline,
+	// or the request's, passed while computing is a computing too long, and
+	// refused as one; a request cancelled, its caller gone, is not.
 	limited, cancel := context.WithDeadline(ctx, c.started.Add(c.limits.Duration))
 	defer cancel()
 	timedOut := func(err error) error {
-		if limited.Err() != nil && ctx.Err() == nil {
+		if errors.Is(limited.Err(), context.DeadlineExceeded) {
 			return c.tooLong()
 		}
 		return err
@@ -213,6 +215,22 @@ func (s *Service) bindUnstored(
 		return nil, timedOut(err)
 	}
 	return c.binding(), nil
+}
+
+// requestShare is the part of what is left of a request's time that
+// computing its unstored calculations may take: the rest is for the
+// statements that read the values computed, and for answering.
+const requestShare = 0.75
+
+// computeLimits are the limits of one computing: limits, its time cut to its
+// share of what is left of the request's, so that a computing the request
+// has no time for is refused as too long, before the request times out.
+func computeLimits(ctx context.Context, limits UnstoredFindLimits) UnstoredFindLimits {
+	if deadline, ok := ctx.Deadline(); ok {
+		share := time.Duration(float64(time.Until(deadline)) * requestShare).Truncate(time.Millisecond)
+		limits.Duration = max(min(limits.Duration, share), 0)
+	}
+	return limits
 }
 
 // candidateRequests are the requests the engine can judge, for the records
@@ -547,12 +565,28 @@ func (c *unstoredCompute) binding() *unstoredBinding {
 		b.columns[field] = table + "." + name
 	}
 	if dialect.Engine() == dbal.EngineMariaDB {
-		columns := make([]string, len(names))
+		// JSON_TABLE does not unescape the text it reads before MariaDB
+		// 11.4, so a quote, a backslash or a line break would read as its
+		// escape: text is read with JSON_VALUE, which does on every
+		// version, from the row as JSON (f4b$row).
+		row := quote("f4b$row")
+		columns := make([]string, 0, len(names)+1)
+		reads := make([]string, len(names))
 		for i, name := range names {
-			columns[i] = fmt.Sprintf("%s %s PATH '$[%d]'", name, c.mariaType(i), i)
+			kind := c.mariaType(i)
+			if kind == "" {
+				// The character set user tables are created with, so the
+				// text compares and groups under the same collation as a
+				// stored field's.
+				reads[i] = fmt.Sprintf("CONVERT(JSON_VALUE(%s, '$[%d]') USING utf8mb4) AS %s", row, i, name)
+				continue
+			}
+			columns = append(columns, fmt.Sprintf("%s %s PATH '$[%d]'", name, kind, i))
+			reads[i] = name
 		}
-		b.cte = fmt.Sprintf("%s AS (SELECT * FROM JSON_TABLE(%s, '$[*]' COLUMNS (%s)) AS f4b_e)",
-			table, dialect.Placeholder(1), strings.Join(columns, ", "))
+		columns = append(columns, row+" JSON PATH '$'")
+		b.cte = fmt.Sprintf("%s AS (SELECT %s FROM JSON_TABLE(%s, '$[*]' COLUMNS (%s)) AS f4b_e)",
+			table, strings.Join(reads, ", "), dialect.Placeholder(1), strings.Join(columns, ", "))
 	} else if dialect.Engine() == dbal.EngineSQLite {
 		reads := make([]string, len(names))
 		for i := range names {
@@ -618,7 +652,8 @@ func (c *unstoredCompute) sqliteRead(i int) string {
 	return text
 }
 
-// mariaType is the JSON_TABLE type of the i-th value of a row on MariaDB.
+// mariaType is the JSON_TABLE type of the i-th value of a row on MariaDB,
+// empty for text, which JSON_TABLE would not unescape.
 func (c *unstoredCompute) mariaType(i int) string {
 	switch kind := c.kindOf(i); kind {
 	case "SEQUENCE":
@@ -626,9 +661,7 @@ func (c *unstoredCompute) mariaType(i int) string {
 	case dbal.FieldTypeNumber, dbal.FieldTypeDate, dbal.FieldTypeTimestamp, dbal.FieldTypeBoolean:
 		return c.s.driver.Dialect().MapType(kind)
 	}
-	// The character set user tables are created with, so the text compares
-	// and groups under the same collation as a stored field's.
-	return "LONGTEXT CHARACTER SET utf8mb4"
+	return ""
 }
 
 // forgetRecords drops what was computed and read for the records of one

@@ -249,6 +249,53 @@ func ClaimRecordIDs(ctx context.Context, driver dbal.DatabaseDriver, tableName s
 	return given, nil
 }
 
+// LastRecordID is the highest record ID a table's allocator has given, 0
+// when none, without moving it: the high-water mark a data file carries so
+// that a restore never gives the ID of a record deleted before the export
+// again (#225). It is 0 for a table not numbered in creation order yet.
+func LastRecordID(ctx context.Context, driver dbal.DatabaseDriver, tableName string) (int64, error) {
+	has, err := HasCreationOrder(ctx, driver, tableName)
+	if err != nil || !has {
+		return 0, err
+	}
+	dialect := driver.Dialect()
+	db := driver.DB()
+	if dialect.Engine() == dbal.EnginePostgres {
+		var last sql.NullInt64
+		err := db.QueryRowContext(ctx, `SELECT pg_sequence_last_value(`+dbal.RecordIDSequenceSQL("$1")+`::regclass)`,
+			dialect.QuoteIdentifier(tableName)).Scan(&last)
+		if err != nil {
+			return 0, fmt.Errorf("failed reading the record ID allocator of %s: %w", tableName, err)
+		}
+		return last.Int64, nil
+	}
+	// MariaDB and SQLite: the allocator's row, or, before the table's first
+	// reserved ID, what seedRecordIDs would start it from.
+	var last sql.NullInt64
+	err = db.QueryRowContext(ctx, `SELECT last_id FROM `+dbal.RecordIDsTable+` WHERE table_name = ?`, tableName).Scan(&last)
+	if err == nil {
+		return last.Int64, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("failed reading the record ID allocator of %s: %w", tableName, err)
+	}
+	if dialect.Engine() == dbal.EngineSQLite {
+		err = db.QueryRowContext(ctx, `SELECT MAX((SELECT COALESCE(MAX(`+dialect.QuoteIdentifier(dbal.CreationOrderColumn)+`), 0) FROM `+
+			dialect.QuoteIdentifier(tableName)+`), COALESCE((SELECT seq FROM sqlite_sequence WHERE name = ?), 0))`, tableName).Scan(&last)
+		if err != nil {
+			return 0, fmt.Errorf("failed reading the record IDs of %s: %w", tableName, err)
+		}
+		return last.Int64, nil
+	}
+	err = db.QueryRowContext(ctx, `SELECT GREATEST(COALESCE(MAX(`+dialect.QuoteIdentifier(dbal.CreationOrderColumn)+`), 0),
+		COALESCE((SELECT AUTO_INCREMENT - 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?), 0))
+		FROM `+dialect.QuoteIdentifier(tableName), tableName).Scan(&last)
+	if err != nil {
+		return 0, fmt.Errorf("failed reading the record IDs of %s: %w", tableName, err)
+	}
+	return last.Int64, nil
+}
+
 // ReleaseRecordIDs gives back the record IDs after from, up to to, that a
 // write which did not happen took (a restore that failed), by moving the
 // table's allocator back from to to from, provided it is still at to: no

@@ -1033,12 +1033,48 @@ func (s *Service) ExecuteFind(ctx context.Context, tableName string, requests []
 func (s *Service) findRows(
 	ctx context.Context, tableName string, requests []FindRequest, opts QueryOptions, defaultLimit int,
 ) ([]map[string]interface{}, error) {
-	fields, err := s.tableFields(ctx, tableName)
+	found, err := s.prepareFind(ctx, tableName, requests, opts)
 	if err != nil {
 		return nil, err
 	}
-	if opts.Offset < 0 {
-		opts.Offset = 0
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = defaultLimit
+	} else if limit > MaxPageSize {
+		// Clamp, do not fall back to the default: a caller asking for more
+		// than the maximum must still get a full page and keep paging.
+		limit = MaxPageSize
+	}
+	return found.page(ctx, limit, max(opts.Offset, 0))
+}
+
+// preparedFind is a find, or every record of a table, in an order, ready to
+// be read a page at a time. The unstored calculations it finds or sorts by
+// are computed once, when it is prepared, so every page it reads reads the
+// same values, and a whole found set read page by page, as an export reads
+// it, computes them once rather than once a page.
+type preparedFind struct {
+	s           *Service
+	table       string
+	fields      fieldSet
+	find        findClauses
+	orderClause string
+	// index is, on SQLite, the sort index an unfiltered list reads, in the
+	// order keyedOrder, "" when it reads none (sortIndexOrder).
+	index, keyedOrder string
+	// anyRequest says whether a find was given, for the error of a failed
+	// read.
+	anyRequest bool
+}
+
+// prepareFind prepares the records the requests find, every record without
+// any, in the order opts sorts them; its limit and offset are not read.
+func (s *Service) prepareFind(
+	ctx context.Context, tableName string, requests []FindRequest, opts QueryOptions,
+) (*preparedFind, error) {
+	fields, err := s.tableFields(ctx, tableName)
+	if err != nil {
+		return nil, err
 	}
 	order := opts.SortOrder()
 	for _, level := range order {
@@ -1054,52 +1090,50 @@ func (s *Service) findRows(
 	if err != nil {
 		return nil, err
 	}
-
-	limit := opts.Limit
-	if limit <= 0 {
-		limit = defaultLimit
-	} else if limit > MaxPageSize {
-		// Clamp, do not fall back to the default: a caller asking for more
-		// than the maximum must still get a full page and keep paging.
-		limit = MaxPageSize
-	}
-
-	dialect := s.driver.Dialect()
+	found := &preparedFind{s: s, table: tableName, fields: fields, find: find, orderClause: orderClause,
+		anyRequest: len(requests) > 0}
 	// An unfiltered list may read the SQLite sort index of its first text
 	// field (sortIndexOrder).
-	index, keyedOrder := "", ""
 	if find.with == "" && find.join == "" && find.where == "" {
-		if index, keyedOrder, err = s.sortIndexOrder(ctx, fields, tableName, order); err != nil {
+		if found.index, found.keyedOrder, err = s.sortIndexOrder(ctx, fields, tableName, order); err != nil {
 			return nil, err
 		}
 	}
+	return found, nil
+}
+
+// page reads limit records of the found set from offset on.
+func (p *preparedFind) page(ctx context.Context, limit, offset int) ([]map[string]interface{}, error) {
+	dialect := p.s.driver.Dialect()
 	list := func(from, orderBy string) (*sql.Rows, error) {
-		return s.driver.DB().QueryContext(ctx, fmt.Sprintf(
+		return p.s.driver.DB().QueryContext(ctx, fmt.Sprintf(
 			"%sSELECT %s FROM %s%s %s %s LIMIT %d OFFSET %d",
-			find.with, selectList(dialect, fields), from, find.join, find.where, orderBy, limit, opts.Offset),
-			find.values...)
+			p.find.with, selectList(dialect, p.fields), from, p.find.join, p.find.where, orderBy, limit, offset),
+			p.find.values...)
 	}
-	from := dialect.QuoteIdentifier(tableName)
+	from := dialect.QuoteIdentifier(p.table)
 	var rows *sql.Rows
-	if index != "" {
-		rows, err = list(from+" INDEXED BY "+dialect.QuoteIdentifier(index), keyedOrder)
+	var err error
+	if p.index != "" {
+		rows, err = list(from+" INDEXED BY "+dialect.QuoteIdentifier(p.index), p.keyedOrder)
 		if err != nil && strings.Contains(err.Error(), "no such index") {
-			// A change of the field dropped the index meanwhile.
-			index = ""
+			// A change of the field dropped the index meanwhile: the next
+			// pages are read without it too.
+			p.index = ""
 		}
 	}
-	if index == "" {
-		rows, err = list(from, orderClause)
+	if p.index == "" {
+		rows, err = list(from, p.orderClause)
 	}
 	if err != nil {
-		if len(requests) == 0 {
-			return nil, fmt.Errorf("query failed for table %s: %w", tableName, err)
+		if !p.anyRequest {
+			return nil, fmt.Errorf("query failed for table %s: %w", p.table, err)
 		}
 		return nil, fmt.Errorf("find query failed: %w", err)
 	}
 	defer rows.Close()
 
-	return s.readRows(ctx, tableName, rows, fields)
+	return p.s.readRows(ctx, p.table, rows, p.fields)
 }
 
 // readRows reads the records a query returned, their unstored calculations

@@ -1444,24 +1444,31 @@ func (s *Service) ExportRecords(
 
 // exportRows reads the whole found set, page by page, so an export is the
 // found set rather than the first page of it.
+//
+// The find is prepared once: the unstored calculations it finds or sorts by
+// are computed once for the export, within one set of limits, and every page
+// reads those same values, so a value that changes while the pages are read
+// cannot move a record from one page to another (#149).
 func (s *Service) exportRows(
 	ctx context.Context, tableName string, opts ExportOptions,
 ) ([]map[string]interface{}, error) {
+	// With no sort the records come in creation order, as FileMaker exports
+	// an unsorted found set; every order ends on it, so the pages are stable.
+	found, err := s.prepareFind(ctx, tableName, opts.Requests, QueryOptions{Sort: opts.Sort})
+	if err != nil {
+		return nil, err
+	}
 	all := make([]map[string]interface{}, 0, 256)
 	for {
-		// With no sort the records come in creation order, as FileMaker
-		// exports an unsorted found set; every order ends on it, so the
-		// pages are stable.
-		query := QueryOptions{Limit: MaxPageSize, Offset: len(all), Sort: opts.Sort}
-
-		var page []map[string]interface{}
-		var err error
-		if len(opts.Requests) == 0 {
-			page, err = s.ListRows(ctx, tableName, query)
-		} else {
-			page, err = s.ExecuteFind(ctx, tableName, opts.Requests, query)
-		}
+		page, err := found.page(ctx, MaxPageSize, len(all))
 		if err != nil {
+			// The request's time ran out while the pages were read, after the
+			// values were computed: the export is too big for one request, and
+			// refused as such rather than as a failed query.
+			if found.find.join != "" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, fmt.Errorf("%w: the export ran out of time after %d records; narrow it with a criterion on a stored field",
+					ErrTooManyToCompute, len(all))
+			}
 			return nil, err
 		}
 		all = append(all, page...)

@@ -494,14 +494,21 @@ func readHBAM7RecordsWith(source []byte, tables map[int]string, fields map[int]m
 					reconstructed, missingRef, cerr := reconstructContainerCell(table, cc, containerStore, opts.externalResolver)
 					if cerr != nil {
 						if !rawValues {
+							var lost *lostContainerError
+							isLost := errors.As(cerr, &lost)
 							stats.FilesMissing++
 							stats.Missing = append(stats.Missing, missingContainerFile{
 								Table:  tables[table],
 								Column: meta.ColName,
 								RowNum: rowIdx + 1,
 								Reason: cerr.Error(),
+								Lost:   isLost,
 							})
-							issues["CONTAINER"]++
+							if isLost {
+								stats.FilesLost++
+							} else {
+								issues["CONTAINER"]++
+							}
 						}
 						continue
 					}

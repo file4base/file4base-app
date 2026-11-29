@@ -102,6 +102,7 @@ Legacy `1.0` bundles exported by older servers (PascalCase keys and MessagePack 
 | `database_name` | string | |
 | `exported_at` | timestamp | |
 | `tables_data` | map | table name → array of records (field name → value) |
+| `record_id_marks` | map, optional | table name → the highest record ID the table had given when the file was written, deleted records included (#225). A restore moves the table's record ID allocator at least that far, never back, so a record ID is not given twice. Files written before it have none, and restore as before: past the highest ID they carry. |
 
 Values keep their type: text is a string, CONTAINER fields are MessagePack **binary** (byte-exact), numbers and booleans are native, dates and timestamps are MessagePack timestamps.
 
