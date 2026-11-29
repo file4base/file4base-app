@@ -46,7 +46,7 @@ func (s *Store) SetServerAccountRole(ctx context.Context, name, role string) err
 		return err
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE server_accounts SET role = ?, updated_at = ? WHERE name_key = ?`,
+		`UPDATE server_accounts SET role = ?, revision = revision + 1, updated_at = ? WHERE name_key = ?`,
 		role, serverAccountNowText(), key)
 	if err != nil {
 		return err
@@ -57,12 +57,14 @@ func (s *Store) SetServerAccountRole(ctx context.Context, name, role string) err
 	return nil
 }
 
-// serverAccountStamp fingerprints the state a session was opened with. Any
-// change to the password hash, role, active flag or super-owner flag changes
-// it, so the session is refused on its next request.
-func serverAccountStamp(passwordHash, role string, active, superOwner, allDatabases bool) string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("server\x00%s\x00%s\x00%t\x00%t\x00%t",
-		passwordHash, role, active, superOwner, allDatabases)))
+// serverAccountStamp fingerprints the state a session was opened with: the
+// account's id and revision. Every security change to the account raises its
+// revision, which never goes back, so a session opened before the change is
+// refused on its next request, even once the change is undone (an account
+// disabled then enabled again, a database removed from its scope then added
+// back).
+func serverAccountStamp(accountID string, revision int64) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("server\x00%s\x00%d", accountID, revision)))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -76,12 +78,13 @@ func (s *Store) ServerAccountSessionStamp(ctx context.Context, accountID, databa
 		return "", ErrServerAccountNotFound
 	}
 	var (
-		key, hash, role       string
-		active, super, allDBs int
+		key            string
+		active, allDBs int
+		revision       int64
 	)
 	err := s.db.QueryRowContext(ctx,
-		`SELECT name_key, password_hash, role, is_active, super_owner, all_databases FROM server_accounts WHERE id = ?`,
-		accountID).Scan(&key, &hash, &role, &active, &super, &allDBs)
+		`SELECT name_key, is_active, all_databases, revision FROM server_accounts WHERE id = ?`,
+		accountID).Scan(&key, &active, &allDBs, &revision)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", ErrServerAccountNotFound
@@ -102,16 +105,17 @@ func (s *Store) ServerAccountSessionStamp(ctx context.Context, accountID, databa
 			return "", ErrServerAccountNotFound
 		}
 	}
-	return serverAccountStamp(hash, role, true, super != 0, allDBs != 0), nil
+	return serverAccountStamp(accountID, revision), nil
 }
 
 // ensureServerAccountColumns brings a server_accounts table created by an
 // earlier version up to date: the role column (existing accounts are users),
-// and the immutable id, which every account gets once and keeps.
+// the revision, and the immutable id, which every account gets once and keeps.
 func (s *Store) ensureServerAccountColumns(ctx context.Context) error {
 	for _, col := range []struct{ name, ddl string }{
 		{"role", `ALTER TABLE server_accounts ADD COLUMN role TEXT NOT NULL DEFAULT 'user'`},
 		{"id", `ALTER TABLE server_accounts ADD COLUMN id TEXT`},
+		{"revision", `ALTER TABLE server_accounts ADD COLUMN revision INTEGER NOT NULL DEFAULT 0`},
 	} {
 		var n int
 		if err := s.db.QueryRowContext(ctx,

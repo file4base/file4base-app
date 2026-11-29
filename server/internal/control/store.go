@@ -175,6 +175,7 @@ func (s *Store) initSchema(ctx context.Context) error {
 			is_active INTEGER NOT NULL DEFAULT 1,
 			super_owner INTEGER NOT NULL DEFAULT 0,
 			all_databases INTEGER NOT NULL DEFAULT 0,
+			revision INTEGER NOT NULL DEFAULT 0,
 			updated_at TEXT NOT NULL
 		);`,
 		// The databases a server account reaches, when it does not reach all of them.

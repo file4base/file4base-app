@@ -163,3 +163,43 @@ func TestServerAccountLogin_SuperOwnerAccountReachesServerTools(t *testing.T) {
 	rec := s.do(http.MethodGet, "/api/v1/server/accounts", reply.Token, nil, nil)
 	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 }
+
+// #190, finding 3: a token the account's changes ended stays ended when the
+// change is undone, and removing a database from the account's scope ends
+// the session there at once.
+func TestServerAccountLogin_UndoneChangesDoNotReviveTokens(t *testing.T) {
+	requireServerAccountSignIn(t)
+	s := newServerToolsHarness(t, true)
+	createServerAccount(t, s, map[string]interface{}{
+		"name": "clerk", "password": "clerk-pass-1", "databases": []string{s.aliceDB},
+	})
+	session := func(token string) int {
+		return s.do(http.MethodGet, "/api/v1/auth/session", token, nil, nil).Code
+	}
+	put := func(path string, body interface{}) {
+		t.Helper()
+		rec := s.do(http.MethodPut, "/api/v1/server/accounts/clerk/"+path, s.adminToken, body, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	}
+
+	// Disabled then enabled again, with no request in between.
+	_, first := signIn(t, s, s.aliceDB, "clerk", "clerk-pass-1")
+	require.NotEmpty(t, first.Token)
+	put("active", map[string]bool{"active": false})
+	put("active", map[string]bool{"active": true})
+	assert.Equal(t, http.StatusUnauthorized, session(first.Token))
+
+	// Removed from the scope: the live session ends on its next request...
+	_, second := signIn(t, s, s.aliceDB, "clerk", "clerk-pass-1")
+	require.Equal(t, http.StatusOK, session(second.Token))
+	put("scope", map[string]interface{}{"databases": []string{s.bobDB}})
+	assert.Equal(t, http.StatusUnauthorized, session(second.Token))
+
+	// ...and does not come back with the database.
+	put("scope", map[string]interface{}{"databases": []string{s.aliceDB}})
+	_, third := signIn(t, s, s.aliceDB, "clerk", "clerk-pass-1")
+	require.NotEmpty(t, third.Token)
+	put("scope", map[string]interface{}{"databases": []string{s.bobDB}})
+	put("scope", map[string]interface{}{"databases": []string{s.aliceDB}})
+	assert.Equal(t, http.StatusUnauthorized, session(third.Token))
+}

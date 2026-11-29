@@ -89,3 +89,49 @@ func TestServerAccount_OldStoreGetsIDs(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, ann.ID, reopened.ID)
 }
+
+// #190, finding 3: the stamp follows a revision that never goes back, so a
+// change undone does not revive the sessions it ended: disabling then
+// enabling the account, removing a database from its scope then adding it
+// back, setting the same password or role again.
+func TestServerAccount_UndoneChangesDoNotReviveSessions(t *testing.T) {
+	ctx := context.Background()
+	store := newServerAccountStore(t)
+	require.NoError(t, store.CreateServerAccount(ctx, "clerk", "clerk-pass-1", "user", false, false, []string{"sales"}))
+	acc, err := store.GetServerAccount(ctx, "clerk")
+	require.NoError(t, err)
+	stamp := func() string {
+		t.Helper()
+		got, err := store.ServerAccountSessionStamp(ctx, acc.ID, "sales")
+		require.NoError(t, err)
+		return got
+	}
+	seen := map[string]bool{stamp(): true}
+	fresh := func(what string) {
+		t.Helper()
+		now := stamp()
+		assert.False(t, seen[now], "%s gave back an earlier stamp", what)
+		seen[now] = true
+	}
+
+	require.NoError(t, store.SetServerAccountActive(ctx, "clerk", false))
+	_, err = store.ServerAccountSessionStamp(ctx, acc.ID, "sales")
+	assert.ErrorIs(t, err, ErrServerAccountNotFound, "a disabled account has no session")
+	require.NoError(t, store.SetServerAccountActive(ctx, "clerk", true))
+	fresh("disable then enable")
+
+	require.NoError(t, store.SetServerAccountScope(ctx, "clerk", false, []string{"hr"}))
+	_, err = store.ServerAccountSessionStamp(ctx, acc.ID, "sales")
+	assert.ErrorIs(t, err, ErrServerAccountNotFound, "a database out of scope has no session")
+	require.NoError(t, store.SetServerAccountScope(ctx, "clerk", false, []string{"sales"}))
+	fresh("descope then rescope")
+
+	require.NoError(t, store.SetServerAccountRole(ctx, "clerk", "user"))
+	fresh("the same role again")
+	require.NoError(t, store.SetServerAccountPassword(ctx, "clerk", "clerk-pass-1"))
+	fresh("the same password again")
+
+	after, err := store.GetServerAccount(ctx, "clerk")
+	require.NoError(t, err)
+	assert.Equal(t, acc.Revision+6, after.Revision)
+}

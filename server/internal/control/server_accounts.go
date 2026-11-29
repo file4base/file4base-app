@@ -49,14 +49,17 @@ const maxServerAccountNameLength = 128
 // ServerAccount is a server-level identity and the databases it reaches.
 type ServerAccount struct {
 	// ID is random, made with the account and never changed or reused.
-	ID           string    `json:"id"`
-	Name         string    `json:"name"`
-	Active       bool      `json:"active"`
-	SuperOwner   bool      `json:"super_owner"`
-	Role         string    `json:"role"`
-	AllDatabases bool      `json:"all_databases"`
-	Databases    []string  `json:"databases,omitempty"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Active       bool     `json:"active"`
+	SuperOwner   bool     `json:"super_owner"`
+	Role         string   `json:"role"`
+	AllDatabases bool     `json:"all_databases"`
+	Databases    []string `json:"databases,omitempty"`
+	// Revision rises with every security change to the account (password,
+	// active, role, scope) and never goes back. Sessions are bound to it.
+	Revision  int64     `json:"revision"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // maxServerAccountPasswordBytes is bcrypt's input limit. Longer passwords would
@@ -257,7 +260,7 @@ func (s *Store) SetServerAccountActive(ctx context.Context, name string, active 
 		}
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE server_accounts SET is_active = ?, updated_at = ? WHERE name_key = ?`,
+		`UPDATE server_accounts SET is_active = ?, revision = revision + 1, updated_at = ? WHERE name_key = ?`,
 		boolToInt(active), serverAccountNowText(), key); err != nil {
 		return err
 	}
@@ -284,7 +287,7 @@ func (s *Store) SetServerAccountScope(ctx context.Context, name string, allDatab
 		return err
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE server_accounts SET all_databases = ?, updated_at = ? WHERE name_key = ?`,
+		`UPDATE server_accounts SET all_databases = ?, revision = revision + 1, updated_at = ? WHERE name_key = ?`,
 		boolToInt(allDatabases), serverAccountNowText(), key); err != nil {
 		return err
 	}
@@ -314,7 +317,7 @@ func (s *Store) SetServerAccountPassword(ctx context.Context, name, password str
 		return fmt.Errorf("failed hashing password: %w", err)
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE server_accounts SET password_hash = ?, updated_at = ? WHERE name_key = ?`,
+		`UPDATE server_accounts SET password_hash = ?, revision = revision + 1, updated_at = ? WHERE name_key = ?`,
 		string(hash), serverAccountNowText(), key)
 	if err != nil {
 		return err
@@ -387,11 +390,12 @@ func (s *Store) loadServerAccount(ctx context.Context, q queryer, key string) (*
 		id, name              string
 		active, super, allDBs int
 		updated, role         string
+		revision              int64
 	)
 	err := q.QueryRowContext(ctx, `
-		SELECT id, name, is_active, super_owner, all_databases, updated_at, role
+		SELECT id, name, is_active, super_owner, all_databases, updated_at, role, revision
 		FROM server_accounts WHERE name_key = ?`, key).
-		Scan(&id, &name, &active, &super, &allDBs, &updated, &role)
+		Scan(&id, &name, &active, &super, &allDBs, &updated, &role, &revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrServerAccountNotFound
 	}
@@ -405,6 +409,7 @@ func (s *Store) loadServerAccount(ctx context.Context, q queryer, key string) (*
 		SuperOwner:   super != 0,
 		AllDatabases: allDBs != 0,
 		Role:         role,
+		Revision:     revision,
 	}
 	if t, err := time.Parse(time.RFC3339Nano, updated); err == nil {
 		acc.UpdatedAt = t
