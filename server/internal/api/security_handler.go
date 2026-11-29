@@ -552,9 +552,18 @@ func (h *SecurityHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	h.syncProjectSecurity(r.Context(), currentSession(r).Database, svc)
 
+	var warnings []nameCollision
+	if driver, ok := dbal.DriverFromContext(r.Context()); ok {
+		if c := databaseAccountCollision(r.Context(), h.controlStore, driver, currentSession(r).Database, user.Username); c != nil {
+			warnings = append(warnings, *c)
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	_ = json.NewEncoder(w).Encode(user)
+	_ = json.NewEncoder(w).Encode(struct {
+		*schema.UserMetadata
+		Warnings []nameCollision `json:"warnings,omitempty"`
+	}{user, warnings})
 }
 
 type UpdateUserRequest struct {

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/file4base/file4base-app/server/internal/dbal"
 )
 
 // ErrServerAccountNameTaken is returned when a database account of this
@@ -101,4 +103,22 @@ func (s *Service) EnsureServerAccountMirror(ctx context.Context, accountID, name
 		return "", err
 	}
 	return id, nil
+}
+
+// HasDatabaseAccountNamed reports whether a database account (not a server
+// account's row) of this database has the name, ignoring case.
+func (s *Service) HasDatabaseAccountNamed(ctx context.Context, name string) (bool, error) {
+	q := `SELECT id FROM sys_users WHERE LOWER(username) = LOWER($1)`
+	if s.driver.Dialect().Engine() != dbal.EnginePostgres {
+		q = `SELECT id FROM sys_users WHERE LOWER(username) = LOWER(?)`
+	}
+	var id string
+	err := s.driver.DB().QueryRowContext(ctx, q, strings.TrimSpace(name)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return !IsServerAccountMirror(id), nil
 }

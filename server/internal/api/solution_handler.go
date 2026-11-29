@@ -581,6 +581,7 @@ func (h *SolutionHandler) ImportSolution(w http.ResponseWriter, r *http.Request)
 	}
 
 	dbName := sessionDatabase(r)
+	warnImportedServerAccountNames(r.Context(), h.dbMgr, h.opts.ControlStore, dbName, report)
 	if strings.TrimSpace(report.SolutionName) != "" {
 		if prev, err := svc.GetSolutionMeta(r.Context(), dbName); err == nil && !prev.DesignLocked {
 			_, _ = svc.RenameSolution(r.Context(), prev.SolutionName, report.SolutionName)
@@ -1306,6 +1307,7 @@ func (h *SolutionHandler) MigrateApply(w http.ResponseWriter, r *http.Request) {
 		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Migration Schema Import Error", err.Error()+rollbackNote)
 		return
 	}
+	warnImportedServerAccountNames(r.Context(), h.dbMgr, h.opts.ControlStore, targetDB, importReport)
 	// What the file granted its privilege sets is granted to the roles they
 	// map to (fmrest, #213), unless the role already held accounts here
 	// before the migration: those the file knows nothing of, so the owner

@@ -101,7 +101,7 @@ func (h *ServerAdminHandler) CreateServerAccount(w http.ResponseWriter, r *http.
 	sess := currentSession(r)
 	h.recordAudit("server_accounts", "Create Server Account", sess.Username, sess.Database,
 		strings.TrimSpace(req.Name), "success", serverAccountScopeText(req.AllDatabases, req.Databases, req.SuperOwner))
-	h.writeServerAccount(w, r, req.Name, http.StatusCreated)
+	h.writeServerAccountWithWarnings(w, r, req.Name, http.StatusCreated)
 }
 
 // SetServerAccountActive enables or disables an account.
@@ -162,7 +162,7 @@ func (h *ServerAdminHandler) SetServerAccountScope(w http.ResponseWriter, r *htt
 	sess := currentSession(r)
 	h.recordAudit("server_accounts", "Change Server Account Scope", sess.Username, sess.Database,
 		name, "success", serverAccountScopeText(req.AllDatabases, req.Databases, false))
-	h.writeServerAccount(w, r, name, http.StatusOK)
+	h.writeServerAccountWithWarnings(w, r, name, http.StatusOK)
 }
 
 // SetServerAccountPassword replaces an account's password. The password is
@@ -225,6 +225,21 @@ func (h *ServerAdminHandler) writeServerAccount(w http.ResponseWriter, r *http.R
 		return
 	}
 	writeJSON(w, status, acc)
+}
+
+// writeServerAccountWithWarnings answers the account named name, with a
+// name_collision warning for each database it reaches where a database
+// account has its name.
+func (h *ServerAdminHandler) writeServerAccountWithWarnings(w http.ResponseWriter, r *http.Request, name string, status int) {
+	acc, err := h.controlStore.GetServerAccount(r.Context(), name)
+	if err != nil {
+		writeServerAccountError(w, r, err)
+		return
+	}
+	writeJSON(w, status, struct {
+		*control.ServerAccount
+		Warnings []nameCollision `json:"warnings,omitempty"`
+	}{acc, serverAccountCollisions(r.Context(), h.dbMgr, h.controlStore, acc)})
 }
 
 func decodeServerAccountBody(w http.ResponseWriter, r *http.Request, dst any) error {
