@@ -301,3 +301,15 @@ The pages are those `Print` draws (`LayoutPrintService.slicePages`): the layout 
 - A path calculation that reads a related field is not evaluated on the client.
 - Append works within one run of File4Base only; a PDF from an earlier run is not appended to.
 - In a PDF of the found set, a summary field is computed by the server from the find that made the found set: records omitted from it afterwards (`Omit Record`, `Show Omitted Only`) are still counted. Preview mode has the same limitation.
+
+## 9. `Perform Find` errors (`#149`)
+
+`Perform Find`, `Constrain Found Set`, `Extend Found Set` and `Modify Last Find` with criteria set `Get ( LastError )` to:
+
+- **0** when records were found, **401** when none were;
+- **20** when an *OnModeExit* script kept the window in Find mode;
+- **3** when the server refuses to compute an unstored calculation for so many records (`422 Too Many Records to Compute`): the find was not run;
+- **102** when a criterion names a field the table does not have (`400 Unknown Field`), as FileMaker's *Field is missing*;
+- **401** for any other failure (another `400` or `422`, no access, the network), whose FileMaker code is not certain; a script that tests for 401 after a failed find keeps working.
+
+A failed find leaves the found set as it was, and the window shows the server's reason in a message.

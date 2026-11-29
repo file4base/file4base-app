@@ -498,3 +498,116 @@ func timingInsert(t *testing.T, ctx context.Context, driver dbal.DatabaseDriver,
 		require.NoError(t, err)
 	}
 }
+
+// addUnstored adds an unstored calculation to a table of a fixture.
+func (f *relatedFixture) addUnstored(t *testing.T, ctx context.Context, table, field, formula, resultType string) {
+	t.Helper()
+	tables, err := f.schemaSvc.ListTables(ctx)
+	require.NoError(t, err)
+	for _, tbl := range tables {
+		if tbl.Name == table {
+			_, err := f.schemaSvc.AddColumn(ctx, tbl.ID, schema.ColumnMetadata{
+				Name: field, DisplayName: field, FieldType: dbal.FieldTypeCalculation, IsNullable: true,
+				CalculationFormula: unstoredCalcJSON(formula, resultType),
+			})
+			require.NoError(t, err)
+			return
+		}
+	}
+	t.Fatalf("no table %s", table)
+}
+
+// An export sorted or found by an unstored calculation computes it once,
+// and reads every page of the found set from those values: sorted by a
+// calculation that differs each time it is computed, each record is
+// exported once, none twice and none left out, across pages of 1,000.
+func TestUnstoredFind_ExportComputesOnce(t *testing.T) {
+	driver, ctx := relatedTestDriver(t)
+	if driver == nil {
+		return
+	}
+	f := newRelatedFixture(t, ctx, driver, false, false, "")
+	f.addUnstored(t, ctx, f.companies, "shuffle", "Random", "Number")
+	const n = 2*data.MaxPageSize + 300
+	timingInsert(t, ctx, driver, f.companies, []string{"company"}, n, func(i int) []interface{} {
+		return []interface{}{fmt.Sprintf("Company %05d", i)}
+	})
+
+	for name, opts := range map[string]data.ExportOptions{
+		"sorted": {Fields: []string{"company"}, Sort: []data.SortField{{Field: "shuffle"}}},
+		"found and sorted": {Fields: []string{"company"}, Sort: []data.SortField{{Field: "shuffle", Descending: true}},
+			Requests: []data.FindRequest{{Criteria: []data.FindCriterion{crit("shuffle", ">=0")}}}},
+	} {
+		table, err := f.dataSvc.ExportRecords(ctx, f.companies, opts)
+		require.NoError(t, err, name)
+		seen := make(map[string]bool, n)
+		for _, row := range table.Rows {
+			assert.False(t, seen[row[0]], "%s: %s exported twice", name, row[0])
+			seen[row[0]] = true
+		}
+		assert.Len(t, seen, n, name)
+	}
+}
+
+// Text an unstored calculation computes is bound as JSON and read back by
+// the engine (json_array_elements on PostgreSQL, JSON_TABLE on MariaDB):
+// quotes, backslashes, line breaks and the separators JSON escapes as
+// U+2028 and U+2029 read back as they were, so a find and a sort give what
+// they give on the stored field holding the same text, and a long text is
+// read whole.
+func TestUnstoredFind_TextEscapes(t *testing.T) {
+	driver, ctx := relatedTestDriver(t)
+	if driver == nil {
+		return
+	}
+	f := newRelatedFixture(t, ctx, driver, false, false, "")
+	f.addUnstored(t, ctx, f.companies, "label", "company", "Text")
+	values := []string{
+		`say "hi"`, `back\slash`, `\\double`, "two\nlines", "carriage\r\nreturn", "tab\there",
+		"line\u2028separator", "paragraph\u2029separator", "all \"\\\n\u2028\u2029 at once", `A not an escape`,
+		// Longer than a TEXT column holds.
+		strings.Repeat("long \"text\"\n", 7000),
+	}
+	ids := map[string]string{}
+	for _, v := range values {
+		row, err := f.dataSvc.InsertRow(ctx, f.companies, map[string]interface{}{"company": v})
+		require.NoError(t, err)
+		ids[fmt.Sprint(row["id"])] = v
+	}
+	valuesOf := func(rows []map[string]interface{}) []string {
+		out := make([]string, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, ids[fmt.Sprint(r["id"])])
+		}
+		return out
+	}
+
+	for _, v := range values {
+		requests := func(field string) []data.FindRequest {
+			return []data.FindRequest{{Criteria: []data.FindCriterion{{FieldName: field, Operator: "==", Value: v}}}}
+		}
+		got, err := f.dataSvc.ExecuteFind(ctx, f.companies, requests("label"), data.QueryOptions{})
+		require.NoError(t, err, "%q", v)
+		want, err := f.dataSvc.ExecuteFind(ctx, f.companies, requests("company"), data.QueryOptions{})
+		require.NoError(t, err, "%q", v)
+		assert.Equal(t, valuesOf(want), valuesOf(got), "%q", v)
+		assert.Equal(t, []string{v}, valuesOf(got), "%q", v)
+	}
+	for _, descending := range []bool{false, true} {
+		got, err := f.dataSvc.ListRows(ctx, f.companies, data.QueryOptions{Sort: []data.SortField{{Field: "label", Descending: descending}}})
+		require.NoError(t, err)
+		want, err := f.dataSvc.ListRows(ctx, f.companies, data.QueryOptions{Sort: []data.SortField{{Field: "company", Descending: descending}}})
+		require.NoError(t, err)
+		assert.Equal(t, valuesOf(want), valuesOf(got), "sorted, descending %v", descending)
+	}
+	summary, err := f.dataSvc.Summarize(ctx, f.companies, data.SummaryRequest{GroupBy: []string{"label"}})
+	require.NoError(t, err)
+	grouped := make([]string, 0, len(summary.Groups))
+	for _, g := range summary.Groups {
+		grouped = append(grouped, fmt.Sprint(g.Values["label"]))
+	}
+	slices.Sort(grouped)
+	sorted := slices.Clone(values)
+	slices.Sort(sorted)
+	assert.Equal(t, sorted, grouped, "grouped by, each value its own group, read back as it was")
+}
