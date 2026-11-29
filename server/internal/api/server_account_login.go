@@ -40,13 +40,15 @@ func writeServerAccountsUnavailable(w http.ResponseWriter, r *http.Request) {
 		"the server accounts could not be read; try again later")
 }
 
-// serverAccountReaches reports whether a server account may sign in to a database.
+// serverAccountReaches reports whether a server account may sign in to a
+// database. Names are compared exactly, as the control store compares them
+// when it checks the session: two databases may differ in case only.
 func serverAccountReaches(acc *control.ServerAccount, database string) bool {
 	if acc.AllDatabases {
 		return true
 	}
 	for _, db := range acc.Databases {
-		if strings.EqualFold(db, database) {
+		if db == database {
 			return true
 		}
 	}

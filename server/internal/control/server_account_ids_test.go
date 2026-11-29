@@ -189,3 +189,29 @@ func TestServerAccount_DroppedDatabaseLeavesTheScope(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, other.Revision, untouched.Revision, "accounts that did not reach it are left alone")
 }
+
+// #190, point 4: database names are compared exactly everywhere a server
+// account's scope is read, at sign-in and on every request alike, so a
+// database that differs only in case is another database.
+func TestServerAccount_DatabaseNamesCompareExactly(t *testing.T) {
+	ctx := context.Background()
+	store := newServerAccountStore(t)
+	require.NoError(t, store.CreateServerAccount(ctx, "clerk", "clerk-pass-1", "user", false, false, []string{"sales"}))
+	acc, err := store.GetServerAccount(ctx, "clerk")
+	require.NoError(t, err)
+
+	reaches, err := store.ServerAccountReaches(ctx, "CLERK", "sales")
+	require.NoError(t, err)
+	assert.True(t, reaches, "account names ignore case")
+	reaches, err = store.ServerAccountReaches(ctx, "clerk", "Sales")
+	require.NoError(t, err)
+	assert.False(t, reaches, "database names do not")
+	_, err = store.ServerAccountSessionStamp(ctx, acc.ID, "Sales")
+	assert.ErrorIs(t, err, ErrServerAccountNotFound)
+	_, err = store.ServerAccountSessionStamp(ctx, acc.ID, "sales")
+	assert.NoError(t, err)
+
+	reaches, err = store.ServerAccountReaches(ctx, "nobody", "sales")
+	require.NoError(t, err)
+	assert.False(t, reaches)
+}
