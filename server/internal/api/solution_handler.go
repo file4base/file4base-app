@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -229,12 +230,20 @@ func (h *SolutionHandler) CreateDatabase(w http.ResponseWriter, r *http.Request)
 	}
 	dbName := strings.ToLower(strings.TrimSpace(req.Database))
 
-	// The setup code also lets the operator create a reserved database on a
-	// server without public creation, which has no account yet (#236).
+	// Without public creation (the default, #202), a signed-in owner may
+	// create databases, and so may the operator who gives the setup code for
+	// a reserved name: that is how a server with no account yet gets its
+	// first solution (#236).
+	sess, signedIn := auth.FromContext(r.Context())
 	if !h.opts.AllowPublicDatabaseCreation && !(h.bootstrap.reserved(dbName) && h.bootstrap.codeMatches(req.SetupCode)) {
-		sess, ok := auth.FromContext(r.Context())
-		if !ok {
-			writeUnauthorized(w, r, "creating databases requires a signed-in owner on this server")
+		if !signedIn && h.bootstrap.reserved(dbName) {
+			// Answer 403 setup_code_required rather than 401, so that the
+			// client asks for the code.
+			h.bootstrap.allow(w, r, dbName, req.User, "user", req.SetupCode, true)
+			return
+		}
+		if !signedIn {
+			writeUnauthorized(w, r, publicCreationOffDetail)
 			return
 		}
 		if !sess.IsOwner() {
@@ -309,6 +318,10 @@ func (h *SolutionHandler) CreateDatabase(w http.ResponseWriter, r *http.Request)
 		})
 	}
 
+	if !signedIn && h.opts.AllowPublicDatabaseCreation {
+		noteAnonymousCreation(dbName)
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -318,6 +331,24 @@ func (h *SolutionHandler) CreateDatabase(w http.ResponseWriter, r *http.Request)
 		"active":        sessionDatabase(r),
 		"owner_user":    ownerUser,
 	})
+}
+
+// publicCreationOffDetail answers a caller without a session that tries to
+// create a database while ALLOW_PUBLIC_DATABASE_CREATION is off (the default,
+// #202). Until server accounts exist (#185) a new server has no account to
+// sign in with, so it says how the operator creates the first solution: with
+// the setup code of a reserved database (#236).
+const publicCreationOffDetail = "Creating a database requires signing in as an owner of a database on this server. " +
+	"On a new server with no account yet, the server operator names the first database and its owner with " +
+	"FILE4BASE_SUPER_OWNER=database:owner (in .env next to docker-compose.yml, then docker compose up -d), " +
+	"and creates that database with the setup code printed in the server log (docker logs file4base-api). " +
+	"See README, First solution."
+
+// noteAnonymousCreation logs a database created without a session while
+// ALLOW_PUBLIC_DATABASE_CREATION is on, so an operator who left it on is
+// reminded of it.
+func noteAnonymousCreation(dbName string) {
+	log.Printf("Notice: database %q was created without signing in (ALLOW_PUBLIC_DATABASE_CREATION=true). Remove that setting unless anyone who can reach this server may create databases.", dbName)
 }
 
 // MinOwnerPasswordLength is the shortest password accepted for the first
@@ -1118,7 +1149,7 @@ func (h *SolutionHandler) MigratePreflight(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	} else if !h.opts.AllowPublicDatabaseCreation {
-		writeUnauthorized(w, r, "authentication is required")
+		writeUnauthorized(w, r, publicCreationOffDetail)
 		return
 	}
 
@@ -1159,7 +1190,7 @@ func (h *SolutionHandler) MigrateApply(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if !h.opts.AllowPublicDatabaseCreation {
-		writeUnauthorized(w, r, "authentication is required")
+		writeUnauthorized(w, r, publicCreationOffDetail)
 		return
 	}
 
@@ -1244,6 +1275,9 @@ func (h *SolutionHandler) MigrateApply(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		createdNewDB = true
+		if !hasSession {
+			noteAnonymousCreation(targetDB)
+		}
 		driver, err := h.dbMgr.DriverFor(r.Context(), targetDB)
 		if err != nil {
 			_ = h.dbMgr.DropDatabase(r.Context(), targetDB)
