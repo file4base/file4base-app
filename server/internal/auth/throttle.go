@@ -16,6 +16,16 @@ func LoginThrottleKey(database, username, clientIP string) string {
 		strings.ToLower(strings.TrimSpace(username)) + "\x00" + clientIP
 }
 
+// ServerAccountThrottleKey is the throttle key of a server account's sign-in:
+// the account and the client address, server wide. A server account's
+// password opens every database it reaches, so its failed attempts count
+// once for all of them, not once per database: guesses do not multiply with
+// the number of databases, which anyone may add while public creation is on.
+// No database key can be equal to it, as no database name is empty.
+func ServerAccountThrottleKey(username, clientIP string) string {
+	return LoginThrottleKey("", username, clientIP)
+}
+
 // LoginThrottle slows down password guessing. It counts the failed attempts
 // against each key (a database + username + client address) and, once too
 // many have failed in a row, refuses further attempts for a lockout window.

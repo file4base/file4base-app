@@ -454,7 +454,15 @@ func (h *SolutionHandler) DeleteDatabase(w http.ResponseWriter, r *http.Request)
 			}
 			if driver, err := h.dbMgr.DriverFor(r.Context(), name); err == nil {
 				svc := schema.NewService(driver)
-				if svc.HasSystemCatalog(r.Context()) {
+				// The name of a server account that reaches the database is
+				// the server account's there: the database account of that
+				// name does not authorise the drop.
+				isServer, lookupErr := takesServerAccountPath(r.Context(), h.opts.ControlStore, creds.Username, name, driver)
+				if lookupErr != nil {
+					writeServerAccountsUnavailable(w, r)
+					return
+				}
+				if !isServer && svc.HasSystemCatalog(r.Context()) {
 					if user, err := svc.Authenticate(r.Context(), creds.Username, creds.Password); err == nil && user.Role == auth.RoleOwner {
 						authorized = true
 						h.throttle.Succeed(key)
@@ -474,6 +482,13 @@ func (h *SolutionHandler) DeleteDatabase(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// Server accounts lose the database before it is dropped: if that
+	// fails, the database stays, rather than its name staying in their scope
+	// for a database created later under it.
+	if err := h.opts.ControlStore.RemoveFromServerAccountScopes(r.Context(), name); err != nil {
+		writeServerAccountsUnavailable(w, r)
+		return
+	}
 	if err := h.dbMgr.DropDatabase(r.Context(), name); err != nil {
 		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Database Deletion Error", err.Error())
 		return
@@ -612,6 +627,7 @@ func (h *SolutionHandler) ImportSolution(w http.ResponseWriter, r *http.Request)
 	}
 
 	dbName := sessionDatabase(r)
+	warnImportedServerAccountNames(r.Context(), h.dbMgr, h.opts.ControlStore, dbName, report)
 	if strings.TrimSpace(report.SolutionName) != "" {
 		if prev, err := svc.GetSolutionMeta(r.Context(), dbName); err == nil && !prev.DesignLocked {
 			_, _ = svc.RenameSolution(r.Context(), prev.SolutionName, report.SolutionName)
@@ -1340,6 +1356,7 @@ func (h *SolutionHandler) MigrateApply(w http.ResponseWriter, r *http.Request) {
 		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Migration Schema Import Error", err.Error()+rollbackNote)
 		return
 	}
+	warnImportedServerAccountNames(r.Context(), h.dbMgr, h.opts.ControlStore, targetDB, importReport)
 	// What the file granted its privilege sets is granted to the roles they
 	// map to (fmrest, #213), unless the role already held accounts here
 	// before the migration: those the file knows nothing of, so the owner

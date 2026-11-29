@@ -73,7 +73,10 @@ func ResolveAccount(ctx context.Context, driver dbal.DatabaseDriver, database, u
 		return Account{}, err
 	}
 	for _, u := range users {
-		if !strings.EqualFold(u.Username, username) {
+		// The row of a server account is an identity, never an account a
+		// schedule may run as: its role is not the server account's, and it
+		// outlives the account's access to the database.
+		if !strings.EqualFold(u.Username, username) || schema.IsServerAccountMirror(u.ID) {
 			continue
 		}
 		if !u.IsActive {

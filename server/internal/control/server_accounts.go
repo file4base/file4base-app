@@ -31,20 +31,38 @@ var ErrInvalidServerAccountName = errors.New("invalid server account name")
 // without an active super-owner.
 var ErrLastSuperOwner = errors.New("the last active super-owner cannot be disabled or deleted")
 
+// ErrInvalidServerAccount is returned, wrapped with the reason, when a request
+// is not valid: a missing or over-long password, or a scope that does not fit
+// the all-databases flag.
+var ErrInvalidServerAccount = errors.New("invalid server account")
+
+func invalidServerAccount(reason string) error {
+	return fmt.Errorf("%w: %s", ErrInvalidServerAccount, reason)
+}
+
 // ErrInvalidCredentials is returned for an unknown account, a wrong password
 // or a disabled account, so a caller cannot tell them apart.
 var ErrInvalidCredentials = errors.New("invalid credentials")
 
-const maxServerAccountNameLength = 128
+// maxServerAccountNameLength is the limit of sys_users.username (VARCHAR(64)),
+// where each database keeps the account's row: a longer name could be
+// created but never sign in.
+const maxServerAccountNameLength = 64
 
 // ServerAccount is a server-level identity and the databases it reaches.
 type ServerAccount struct {
-	Name         string    `json:"name"`
-	Active       bool      `json:"active"`
-	SuperOwner   bool      `json:"super_owner"`
-	AllDatabases bool      `json:"all_databases"`
-	Databases    []string  `json:"databases,omitempty"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	// ID is random, made with the account and never changed or reused.
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Active       bool     `json:"active"`
+	SuperOwner   bool     `json:"super_owner"`
+	Role         string   `json:"role"`
+	AllDatabases bool     `json:"all_databases"`
+	Databases    []string `json:"databases,omitempty"`
+	// Revision rises with every security change to the account (password,
+	// active, role, scope) and never goes back. Sessions are bound to it.
+	Revision  int64     `json:"revision"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // maxServerAccountPasswordBytes is bcrypt's input limit. Longer passwords would
@@ -72,10 +90,10 @@ func burnServerAccountCheck(password string) {
 
 func validateServerAccountPassword(password string) error {
 	if password == "" {
-		return errors.New("password is required")
+		return invalidServerAccount("password is required")
 	}
 	if len(password) > maxServerAccountPasswordBytes {
-		return fmt.Errorf("password is longer than %d bytes", maxServerAccountPasswordBytes)
+		return invalidServerAccount(fmt.Sprintf("password is longer than %d bytes", maxServerAccountPasswordBytes))
 	}
 	return nil
 }
@@ -111,10 +129,10 @@ func normalizeDatabases(databases []string) []string {
 func validateScope(allDatabases bool, databases []string) ([]string, error) {
 	clean := normalizeDatabases(databases)
 	if allDatabases && len(clean) > 0 {
-		return nil, errors.New("an account reaching all databases lists no databases")
+		return nil, invalidServerAccount("an account reaching all databases lists no databases")
 	}
 	if !allDatabases && len(clean) == 0 {
-		return nil, errors.New("an account reaching some databases must list at least one")
+		return nil, invalidServerAccount("an account reaching some databases must list at least one")
 	}
 	return clean, nil
 }
@@ -130,8 +148,12 @@ type queryer interface {
 }
 
 // CreateServerAccount adds an account. The password is stored only as a bcrypt hash.
-func (s *Store) CreateServerAccount(ctx context.Context, name, password string, superOwner, allDatabases bool, databases []string) error {
+func (s *Store) CreateServerAccount(ctx context.Context, name, password, role string, superOwner, allDatabases bool, databases []string) error {
 	display, key, err := normalizeServerAccountName(name)
+	if err != nil {
+		return err
+	}
+	role, err = normalizeServerAccountRole(role)
 	if err != nil {
 		return err
 	}
@@ -145,6 +167,10 @@ func (s *Store) CreateServerAccount(ctx context.Context, name, password string, 
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return fmt.Errorf("failed hashing password: %w", err)
+	}
+	id, err := newServerAccountID()
+	if err != nil {
+		return err
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -161,9 +187,9 @@ func (s *Store) CreateServerAccount(ctx context.Context, name, password string, 
 		return ErrServerAccountExists
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO server_accounts (name_key, name, password_hash, is_active, super_owner, all_databases, updated_at)
-		VALUES (?, ?, ?, 1, ?, ?, ?)`,
-		key, display, string(hash), boolToInt(superOwner), boolToInt(allDatabases), serverAccountNowText(),
+		INSERT INTO server_accounts (name_key, id, name, password_hash, is_active, super_owner, all_databases, updated_at, role)
+		VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+		key, id, display, string(hash), boolToInt(superOwner), boolToInt(allDatabases), serverAccountNowText(), role,
 	); err != nil {
 		return err
 	}
@@ -237,7 +263,7 @@ func (s *Store) SetServerAccountActive(ctx context.Context, name string, active 
 		}
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE server_accounts SET is_active = ?, updated_at = ? WHERE name_key = ?`,
+		`UPDATE server_accounts SET is_active = ?, revision = revision + 1, updated_at = ? WHERE name_key = ?`,
 		boolToInt(active), serverAccountNowText(), key); err != nil {
 		return err
 	}
@@ -264,7 +290,7 @@ func (s *Store) SetServerAccountScope(ctx context.Context, name string, allDatab
 		return err
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE server_accounts SET all_databases = ?, updated_at = ? WHERE name_key = ?`,
+		`UPDATE server_accounts SET all_databases = ?, revision = revision + 1, updated_at = ? WHERE name_key = ?`,
 		boolToInt(allDatabases), serverAccountNowText(), key); err != nil {
 		return err
 	}
@@ -294,7 +320,7 @@ func (s *Store) SetServerAccountPassword(ctx context.Context, name, password str
 		return fmt.Errorf("failed hashing password: %w", err)
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE server_accounts SET password_hash = ?, updated_at = ? WHERE name_key = ?`,
+		`UPDATE server_accounts SET password_hash = ?, revision = revision + 1, updated_at = ? WHERE name_key = ?`,
 		string(hash), serverAccountNowText(), key)
 	if err != nil {
 		return err
@@ -333,19 +359,27 @@ func (s *Store) DeleteServerAccount(ctx context.Context, name string) error {
 	return tx.Commit()
 }
 
+// afterServerAccountPasswordCheck lets a test change the store between the
+// password check and the read of the account.
+var afterServerAccountPasswordCheck func()
+
 // AuthenticateServerAccount checks a name and password. An unknown name costs
 // the same bcrypt comparison as a wrong password, and every failure, including a
-// disabled account, returns ErrInvalidCredentials.
+// disabled account, returns ErrInvalidCredentials. The account's revision is
+// the one read with the password hash it verified, so SessionStamp is the
+// state that was checked: a change landing after the read (a new password, a
+// demotion) gives the session an old stamp, refused on its first request.
 func (s *Store) AuthenticateServerAccount(ctx context.Context, name, password string) (*ServerAccount, error) {
 	_, key, err := normalizeServerAccountName(name)
 	if err != nil {
 		burnServerAccountCheck(password)
 		return nil, ErrInvalidCredentials
 	}
-	var hash string
+	var id, hash string
 	var active int
+	var revision int64
 	err = s.db.QueryRowContext(ctx,
-		`SELECT password_hash, is_active FROM server_accounts WHERE name_key = ?`, key).Scan(&hash, &active)
+		`SELECT id, password_hash, is_active, revision FROM server_accounts WHERE name_key = ?`, key).Scan(&id, &hash, &active, &revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		burnServerAccountCheck(password)
 		return nil, ErrInvalidCredentials
@@ -359,19 +393,42 @@ func (s *Store) AuthenticateServerAccount(ctx context.Context, name, password st
 	if active == 0 {
 		return nil, ErrInvalidCredentials
 	}
-	return s.loadServerAccount(ctx, s.db, key)
+	if afterServerAccountPasswordCheck != nil {
+		afterServerAccountPasswordCheck()
+	}
+	acc, err := s.loadServerAccount(ctx, s.db, key)
+	if errors.Is(err, ErrServerAccountNotFound) {
+		return nil, ErrInvalidCredentials
+	}
+	if err != nil {
+		return nil, err
+	}
+	// Deleted and created again under the name since the password was
+	// checked: that password is not the new account's.
+	if acc.ID != id {
+		return nil, ErrInvalidCredentials
+	}
+	acc.Revision = revision
+	return acc, nil
+}
+
+// SessionStamp is the stamp of a session opened with the account as read:
+// see serverAccountStamp.
+func (a *ServerAccount) SessionStamp() string {
+	return serverAccountStamp(a.ID, a.Revision)
 }
 
 func (s *Store) loadServerAccount(ctx context.Context, q queryer, key string) (*ServerAccount, error) {
 	var (
-		name                  string
+		id, name              string
 		active, super, allDBs int
-		updated               string
+		updated, role         string
+		revision              int64
 	)
 	err := q.QueryRowContext(ctx, `
-		SELECT name, is_active, super_owner, all_databases, updated_at
+		SELECT id, name, is_active, super_owner, all_databases, updated_at, role, revision
 		FROM server_accounts WHERE name_key = ?`, key).
-		Scan(&name, &active, &super, &allDBs, &updated)
+		Scan(&id, &name, &active, &super, &allDBs, &updated, &role, &revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrServerAccountNotFound
 	}
@@ -379,10 +436,13 @@ func (s *Store) loadServerAccount(ctx context.Context, q queryer, key string) (*
 		return nil, err
 	}
 	acc := &ServerAccount{
+		ID:           id,
 		Name:         name,
 		Active:       active != 0,
 		SuperOwner:   super != 0,
 		AllDatabases: allDBs != 0,
+		Role:         role,
+		Revision:     revision,
 	}
 	if t, err := time.Parse(time.RFC3339Nano, updated); err == nil {
 		acc.UpdatedAt = t
