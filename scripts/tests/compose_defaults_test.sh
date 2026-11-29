@@ -7,8 +7,7 @@
 #     start, naming what to set;
 #   - with them, the passwords reach the database and the API's DSN, the
 #     database publishes no port, CORS allows no other origin, and public
-#     database creation is off, also with the shipped .env.example;
-#   - docker-compose.first-run.yml publishes every port on 127.0.0.1 only.
+#     database creation is off, also with the shipped .env.example.
 #
 # A local .env and the caller's environment are ignored.
 #
@@ -26,15 +25,11 @@ fail() {
 }
 
 # compose FILE ENV_FILE ARGS...: docker compose with a clean environment.
-# FILE may name several files separated by ":".
 compose() {
-    local files="$1" env_file="$2" f
+    local file="$1" env_file="$2"
     shift 2
-    local args=()
-    IFS=: read -ra parts <<<"${files}"
-    for f in "${parts[@]}"; do args+=(-f "${ROOT}/${f}"); done
     env -i PATH="${PATH}" HOME="${HOME}" \
-        docker compose --project-directory "${ROOT}" --env-file "${env_file}" "${args[@]}" "$@"
+        docker compose --project-directory "${ROOT}" --env-file "${env_file}" -f "${ROOT}/${file}" "$@"
 }
 
 : > "${WORK}/empty.env"
@@ -85,18 +80,6 @@ PY
 
 # Reads the rendered configuration (JSON) on stdin and fails if a port is
 # published beyond 127.0.0.1.
-cat > "${WORK}/first_run.py" <<'PY'
-import json, sys
-bad = []
-for name, svc in json.load(sys.stdin)["services"].items():
-    for port in svc.get("ports", []):
-        if port.get("host_ip") != "127.0.0.1":
-            bad.append(f"{name}: {port.get('host_ip') or 'all interfaces'}:{port['published']}")
-for b in bad:
-    print(b, file=sys.stderr)
-sys.exit(1 if bad else 0)
-PY
-
 # check_refused FILE ENV_FILE VARIABLE...
 check_refused() {
     local file="$1" env_file="$2"
@@ -127,19 +110,6 @@ check_defaults() {
     fi
 }
 
-# check_first_run FILE: with docker-compose.first-run.yml, no port is
-# published beyond 127.0.0.1.
-check_first_run() {
-    local file="$1" json
-    if ! json="$(compose "${file}:docker-compose.first-run.yml" "${WORK}/secrets.env" config --format json 2>&1)"; then
-        fail "${file} + first-run: does not render: ${json}"
-        return
-    fi
-    if ! python3 -I "${WORK}/first_run.py" <<<"${json}"; then
-        fail "${file} + first-run: a port is published beyond 127.0.0.1 (see above)"
-    fi
-}
-
 check_refused docker-compose.yml "${WORK}/empty.env" POSTGRES_PASSWORD
 check_refused docker-compose.yml "${ROOT}/.env.example" POSTGRES_PASSWORD
 check_refused docker-compose.mariadb.yml "${WORK}/empty.env"
@@ -151,8 +121,6 @@ for env_file in "${WORK}/secrets.env" "${WORK}/example-secrets.env"; do
     check_defaults docker-compose.yml postgres "${env_file}"
     check_defaults docker-compose.mariadb.yml mariadb "${env_file}"
 done
-check_first_run docker-compose.yml
-check_first_run docker-compose.mariadb.yml
 
 if [ "${FAILURES}" -gt 0 ]; then
     echo "${FAILURES} check(s) failed" >&2

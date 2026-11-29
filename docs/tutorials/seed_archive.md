@@ -58,22 +58,22 @@ Where a capability is not yet implemented, see
 ## Before you start
 
 Launch the containerized stack from the repository root, on your own machine.
-`docker-compose.first-run.yml` publishes its ports on `127.0.0.1` only, so other
-machines cannot reach it while public database creation is on.
 
 The stack needs a database password (there is no default one). **On a fresh
 install only** (no `.env` and no database volume yet), generate it into a new
 `.env`; on an existing install, keep the `.env` you have, because a new
-password would not match the existing database. This tutorial also creates a
-new solution without an account to sign in with, so allow public database
-creation for it:
+password would not match the existing database. Only a signed-in owner can
+create a database, and a new server has no account yet, so the tutorial's
+database and its owner are also named as the server's super-owner: Lesson 2
+creates them with the setup code the server prints in its log (README,
+*First solution*):
 
 ```bash
 # PostgreSQL (fresh install only; an existing .env is kept)
 if [ -e .env ]; then echo ".env exists: kept as is"; else (umask 077 &&
   echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)" > .env); fi
-echo "ALLOW_PUBLIC_DATABASE_CREATION=true" >> .env
-docker compose -f docker-compose.yml -f docker-compose.first-run.yml up -d --build
+echo "FILE4BASE_SUPER_OWNER=boreal_seed_archive_db:curator" >> .env
+docker compose up -d --build
 ```
 
 ```bash
@@ -81,15 +81,9 @@ docker compose -f docker-compose.yml -f docker-compose.first-run.yml up -d --bui
 if [ -e .env ]; then echo ".env exists: kept as is"; else (umask 077 &&
   echo "MARIADB_PASSWORD=$(openssl rand -hex 32)" > .env &&
   echo "MARIADB_ROOT_PASSWORD=$(openssl rand -hex 32)" >> .env); fi
-echo "ALLOW_PUBLIC_DATABASE_CREATION=true" >> .env
-docker compose -f docker-compose.mariadb.yml -f docker-compose.first-run.yml up -d --build
+echo "FILE4BASE_SUPER_OWNER=boreal_seed_archive_db:curator" >> .env
+docker compose -f docker-compose.mariadb.yml up -d --build
 ```
-
-Once Lesson 2 has created the solution, remove the
-`ALLOW_PUBLIC_DATABASE_CREATION` line from `.env` and start the stack without
-the first-run file (`docker compose up -d`, or
-`docker compose -f docker-compose.mariadb.yml up -d`): from then on only a
-signed-in owner can create databases (README, *First solution*).
 
 This starts three containers: `file4base-postgres` (or `file4base-mariadb`),
 `file4base-api`, and `file4base-web`. Confirm that the API server is healthy:
@@ -162,7 +156,9 @@ shown disabled (greyed out).
    pick a local reference directory. Once chosen, File4Base remembers that
    folder as the persistent destination for future `.f4p` saves and data
    exports.
-7. Click **Create & Save Solution**.
+7. Click **Create & Save Solution**. The dialog asks for the server's setup
+   code: print it with `docker logs file4base-api 2>&1 | grep 'setup code'`,
+   enter it, and click **Create & Save Solution** again.
 
 Back in the login dialog, `boreal_seed_archive_db` is selected and registered in
 the API control store alongside its project metadata. Enter `<curator password>` and

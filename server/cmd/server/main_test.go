@@ -133,7 +133,7 @@ func TestPublicDatabaseCreationIsOffByDefault(t *testing.T) {
 	if !strings.HasPrefix(publicCreationNotice(true), "Warning") {
 		t.Fatal("public creation on: no startup warning")
 	}
-	if !strings.Contains(publicCreationNotice(false), "ALLOW_PUBLIC_DATABASE_CREATION=true") {
+	if !strings.Contains(publicCreationNotice(false), "setup code") {
 		t.Fatal("public creation off: the notice does not say how to create the first solution")
 	}
 }

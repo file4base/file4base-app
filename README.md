@@ -58,7 +58,7 @@ WebDirect are trademarks of Claris International Inc. See the
 - **Roles enforced by the server**: `owner`, `admin` and `user`, plus per-layout permissions (`read_write`, `read_only`, `none`) that also govern record access through the data API.
 - **No default accounts**: a database gets its first owner with the credentials chosen when it is created.
 - **Secure defaults**: only a signed-in owner creates databases, no other web origin may call the API from a browser, there is no default database password, and the database is not published outside the Docker network.
-- **Configuration** (environment variables of the API server): `DATABASE_URL` (required), `SESSION_TTL` (default `12h`), `CORS_ALLOWED_ORIGINS` (default empty: same origin only; list other web origins as `scheme://host:port`), `ALLOW_PUBLIC_DATABASE_CREATION` (default `false`; `true` only to create the first solution, see [First solution](#first-solution)), `FILE4BASE_ADMIN_DATABASE` (deprecated, to be replaced by server accounts: the owners of that database administer the server through the server-wide Server Tools; empty disables them).
+- **Configuration** (environment variables of the API server): `DATABASE_URL` (required), `SESSION_TTL` (default `12h`), `CORS_ALLOWED_ORIGINS` (default empty: same origin only; list other web origins as `scheme://host:port`), `ALLOW_PUBLIC_DATABASE_CREATION` (default `false`; `true` lets anyone who reaches the server create a database, which a new server does not need, see [First solution](#first-solution)), `FILE4BASE_ADMIN_DATABASE` (deprecated, to be replaced by server accounts: the owners of that database administer the server through the server-wide Server Tools; empty disables them), `FILE4BASE_SUPER_OWNER` (bootstrap super-owners as `database:username`), `FILE4BASE_SETUP_CODE` (the code that creates those reserved databases without a super-owner; random and printed in the server log when unset).
 
 Details: [REST API Reference - Authentication & Authorization](docs/api/API_REFERENCE.md#authentication--authorization).
 
@@ -111,39 +111,34 @@ delete its persisted data.
 
 #### First solution
 Only a signed-in owner can create a database, so a new server, which has no
-account yet, needs one step from its operator to create the first solution.
-Allow public creation for that one step, then turn it off again:
+account yet, creates its first solution with a setup code. Name that solution's
+database and its first owner in `.env`; that owner becomes a super-owner, who
+administers the server (server-wide Server Tools):
 
 ```bash
-echo "ALLOW_PUBLIC_DATABASE_CREATION=true" >> .env
-# Publish the API and the Web Client on 127.0.0.1 only for this step
-docker compose -f docker-compose.yml -f docker-compose.first-run.yml up -d
-# Create the first solution on the server itself, or from your machine through
-# an SSH tunnel (ssh -L 3000:localhost:3000 <server>): Web Client
-# (http://localhost:3000) or desktop app > New Database, or a FileMaker
-# migration. Choose a strong owner password.
-sed -i.bak '/^ALLOW_PUBLIC_DATABASE_CREATION=/d' .env && rm .env.bak
-docker compose up -d     # public creation off, normal ports again
+echo "FILE4BASE_SUPER_OWNER=<database>:<username>" >> .env   # e.g. main:admin
+docker compose up -d     # applies it (MariaDB: -f docker-compose.mariadb.yml)
+# The setup code (a new random one at each start of the API)
+docker logs file4base-api 2>&1 | grep 'setup code'
 ```
 
-With MariaDB, use `-f docker-compose.mariadb.yml -f docker-compose.first-run.yml`
-for the first start and `-f docker-compose.mariadb.yml` for the second.
+Then, in the Web Client (http://localhost:3000) or the desktop app, open
+**New Database**, set **Database Name** to `<database>` and **User** to
+`<username>`, choose a strong password, and enter the setup code when the dialog
+asks for it. Through the API, send it as `setup_code` to `POST /api/v1/databases`.
 
-While the setting is on, anyone who can reach the API or the Web Client can
-create a database and become its owner, and keeps that owner account
-afterwards; the API logs a warning at startup and after each such creation.
-`docker-compose.first-run.yml` publishes ports `8080`, `3000` and `3443` on
-`127.0.0.1` only during that step: a host firewall alone is not enough, because
-Docker's published ports bypass most of them. Working on loopback (or through
-the SSH tunnel) also keeps the owner password off the network: plain HTTP to
-another machine sends it in clear text. When the setting is off again, check in
-the sign-in screen that the server has no database you did not create (a new
-MariaDB server also lists its empty `file4base_dev`).
-After that, the owner of a solution creates the next ones while signed in
-(**File > New Database...**). To open the server-wide
-Server Tools to that owner, seed it as a super-owner with
-`FILE4BASE_SUPER_OWNER=<database>:<username>`. Server accounts (#185) and a
-first-run administrator in the server console (#200) will replace this step.
+Nothing is opened to the network meanwhile: without the code, nobody can create
+that database (`403`), nor any other without signing in (`401`). There is no
+setting to turn off afterwards and no further restart; keep
+`FILE4BASE_SUPER_OWNER`, which makes that account sign in as a super-owner.
+Work on the server itself, through an SSH tunnel
+(`ssh -L 3000:localhost:3000 <server>`) or over HTTPS (`:3443`): plain HTTP to
+another machine sends the password and the code in clear text.
+
+After that, the owner creates the next solutions while signed in
+(**File > New Database...**, or a FileMaker migration). Server accounts (#185)
+and a first-run administrator in the server console (#200) will replace this
+step.
 
 #### Web Client and CORS
 The Web Client calls the API on the address it was opened from

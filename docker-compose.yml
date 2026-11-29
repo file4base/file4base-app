@@ -63,8 +63,8 @@ services:
       # (comma-separated scheme://host:port). Empty: none; the Web Client
       # calls the API on its own origin and needs no entry.
       CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-}"
-      # "true" lets anyone who reaches the API create a database. Set it only
-      # to create the first solution of a new server (README, "First solution").
+      # "true" lets anyone who reaches the API create a database. A new server
+      # does not need it for its first solution (README, "First solution").
       ALLOW_PUBLIC_DATABASE_CREATION: "${ALLOW_PUBLIC_DATABASE_CREATION:-false}"
       # Proxies whose X-Forwarded-For the API believes (audit log, login
       # throttle). Empty: none. See .env.example.
@@ -79,6 +79,14 @@ services:
       # (#185) will replace it.
       FILE4BASE_ADMIN_DATABASE: "${FILE4BASE_ADMIN_DATABASE:-}"
       FILE4BASE_SUPER_OWNER: "${FILE4BASE_SUPER_OWNER:-}"
+      FILE4BASE_SETUP_CODE: "${FILE4BASE_SETUP_CODE:-}"
+      # FileMaker Data API at /fmi/data: the databases it serves ("database"
+      # or "FileMaker name=database", comma-separated); empty turns it off.
+      FILE4BASE_DATA_API_DATABASES: "${FILE4BASE_DATA_API_DATABASES:-}"
+      FILE4BASE_DATA_API_SESSION_TTL: "${FILE4BASE_DATA_API_SESSION_TTL:-15m}"
+      FILE4BASE_DATA_API_PRODUCT_NAME: "${FILE4BASE_DATA_API_PRODUCT_NAME:-}"
+      FILE4BASE_DATA_API_PRODUCT_VERSION: "${FILE4BASE_DATA_API_PRODUCT_VERSION:-}"
+      FILE4BASE_DATA_API_PRODUCT_BUILD_DATE: "${FILE4BASE_DATA_API_PRODUCT_BUILD_DATE:-}"
       # Embedded SQLite control store for project registry, options, and permissions
       CONTROL_DB_PATH: "/app/data/file4base_control.db"
       # Shared secret for AES-256-GCM encrypted payload channel between Web/Desktop and API

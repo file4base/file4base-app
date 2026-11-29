@@ -18,9 +18,11 @@ import (
 	"github.com/file4base/file4base-app/server/internal/auth"
 	"github.com/file4base/file4base-app/server/internal/clientip"
 	"github.com/file4base/file4base-app/server/internal/control"
+	"github.com/file4base/file4base-app/server/internal/data"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/dbal/mariadb"
 	"github.com/file4base/file4base-app/server/internal/dbal/postgres"
+	"github.com/file4base/file4base-app/server/internal/fmdapi"
 	"github.com/file4base/file4base-app/server/internal/localca"
 	"github.com/file4base/file4base-app/server/internal/telemetry"
 	"github.com/file4base/file4base-app/server/internal/transfer"
@@ -62,6 +64,12 @@ func corsMiddleware(allowed []string) func(http.Handler) http.Handler {
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// The FileMaker Data API answers as FileMaker Server does, which
+			// sends no CORS headers and refuses OPTIONS.
+			if fmdapi.IsPath(r.URL.Path) {
+				next.ServeHTTP(w, r)
+				return
+			}
 			origin := r.Header.Get("Origin")
 			_, listed := origins[strings.ToLower(strings.TrimRight(origin, "/"))]
 
@@ -103,9 +111,9 @@ func publicDatabaseCreation() bool {
 // databases, and how a new server gets its first solution.
 func publicCreationNotice(allow bool) string {
 	if allow {
-		return "Warning: ALLOW_PUBLIC_DATABASE_CREATION=true: anyone who can reach this server can create a database and become its owner. Use it only to create the first solution of a new server, then remove the setting and restart the API."
+		return "Warning: ALLOW_PUBLIC_DATABASE_CREATION=true: anyone who can reach this server can create a database and become its owner. A new server does not need it for its first solution (README, \"First solution\"): remove the setting unless that is intended."
 	}
-	return "Database creation requires an owner session (ALLOW_PUBLIC_DATABASE_CREATION is off). A new server gets its first solution with ALLOW_PUBLIC_DATABASE_CREATION=true for one start; see README, \"First solution\"."
+	return "Database creation requires an owner session (ALLOW_PUBLIC_DATABASE_CREATION is off). A new server gets its first solution with the setup code of the database FILE4BASE_SUPER_OWNER names; see README, \"First solution\"."
 }
 
 // parseCORSOrigins reads a CORS_ALLOWED_ORIGINS value. It keeps an exact
@@ -156,6 +164,27 @@ func webOrigin(s string) string {
 	return u.Scheme + "://" + host
 }
 
+// dataAPIConfig reads the FileMaker Data API settings. The Data API is off
+// unless FILE4BASE_DATA_API_DATABASES lists the databases it serves.
+func dataAPIConfig() *fmdapi.Config {
+	raw := os.Getenv("FILE4BASE_DATA_API_DATABASES")
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	databases, err := fmdapi.ParseDatabaseAliases(raw)
+	if err != nil {
+		log.Printf("Warning: FILE4BASE_DATA_API_DATABASES: %v; the FileMaker Data API is off", err)
+		return nil
+	}
+	log.Printf("FileMaker Data API serving %d database(s) at /fmi/data", len(databases))
+	return &fmdapi.Config{
+		Databases:        databases,
+		ProductName:      strings.TrimSpace(os.Getenv("FILE4BASE_DATA_API_PRODUCT_NAME")),
+		ProductVersion:   strings.TrimSpace(os.Getenv("FILE4BASE_DATA_API_PRODUCT_VERSION")),
+		ProductBuildDate: strings.TrimSpace(os.Getenv("FILE4BASE_DATA_API_PRODUCT_BUILD_DATE")),
+	}
+}
+
 // envBool reads a boolean environment variable, falling back to def when unset or invalid.
 func envBool(name string, def bool) bool {
 	raw := strings.TrimSpace(os.Getenv(name))
@@ -185,6 +214,20 @@ func splitList(raw string) []string {
 		}
 	}
 	return out
+}
+
+// envInt reads a positive whole-number environment variable.
+func envInt(name string, def int) int {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return def
+	}
+	val, err := strconv.Atoi(raw)
+	if err != nil || val <= 0 {
+		log.Printf("Warning: ignoring invalid number %s=%q", name, raw)
+		return def
+	}
+	return val
 }
 
 // envDuration reads a duration environment variable (e.g. "12h", "30m").
@@ -257,6 +300,7 @@ func main() {
 		controlDBPath = "./data/file4base_control.db"
 	}
 	controlStore, err := control.NewStore(controlDBPath)
+	controlPersistent := err == nil
 	if err != nil {
 		log.Printf("Warning: failed to open SQLite control store at %s (%v); falling back to in-memory control store", controlDBPath, err)
 		controlStore, err = control.NewStore(":memory:")
@@ -271,6 +315,16 @@ func main() {
 	// Session store: every signed-in client holds a bearer token bound to
 	// exactly one database. There is no server-wide "active database".
 	sessions := auth.NewStore(envDuration("SESSION_TTL", auth.DefaultSessionTTL))
+	sessions.SetDataAPITTL(envDuration("FILE4BASE_DATA_API_SESSION_TTL", auth.DefaultDataAPISessionTTL))
+	dataAPI := dataAPIConfig()
+
+	// A find, sort or summary on an unstored calculation computes it for
+	// every candidate record (#149); past these it is refused.
+	data.SetUnstoredFindLimits(data.UnstoredFindLimits{
+		Records:  envInt("FILE4BASE_UNSTORED_FIND_MAX_RECORDS", data.DefaultUnstoredFindLimits.Records),
+		Duration: envDuration("FILE4BASE_UNSTORED_FIND_TIMEOUT", data.DefaultUnstoredFindLimits.Duration),
+		Bytes:    int(envBytes("FILE4BASE_UNSTORED_FIND_MAX_BYTES", int64(data.DefaultUnstoredFindLimits.Bytes))),
+	})
 
 	// Secure defaults (#202): no cross-origin browser access unless origins
 	// are listed, and no database creation without an owner session.
@@ -326,17 +380,23 @@ func main() {
 		log.Println("Warning: database engine did not become reachable during startup")
 	}()
 
+	// The middlewares every request goes through. They wrap the handler
+	// api.Mount returns rather than being chi middlewares, so that the
+	// requests the Data API answers in front of the router (methods chi does
+	// not know) go through them too.
+	middlewares := chi.Chain(
+		corsMiddleware(corsOrigins),
+		telemetry.Middleware("file4base-api", AppVersion, ipResolver.ClientIP),
+		// Note: chi's middleware.RealIP is deliberately not used. It overwrites
+		// RemoteAddr from client-supplied X-Forwarded-For / X-Real-IP headers
+		// unconditionally; the client address is instead resolved per request
+		// through the trusted-proxy aware resolver (ipResolver / FILE4BASE_TRUSTED_PROXIES).
+		middleware.Recoverer,
+		// Every request is bounded to 60 seconds, except the FileMaker migration
+		// routes, which upload and import a whole database (#126).
+		api.RequestTimeout(60*time.Second, api.MigrationTimeouts(migrationTimeout)),
+	)
 	r := chi.NewRouter()
-	r.Use(corsMiddleware(corsOrigins))
-	r.Use(telemetry.Middleware("file4base-api", AppVersion, ipResolver.ClientIP))
-	// Note: chi's middleware.RealIP is deliberately not used. It overwrites
-	// RemoteAddr from client-supplied X-Forwarded-For / X-Real-IP headers
-	// unconditionally; the client address is instead resolved per request
-	// through the trusted-proxy aware resolver (ipResolver / FILE4BASE_TRUSTED_PROXIES).
-	r.Use(middleware.Recoverer)
-	// Every request is bounded to 60 seconds, except the FileMaker migration
-	// routes, which upload and import a whole database (#126).
-	r.Use(api.RequestTimeout(60*time.Second, api.MigrationTimeouts(migrationTimeout)))
 
 	// Cloud-Native Probes & Diagnostic Health (/healthz, /healthz/liveness, /healthz/readiness, etc.)
 	healthHandler := api.NewHealthHandler(dbMgr, AppVersion, &isReady, &isStarted)
@@ -366,22 +426,45 @@ func main() {
 	// the Web Client's Nginx (which mounts the same volume read-only).
 	tlsStore := localca.New(localca.DefaultDir())
 
-	api.Mount(r, dbMgr, sessions, api.Options{
+	// Server schedules (#188, #204): backups and maintenance, run by one
+	// goroutine of this process. FILE4BASE_SERVER_SCHEDULER=false keeps a
+	// process from running them, as when another process over the same
+	// control store does.
+	var serverSchedules *api.ScheduleOptions
+	serverSchedulesCtx, stopServerSchedules := context.WithCancel(context.Background())
+	defer stopServerSchedules()
+	serverSchedulesDone := make(chan struct{})
+	switch {
+	case !controlPersistent:
+		close(serverSchedulesDone)
+		log.Println("Server schedules disabled: the control store is in memory, so schedules and their history would be lost at the next start")
+	case envBool("FILE4BASE_SERVER_SCHEDULER", true):
+		serverSchedules = &api.ScheduleOptions{Context: serverSchedulesCtx, Stopped: serverSchedulesDone}
+		log.Printf("Server schedules running (time zone %s)", time.Local)
+	default:
+		close(serverSchedulesDone)
+		log.Println("Server schedules disabled (FILE4BASE_SERVER_SCHEDULER=false): backup and maintenance schedules do not run in this process")
+	}
+
+	handler := api.Mount(r, dbMgr, sessions, api.Options{
 		AllowPublicDatabaseCreation: allowPublicCreate,
 		ControlStore:                controlStore,
 		ChannelSecret:               channelSecret,
 		Version:                     AppVersion,
 		AdminDatabase:               os.Getenv("FILE4BASE_ADMIN_DATABASE"),
 		SuperOwnerSeed:              splitList(os.Getenv("FILE4BASE_SUPER_OWNER")),
+		SetupCode:                   os.Getenv("FILE4BASE_SETUP_CODE"),
 		TrustedProxies:              trustedProxies,
 		TLSDir:                      tlsStore.Dir(),
 		MaxMigrationUploadBytes:     maxMigrationUpload,
 		MigrationUploadDir:          migrationUploadDir,
+		DataAPI:                     dataAPI,
+		Schedules:                   serverSchedules,
 	})
 
 	srv := &http.Server{
 		Addr:              port,
-		Handler:           r,
+		Handler:           middlewares.Handler(handler),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -457,12 +540,19 @@ func main() {
 	}
 
 	// 4. Stop starting scheduled transfers and let the running ones finish
-	// their transaction, within the same shutdown deadline.
+	// their transaction, within the same shutdown deadline. A server
+	// schedule running now is stopped and its run recorded as failed.
+	stopServerSchedules()
 	stopScheduler()
 	select {
 	case <-schedulerDone:
 	case <-ctx.Done():
 		log.Println("Warning: shutdown deadline reached while a scheduled transfer was still running")
+	}
+	select {
+	case <-serverSchedulesDone:
+	case <-ctx.Done():
+		log.Println("Warning: shutdown deadline reached while a server schedule was still running")
 	}
 
 	// 5. Close database pool connections
