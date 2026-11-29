@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"database/sql"
+	sqldriver "database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,12 +29,21 @@ import (
 // some or all of the server's solutions, kept to a number of copies, and
 // their maintenance, run by one goroutine of the server, one job at a time.
 //
+// One server process runs them: the one holding the scheduler lease in the
+// control store, which it renews while it runs. Others over the same store
+// run none, and take the lease over once it lapses. Run-now requests are
+// kept in the store, so any process can ask for one.
+//
 // A schedule's next run is stored with it, in the control store, and is
 // moved to the following occurrence before the run starts, so a run is
 // never repeated, not even when the server stops during it. An occurrence
-// the server was not running at, or that came while the schedule's previous
-// run was still going, is recorded as skipped and not run late: a server
-// started after a weekend off runs nothing it missed.
+// that cannot start within missedAfter of its time (the server was down or
+// suspended, or another run was going) is recorded as skipped and not run
+// late: a server started after a weekend off runs nothing it missed, and a
+// long backup does not push a night's maintenance into the morning. An
+// occurrence that came while the schedule itself was running is skipped
+// too, if that run succeeded. Each run is bounded (RunTimeout), so a run
+// that hangs holds the others back for that long at most.
 
 // ScheduleOptions starts the server schedules.
 type ScheduleOptions struct {
@@ -43,16 +54,36 @@ type ScheduleOptions struct {
 	// Location is the time zone their times are read in (default the
 	// server's, TZ).
 	Location *time.Location
-	// Now is the clock. Tests set it.
+	// RunTimeout bounds each run (default DefaultScheduleRunTimeout): a run
+	// still going then is stopped and recorded as failed.
+	RunTimeout time.Duration
+	// LockTimeout bounds how long a maintenance waits for a lock on a table
+	// (default DefaultScheduleLockTimeout): PostgreSQL's lock_timeout,
+	// MariaDB's lock_wait_timeout.
+	LockTimeout time.Duration
+	// LeaseTTL is how long the scheduler lease lasts unless renewed
+	// (default 2 min); it is renewed every quarter of it. Tests shorten it.
+	LeaseTTL time.Duration
+	// Now is the clock the schedules are read with. Tests set it; the
+	// lease always runs on the real clock.
 	Now func() time.Time
 	// Stopped, if set, is closed once the scheduler has stopped and its
 	// last run is recorded.
 	Stopped chan struct{}
 }
 
-// missedAfter is how late a run can start after the server starts: an
-// occurrence older than that was missed while the server was down. A
-// server restarted within it (an upgrade) still runs the occurrence.
+// The default bounds of a scheduled run, and of a maintenance's wait for a
+// lock.
+const (
+	DefaultScheduleRunTimeout  = 6 * time.Hour
+	DefaultScheduleLockTimeout = time.Minute
+	defaultSchedulerLeaseTTL   = 2 * time.Minute
+)
+
+// missedAfter is how late a run can start: an occurrence older than that
+// was missed (the server was down or suspended, or busy with another run)
+// and is skipped. A server restarted within it (an upgrade) still runs the
+// occurrence.
 const missedAfter = 5 * time.Minute
 
 // The maintenance operations.
@@ -63,37 +94,54 @@ const (
 
 var errScheduleBusy = errors.New("this schedule is running; delete it once its run ends")
 
-type serverScheduler struct {
-	h        *ServerAdminHandler
-	interval time.Duration
-	loc      *time.Location
-	now      func() time.Time
-	wake     chan struct{}
+// errLeaseLost stops a run whose process can no longer renew the scheduler
+// lease: another process may be about to take it over.
+var errLeaseLost = errors.New("the server could not renew its scheduler lease, so another server process may run the schedules: the run was stopped")
 
-	// mu guards what follows. A schedule is marked running before its
-	// occurrence is claimed, and deleted only while it is not, under mu, so
-	// a schedule is never deleted while it runs.
+type serverScheduler struct {
+	h           *ServerAdminHandler
+	interval    time.Duration
+	runTimeout  time.Duration
+	lockTimeout time.Duration
+	leaseTTL    time.Duration
+	loc         *time.Location
+	now         func() time.Time
+	wake        chan struct{}
+	holder      string // this process, as the lease names it
+
+	// mu guards what follows.
 	mu      sync.Mutex
 	started bool
-	running string   // the schedule running now
-	queued  []string // run-now requests, in order
+	// leaseUntil is when the lease this process holds lapses (real clock);
+	// fresh, that it was just taken, and that what the process before it
+	// left is still to be recorded.
+	leaseUntil time.Time
+	fresh      bool
+	// The run going on: when it began (real clock), and how to stop it.
+	runStarted time.Time
+	cancelRun  context.CancelCauseFunc
+	// pending are run outcomes the store could not record yet.
+	pending []control.ScheduleRun
 }
 
 func newServerScheduler(h *ServerAdminHandler) *serverScheduler {
 	return &serverScheduler{
 		h: h, interval: 20 * time.Second, loc: time.Local,
-		now:  func() time.Time { return time.Now().UTC() },
-		wake: make(chan struct{}, 1),
+		runTimeout: DefaultScheduleRunTimeout, lockTimeout: DefaultScheduleLockTimeout, leaseTTL: defaultSchedulerLeaseTTL,
+		now:    func() time.Time { return time.Now().UTC() },
+		wake:   make(chan struct{}, 1),
+		holder: uuid.NewString(),
 	}
 }
 
-// StartSchedules runs the server schedules until opts.Context ends. It
-// starts them once: a second call does nothing.
+// StartSchedules runs the server schedules until opts.Context ends, while
+// this process holds the scheduler lease. It starts them once: a second
+// call does nothing.
 func (h *ServerAdminHandler) StartSchedules(opts ScheduleOptions) {
 	s := h.scheduler
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.started {
+		s.mu.Unlock()
 		return
 	}
 	if opts.Interval > 0 {
@@ -102,10 +150,23 @@ func (h *ServerAdminHandler) StartSchedules(opts ScheduleOptions) {
 	if opts.Location != nil {
 		s.loc = opts.Location
 	}
+	if opts.RunTimeout > 0 {
+		s.runTimeout = opts.RunTimeout
+	}
+	if opts.LockTimeout > 0 {
+		s.lockTimeout = opts.LockTimeout
+	}
+	if opts.LeaseTTL > 0 {
+		s.leaseTTL = opts.LeaseTTL
+	}
 	if opts.Now != nil {
 		s.now = opts.Now
 	}
 	s.started = true
+	s.mu.Unlock()
+	// The lease is taken before the server answers, so that a process
+	// that runs the schedules says so from its first request.
+	s.renewLease(opts.Context)
 	go s.run(opts.Context, opts.Stopped)
 }
 
@@ -115,24 +176,32 @@ func (s *serverScheduler) logf(format string, args ...interface{}) {
 
 func (s *serverScheduler) run(ctx context.Context, stopped chan struct{}) {
 	defer func() {
+		// The lease is given up, so that another process can take over at
+		// once.
+		endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		s.flushPending(endCtx)
+		if err := s.h.controlStore.ReleaseSchedulerLease(endCtx, s.holder); err != nil {
+			s.logf("the scheduler lease could not be released; another process takes it once it lapses: %v", err)
+		}
 		s.mu.Lock()
-		s.started, s.queued = false, nil
+		s.started, s.leaseUntil = false, time.Time{}
 		s.mu.Unlock()
 		if stopped != nil {
 			close(stopped)
 		}
 	}()
-	store := s.h.controlStore
-	if n, err := store.InterruptScheduleRuns(ctx); err != nil {
-		s.logf("the runs the server stopped during could not be recorded: %v", err)
-	} else if n > 0 {
-		s.logf("%d run(s) were stopped by the last shutdown", n)
-	}
-	s.skipMissed(ctx)
+	beats := make(chan struct{})
+	go func() {
+		defer close(beats)
+		s.heartbeat(ctx)
+	}()
+	defer func() { <-beats }()
+
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
 	for {
-		s.tick(ctx)
+		s.cycle(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -142,9 +211,124 @@ func (s *serverScheduler) run(ctx context.Context, stopped chan struct{}) {
 	}
 }
 
-// skipMissed records the occurrences that passed while the server was not
-// running and moves their schedules on, without running them: one skipped
-// run per schedule, from the first occurrence missed.
+// heartbeat renews the lease every quarter of its life, runs or not.
+func (s *serverScheduler) heartbeat(ctx context.Context) {
+	ticker := time.NewTicker(s.leaseTTL / 4)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.renewLease(ctx)
+		}
+	}
+}
+
+// renewLease takes or renews the scheduler lease. A run goes on only while
+// the lease is safely held, and a run that outlives its bound by the life
+// of the lease, as one that ignores being stopped would, lets the lease
+// lapse: the schedules then show as not running, and another process can
+// take them over.
+func (s *serverScheduler) renewLease(ctx context.Context) {
+	s.mu.Lock()
+	stuck := !s.runStarted.IsZero() && time.Since(s.runStarted) > s.runTimeout+s.leaseTTL
+	s.mu.Unlock()
+	if stuck {
+		s.logf("a run has gone on %s past its bound and does not stop: the scheduler lease is let go", s.leaseTTL)
+	} else {
+		now := time.Now()
+		held, fresh, err := s.h.controlStore.AcquireSchedulerLease(ctx, s.holder, now, s.leaseTTL)
+		s.mu.Lock()
+		switch {
+		case err != nil:
+			if ctx.Err() == nil {
+				s.logf("the scheduler lease could not be renewed: %v", err)
+			}
+		case !held:
+			s.leaseUntil = time.Time{}
+		default:
+			if fresh {
+				s.fresh = true
+			}
+			s.leaseUntil = now.Add(s.leaseTTL)
+		}
+		s.mu.Unlock()
+	}
+	s.mu.Lock()
+	if s.cancelRun != nil && !s.holdsLeaseLocked() {
+		s.cancelRun(errLeaseLost)
+	}
+	s.mu.Unlock()
+}
+
+// holdsLeaseLocked says whether the lease is held with a quarter of its
+// life to spare, which is when another process may soon take it.
+func (s *serverScheduler) holdsLeaseLocked() bool {
+	return time.Now().Add(s.leaseTTL / 4).Before(s.leaseUntil)
+}
+
+func (s *serverScheduler) holdsLease() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.holdsLeaseLocked()
+}
+
+// cycle runs, while this process holds the lease, what is due and what was
+// asked for, one after the other, until nothing is left.
+func (s *serverScheduler) cycle(ctx context.Context) {
+	s.flushPending(ctx)
+	if !s.holdsLease() {
+		return
+	}
+	s.mu.Lock()
+	fresh := s.fresh
+	s.fresh = false
+	s.mu.Unlock()
+	if fresh {
+		store := s.h.controlStore
+		n, err := store.InterruptScheduleRuns(ctx)
+		if err != nil {
+			s.logf("the runs the server stopped during could not be recorded: %v", err)
+			s.mu.Lock()
+			s.fresh = true // tried again before anything runs
+			s.mu.Unlock()
+			return
+		}
+		if n > 0 {
+			s.logf("%d run(s) were stopped by the last shutdown, or by the loss of the scheduler lease", n)
+		}
+		s.skipMissed(ctx)
+	}
+	busy := false
+	for ctx.Err() == nil && s.holdsLease() && s.step(ctx, busy) {
+		busy = true
+	}
+}
+
+// flushPending records the run outcomes the store could not record when
+// their runs ended.
+func (s *serverScheduler) flushPending(ctx context.Context) {
+	s.mu.Lock()
+	pending := s.pending
+	s.pending = nil
+	s.mu.Unlock()
+	var left []control.ScheduleRun
+	for _, run := range pending {
+		if err := s.h.controlStore.FinishScheduleRun(ctx, run); err != nil {
+			left = append(left, run)
+		}
+	}
+	if len(left) > 0 {
+		s.mu.Lock()
+		s.pending = append(left, s.pending...)
+		s.mu.Unlock()
+	}
+}
+
+// skipMissed records the occurrences that passed while no process ran the
+// schedules and moves their schedules on, without running them: one
+// skipped run per schedule, from the first occurrence missed.
 func (s *serverScheduler) skipMissed(ctx context.Context) {
 	list, err := s.h.controlStore.ListSchedules(ctx)
 	if err != nil {
@@ -157,8 +341,12 @@ func (s *serverScheduler) skipMissed(ctx context.Context) {
 			continue
 		}
 		s.skip(ctx, sc, *sc.NextRunAt, now, fmt.Sprintf("the server was not running at %s",
-			sc.NextRunAt.In(s.loc).Format("2006-01-02 15:04 MST")))
+			s.format(*sc.NextRunAt)))
 	}
+}
+
+func (s *serverScheduler) format(t time.Time) string {
+	return t.In(s.loc).Format("2006-01-02 15:04 MST")
 }
 
 // skip records that sc's occurrence due was not run, and moves sc to its
@@ -193,58 +381,76 @@ const (
 	scheduleTriggerManual   = "manual"
 )
 
-// tick runs the run-now requests, then every schedule that is due, one
-// after the other.
-func (s *serverScheduler) tick(ctx context.Context) {
+// step runs one thing: the first schedule due, else the oldest run now
+// asked for. An occurrence too late to run is skipped on the way: busy
+// says whether a run of this cycle kept it from starting. It says whether
+// it ran something (or found the store changed under it), and so whether
+// to look again.
+func (s *serverScheduler) step(ctx context.Context, busy bool) bool {
 	store := s.h.controlStore
-	for ctx.Err() == nil {
-		id, ok := s.popQueued()
-		if !ok {
-			break
-		}
-		started := s.now()
-		if sc, err := store.GetSchedule(ctx, id); err == nil {
-			runID, err := store.StartScheduleRun(ctx, control.ScheduleRun{ScheduleID: id, Trigger: scheduleTriggerManual, StartedAt: started})
-			if err != nil {
-				s.logf("%s: the run could not be recorded, so it was not run: %v", sc.Name, err)
-			} else {
-				s.runOne(ctx, *sc, scheduleTriggerManual, runID)
-				s.skipOverlap(ctx, id, started)
-			}
-		}
-		s.setRunning("")
-	}
 	list, err := store.ListSchedules(ctx)
 	if err != nil {
 		s.logf("the schedules could not be read: %v", err)
-		return
+		return false
 	}
-	for _, listed := range list {
+	now := s.now()
+	for _, sc := range list {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
-		now := s.now()
-		if !listed.Enabled || listed.NextRunAt == nil || listed.NextRunAt.After(now) {
+		if !sc.Enabled || sc.NextRunAt == nil || sc.NextRunAt.After(now) {
 			continue
 		}
-		s.setRunning(listed.ID)
+		due := *sc.NextRunAt
+		if now.Sub(due) > missedAfter {
+			why := fmt.Sprintf("it was due at %s, and the server could not start it until %s (it was stopped or suspended); it is not run late",
+				s.format(due), s.format(now))
+			if busy {
+				why = fmt.Sprintf("it was due at %s, while another run went on until %s; it is not run late",
+					s.format(due), s.format(now))
+			}
+			s.skip(ctx, sc, due, now, why)
+			continue
+		}
 		// The claim gives the schedule as it is now: a change saved since
 		// the list was read (its retention) applies to this run.
-		sc, runID, err := store.ClaimScheduleRun(ctx, listed.ID, *listed.NextRunAt, s.nextAfter(listed.Cron, now),
-			control.ScheduleRun{ScheduleID: listed.ID, Trigger: scheduleTriggerSchedule, StartedAt: now})
+		claimed, runID, err := store.ClaimScheduleRun(ctx, sc.ID, due, s.nextAfter(sc.Cron, now),
+			control.ScheduleRun{ScheduleID: sc.ID, Trigger: scheduleTriggerSchedule, StartedAt: now})
 		if err != nil {
-			s.logf("%s could not be claimed: %v", listed.Name, err)
+			s.logf("%s could not be claimed: %v", sc.Name, err)
+			continue
 		}
-		if sc != nil {
-			s.runOne(ctx, *sc, scheduleTriggerSchedule, runID)
-			s.skipOverlap(ctx, sc.ID, now)
+		if claimed == nil {
+			continue // claimed, changed or deleted meanwhile
 		}
-		s.setRunning("")
+		s.runOne(ctx, *claimed, scheduleTriggerSchedule, runID, now)
+		return true
 	}
+
+	var asked *control.ServerSchedule
+	for i := range list {
+		if r := list[i].RunRequestedAt; r != nil && (asked == nil || r.Before(*asked.RunRequestedAt)) {
+			asked = &list[i]
+		}
+	}
+	if asked == nil || ctx.Err() != nil {
+		return false
+	}
+	claimed, runID, err := store.ClaimRequestedRun(ctx, asked.ID, *asked.RunRequestedAt,
+		control.ScheduleRun{ScheduleID: asked.ID, Trigger: scheduleTriggerManual, StartedAt: now})
+	if err != nil {
+		// The request stays in the store, and is tried again.
+		s.logf("%s: its run now could not be started, and is tried again: %v", asked.Name, err)
+		return false
+	}
+	if claimed != nil {
+		s.runOne(ctx, *claimed, scheduleTriggerManual, runID, now)
+	}
+	return true
 }
 
 // skipOverlap skips the occurrence of id that came while its run, begun at
-// started, was going: it is not run late.
+// started, was going, and succeeded: it is not run again so soon.
 func (s *serverScheduler) skipOverlap(ctx context.Context, id string, started time.Time) {
 	after, err := s.h.controlStore.GetSchedule(ctx, id)
 	now := s.now()
@@ -252,84 +458,6 @@ func (s *serverScheduler) skipOverlap(ctx context.Context, id string, started ti
 		return
 	}
 	s.skip(ctx, *after, *after.NextRunAt, now, "its previous run was still running")
-}
-
-func (s *serverScheduler) popQueued() (string, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.queued) == 0 {
-		return "", false
-	}
-	id := s.queued[0]
-	s.queued = s.queued[1:]
-	s.running = id
-	return id, true
-}
-
-func (s *serverScheduler) setRunning(id string) {
-	s.mu.Lock()
-	s.running = id
-	s.mu.Unlock()
-}
-
-// state says whether id is running or waiting to run.
-func (s *serverScheduler) state(id string) (running, queued bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, q := range s.queued {
-		queued = queued || q == id
-	}
-	return s.running == id, queued
-}
-
-func (s *serverScheduler) isStarted() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.started
-}
-
-// enqueue asks for a run of id as soon as the scheduler is free.
-func (s *serverScheduler) enqueue(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.started {
-		return errors.New("the schedules do not run in this server process")
-	}
-	if s.running == id {
-		return errors.New("this schedule is running")
-	}
-	for _, q := range s.queued {
-		if q == id {
-			return errors.New("this schedule is already waiting to run")
-		}
-	}
-	s.queued = append(s.queued, id)
-	select {
-	case s.wake <- struct{}{}:
-	default:
-	}
-	return nil
-}
-
-// deleteUnlessRunning deletes id with del, unless it is running; a run
-// waiting for it is dropped.
-func (s *serverScheduler) deleteUnlessRunning(id string, del func() error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.running == id {
-		return errScheduleBusy
-	}
-	if err := del(); err != nil {
-		return err
-	}
-	kept := s.queued[:0]
-	for _, q := range s.queued {
-		if q != id {
-			kept = append(kept, q)
-		}
-	}
-	s.queued = kept
-	return nil
 }
 
 // scheduleTarget is what one run did with one solution.
@@ -342,20 +470,35 @@ type scheduleTarget struct {
 	Error     string   `json:"error,omitempty"`
 }
 
-// runOne runs sc and records the outcome of its run runID.
-func (s *serverScheduler) runOne(ctx context.Context, sc control.ServerSchedule, trigger string, runID int64) {
+// runOne runs sc, begun at started, and records the outcome of its run
+// runID. It is stopped after the run bound, or once the lease is lost.
+func (s *serverScheduler) runOne(ctx context.Context, sc control.ServerSchedule, trigger string, runID int64, started time.Time) {
 	store := s.h.controlStore
-	started := time.Now()
+	began := time.Now()
 	run := control.ScheduleRun{ID: runID, ScheduleID: sc.ID, Trigger: trigger}
 
-	targets, unreadable, err := s.targets(ctx, sc)
+	timed, stopTimer := context.WithTimeoutCause(ctx, s.runTimeout, fmt.Errorf(
+		"the run was stopped after %s, the longest a run may take (FILE4BASE_SERVER_SCHEDULE_TIMEOUT)", s.runTimeout))
+	runCtx, stop := context.WithCancelCause(timed)
+	s.mu.Lock()
+	s.runStarted, s.cancelRun = began, stop
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.runStarted, s.cancelRun = time.Time{}, nil
+		s.mu.Unlock()
+		stop(nil)
+		stopTimer()
+	}()
+
+	targets, unreadable, err := s.targets(runCtx, sc)
 	results := unreadable
 	if err == nil {
 		for _, db := range targets {
-			if ctx.Err() != nil {
+			if runCtx.Err() != nil {
 				break
 			}
-			results = append(results, s.runFor(ctx, sc, db))
+			results = append(results, s.runFor(runCtx, sc, db, started))
 		}
 	}
 
@@ -371,10 +514,15 @@ func (s *serverScheduler) runOne(ctx context.Context, sc control.ServerSchedule,
 		}
 	}
 	switch {
-	case err != nil:
-		run.Status, run.Error = control.RunFailed, err.Error()
 	case ctx.Err() != nil:
 		run.Status, run.Error = control.RunFailed, "the server stopped during this run"
+	case runCtx.Err() != nil:
+		run.Status, run.Error = control.RunFailed, context.Cause(runCtx).Error()
+		if len(failures) > 0 {
+			run.Error += "; " + strings.Join(failures, "; ")
+		}
+	case err != nil:
+		run.Status, run.Error = control.RunFailed, err.Error()
 	case len(results) == 0:
 		run.Status, run.Error = control.RunSkipped, "there is no solution to act on"
 	case len(failures) > 0:
@@ -384,9 +532,14 @@ func (s *serverScheduler) runOne(ctx context.Context, sc control.ServerSchedule,
 	run.Details, _ = json.Marshal(results)
 	finished := s.now()
 	run.FinishedAt = &finished
-	run.DurationMs = time.Since(started).Milliseconds()
+	run.DurationMs = time.Since(began).Milliseconds()
 	if err := store.FinishScheduleRun(recordCtx, run); err != nil {
-		s.logf("%s: the outcome of its run could not be recorded: %v", sc.Name, err)
+		// Kept, and recorded once the store answers: the run is not left
+		// as running.
+		s.logf("%s: the outcome of its run could not be recorded yet: %v", sc.Name, err)
+		s.mu.Lock()
+		s.pending = append(s.pending, run)
+		s.mu.Unlock()
 	}
 	status := "success"
 	if run.Status != control.RunSuccess {
@@ -395,6 +548,9 @@ func (s *serverScheduler) runOne(ctx context.Context, sc control.ServerSchedule,
 	}
 	s.h.recordAudit("schedule", "Run Scheduled Job", "scheduler", "", sc.Name, status,
 		fmt.Sprintf("%s run of %s %q: %s %s", trigger, sc.Type, sc.Name, run.Status, run.Error))
+	if run.Status == control.RunSuccess && ctx.Err() == nil {
+		s.skipOverlap(ctx, sc.ID, started)
+	}
 }
 
 // targets are the solutions sc acts on: those it names, or every solution
@@ -446,7 +602,8 @@ func (h *ServerAdminHandler) isSolution(ctx context.Context, db string) (bool, e
 	return n > 0, nil
 }
 
-func (s *serverScheduler) runFor(ctx context.Context, sc control.ServerSchedule, db string) scheduleTarget {
+// runFor runs sc, begun at started, on db.
+func (s *serverScheduler) runFor(ctx context.Context, sc control.ServerSchedule, db string, started time.Time) scheduleTarget {
 	res := scheduleTarget{Database: db, Status: control.RunSuccess}
 	fail := func(err error) scheduleTarget {
 		res.Status, res.Error = control.RunFailed, err.Error()
@@ -472,16 +629,19 @@ func (s *serverScheduler) runFor(ctx context.Context, sc control.ServerSchedule,
 			return fail(err)
 		}
 		res.BackupID, res.SizeBytes = rec.ID, rec.SizeBytes
-		removed, err := s.h.pruneScheduledBackups(sc, db, rec.ID)
+		removed, err := s.h.pruneScheduledBackups(sc, db, rec.ID, started)
 		res.Removed = removed
 		if err != nil {
 			return fail(fmt.Errorf("backed up as %s, but the older backups could not be removed: %w", rec.ID, err))
 		}
 	case control.ScheduleMaintenance:
-		if s.h.isRestoring(db) {
+		// As a backup does, a maintenance holds a restore of db off.
+		done, ok := s.h.beginBackup(db)
+		if !ok {
 			return fail(errors.New("a restore of it was running"))
 		}
-		if err := s.h.optimizeDatabase(ctx, db, sc.Operation); err != nil {
+		defer done()
+		if err := s.h.optimizeDatabase(ctx, db, sc.Operation, s.lockTimeout); err != nil {
 			return fail(err)
 		}
 	default:
@@ -494,8 +654,10 @@ func (s *serverScheduler) runFor(ctx context.Context, sc control.ServerSchedule,
 // written the latest, and deletes the others. Only regular files named as
 // that schedule's backups are read, and only backups of that schedule and
 // of that very database are counted or deleted: manual, pre-update,
-// pre-restore and uploaded backups never are.
-func (h *ServerAdminHandler) pruneScheduledBackups(sc control.ServerSchedule, db, latest string) ([]string, error) {
+// pre-restore and uploaded backups never are. A backup made since the run
+// began at started, the second it began included, is never deleted: it is
+// another run's, one that may still be going.
+func (h *ServerAdminHandler) pruneScheduledBackups(sc control.ServerSchedule, db, latest string, started time.Time) ([]string, error) {
 	if sc.Keep <= 0 {
 		return nil, nil
 	}
@@ -514,6 +676,10 @@ func (h *ServerAdminHandler) pruneScheduledBackups(sc control.ServerSchedule, db
 		}
 		hdr, err := readBackupHeader(filepath.Join(h.backupsDir, name))
 		if err != nil || hdr.Type != "scheduled" || hdr.ScheduleID != sc.ID || hdr.Database != db {
+			continue
+		}
+		created, err := time.Parse(time.RFC3339, hdr.CreatedAt)
+		if err != nil || !created.Before(started.Truncate(time.Second)) {
 			continue
 		}
 		mine = append(mine, found{id, hdr.CreatedAt})
@@ -537,23 +703,52 @@ func (h *ServerAdminHandler) pruneScheduledBackups(sc control.ServerSchedule, db
 
 // optimizeDatabase refreshes the planner statistics of db: VACUUM ANALYZE
 // or ANALYZE on PostgreSQL, ANALYZE TABLE of every table on MariaDB (which
-// has no VACUUM; OPTIMIZE TABLE rebuilds tables and is not run).
-func (h *ServerAdminHandler) optimizeDatabase(ctx context.Context, db, op string) error {
+// has no VACUUM; OPTIMIZE TABLE rebuilds tables and is not run). With
+// lockWait, a table whose lock it waits for longer than that fails it
+// rather than holding it for as long as the lock is held.
+func (h *ServerAdminHandler) optimizeDatabase(ctx context.Context, db, op string, lockWait time.Duration) error {
 	driver, err := h.dbMgr.DriverFor(ctx, db)
 	if err != nil {
 		return fmt.Errorf("the database is not reachable: %w", err)
 	}
-	if h.dbMgr.Engine() == dbal.EnginePostgres {
+	postgres := h.dbMgr.Engine() == dbal.EnginePostgres
+	// One connection, so that the lock wait limit set on it applies to the
+	// statements, and is put back before the pool has it again.
+	conn, err := driver.DB().Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("the database is not reachable: %w", err)
+	}
+	defer conn.Close()
+	if lockWait > 0 {
+		set := fmt.Sprintf("SET lock_timeout = %d", max(lockWait.Milliseconds(), 1))
+		reset := "RESET lock_timeout"
+		if !postgres {
+			set = fmt.Sprintf("SET SESSION lock_wait_timeout = %d", max(int64(lockWait/time.Second), 1))
+			reset = "SET SESSION lock_wait_timeout = DEFAULT"
+		}
+		if _, err := conn.ExecContext(ctx, set); err != nil {
+			return fmt.Errorf("the lock wait limit could not be set: %w", err)
+		}
+		defer func() {
+			resetCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if _, err := conn.ExecContext(resetCtx, reset); err != nil {
+				// The connection is dropped rather than pooled with the limit.
+				_ = conn.Raw(func(interface{}) error { return sqldriver.ErrBadConn })
+			}
+		}()
+	}
+	if postgres {
 		stmt := "ANALYZE"
 		if op != maintenanceAnalyze {
 			stmt = "VACUUM ANALYZE"
 		}
-		if _, err := driver.DB().ExecContext(ctx, stmt); err != nil {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("%s failed: %w", stmt, err)
 		}
 		return nil
 	}
-	rows, err := driver.DB().QueryContext(ctx, `SELECT table_name FROM information_schema.tables
+	rows, err := conn.QueryContext(ctx, `SELECT table_name FROM information_schema.tables
 		WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' ORDER BY table_name`)
 	if err != nil {
 		return fmt.Errorf("the tables could not be listed: %w", err)
@@ -576,7 +771,7 @@ func (h *ServerAdminHandler) optimizeDatabase(ctx context.Context, db, op string
 		if end > len(tables) {
 			end = len(tables)
 		}
-		if err := analyzeTables(ctx, driver, tables[start:end]); err != nil {
+		if err := analyzeTables(ctx, conn, tables[start:end]); err != nil {
 			return err
 		}
 	}
@@ -585,8 +780,8 @@ func (h *ServerAdminHandler) optimizeDatabase(ctx context.Context, db, op string
 
 // analyzeTables runs ANALYZE TABLE, which reports a table it could not
 // analyze as a row of its result rather than as an error.
-func analyzeTables(ctx context.Context, driver dbal.DatabaseDriver, tables []string) error {
-	rows, err := driver.DB().QueryContext(ctx, "ANALYZE TABLE "+strings.Join(tables, ", "))
+func analyzeTables(ctx context.Context, conn *sql.Conn, tables []string) error {
+	rows, err := conn.QueryContext(ctx, "ANALYZE TABLE "+strings.Join(tables, ", "))
 	if err != nil {
 		return fmt.Errorf("ANALYZE TABLE failed: %w", err)
 	}
@@ -640,15 +835,58 @@ type scheduleView struct {
 	Running bool                 `json:"running"`
 	Queued  bool                 `json:"queued"`
 	LastRun *control.ScheduleRun `json:"last_run"`
+	// LastSkip is an occurrence skipped since LastRun, which it does not
+	// hide.
+	LastSkip *control.ScheduleRun `json:"last_skip,omitempty"`
 }
 
-func (h *ServerAdminHandler) viewSchedule(sc control.ServerSchedule, last map[string]control.ScheduleRun) scheduleView {
-	v := scheduleView{ServerSchedule: sc}
-	v.Running, v.Queued = h.scheduler.state(sc.ID)
-	if run, ok := last[sc.ID]; ok {
+// scheduleState is what the views of the schedules are made with.
+type scheduleState struct {
+	last, skipped map[string]control.ScheduleRun
+	running       map[string]bool
+	leaseHeld     bool
+}
+
+// readScheduleState reads it. A run counts as going only while a process
+// holds the scheduler lease: one left as running by a process that stopped
+// is recorded as failed when the next one takes the lease.
+func (h *ServerAdminHandler) readScheduleState(ctx context.Context) (scheduleState, error) {
+	var st scheduleState
+	var err error
+	if st.last, st.skipped, err = h.controlStore.LastScheduleRuns(ctx); err != nil {
+		return st, err
+	}
+	if st.running, err = h.controlStore.RunningSchedules(ctx); err != nil {
+		return st, err
+	}
+	st.leaseHeld, err = h.controlStore.SchedulerLeaseHeld(ctx, time.Now())
+	return st, err
+}
+
+func (st scheduleState) view(sc control.ServerSchedule) scheduleView {
+	v := scheduleView{ServerSchedule: sc, Running: st.leaseHeld && st.running[sc.ID], Queued: sc.RunRequestedAt != nil}
+	if run, ok := st.last[sc.ID]; ok {
 		v.LastRun = &run
 	}
+	if skip, ok := st.skipped[sc.ID]; ok {
+		v.LastSkip = &skip
+	}
 	return v
+}
+
+// writeScheduleView answers sc as it is now.
+func (h *ServerAdminHandler) writeScheduleView(w http.ResponseWriter, r *http.Request, status int, id string) {
+	saved, err := h.controlStore.GetSchedule(r.Context(), id)
+	if err != nil {
+		h.writeScheduleError(w, r, err)
+		return
+	}
+	st, err := h.readScheduleState(r.Context())
+	if err != nil {
+		telemetry.WriteProblem(w, r, http.StatusInternalServerError, "Schedules Unavailable", err.Error())
+		return
+	}
+	writeJSON(w, status, st.view(*saved))
 }
 
 // ListSchedules lists the server schedules with their next and last runs.
@@ -658,18 +896,63 @@ func (h *ServerAdminHandler) ListSchedules(w http.ResponseWriter, r *http.Reques
 		telemetry.WriteProblem(w, r, http.StatusInternalServerError, "Schedules Unavailable", err.Error())
 		return
 	}
-	last, err := h.controlStore.LastScheduleRuns(r.Context())
+	st, err := h.readScheduleState(r.Context())
 	if err != nil {
 		telemetry.WriteProblem(w, r, http.StatusInternalServerError, "Schedules Unavailable", err.Error())
 		return
 	}
 	views := make([]scheduleView, 0, len(list))
 	for _, sc := range list {
-		views = append(views, h.viewSchedule(sc, last))
+		views = append(views, st.view(sc))
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"schedules": views, "time_zone": h.scheduler.loc.String(), "scheduler_running": h.scheduler.isStarted(),
+		"schedules": views, "time_zone": TimeZoneName(h.scheduler.loc), "scheduler_running": st.leaseHeld,
 	})
+}
+
+// TimeZoneName names loc for an administrator: its IANA name, also for the
+// server's own zone, which Go names "Local" when TZ is unset (the target of
+// /etc/localtime, or /etc/timezone), else its offset from UTC now.
+func TimeZoneName(loc *time.Location) string {
+	if loc == nil {
+		return "UTC"
+	}
+	if name := loc.String(); name != "Local" {
+		return name
+	}
+	valid := func(name string) bool {
+		if name == "" {
+			return false
+		}
+		z, err := time.LoadLocation(name)
+		if err != nil {
+			return false
+		}
+		// The same rules as loc's, now and in six months.
+		now := time.Now()
+		for _, t := range []time.Time{now, now.AddDate(0, 6, 0)} {
+			_, a := t.In(z).Zone()
+			_, b := t.In(loc).Zone()
+			if a != b {
+				return false
+			}
+		}
+		return true
+	}
+	if target, err := filepath.EvalSymlinks("/etc/localtime"); err == nil {
+		if i := strings.LastIndex(target, "zoneinfo/"); i >= 0 && valid(target[i+len("zoneinfo/"):]) {
+			return target[i+len("zoneinfo/"):]
+		}
+	}
+	if raw, err := os.ReadFile("/etc/timezone"); err == nil && valid(strings.TrimSpace(string(raw))) {
+		return strings.TrimSpace(string(raw))
+	}
+	_, offset := time.Now().In(loc).Zone()
+	sign := "+"
+	if offset < 0 {
+		sign, offset = "-", -offset
+	}
+	return fmt.Sprintf("UTC%s%02d:%02d", sign, offset/3600, offset%3600/60)
 }
 
 // scheduleInput is what creating or changing a schedule sends; a change
@@ -732,6 +1015,15 @@ func (h *ServerAdminHandler) applyScheduleInput(ctx context.Context, sc *control
 				return false, fmt.Errorf("there is no solution %q on this server", db)
 			}
 			if !seen[name] {
+				// Saved, a database that is not a solution would fail
+				// every run.
+				solution, err := h.isSolution(ctx, name)
+				if err != nil {
+					return false, fmt.Errorf("%q could not be checked: %w", name, err)
+				}
+				if !solution {
+					return false, fmt.Errorf("%q is not a File4Base solution", name)
+				}
 				seen[name] = true
 				sc.Databases = append(sc.Databases, name)
 			}
@@ -806,8 +1098,8 @@ func (h *ServerAdminHandler) writeScheduleError(w http.ResponseWriter, r *http.R
 		telemetry.WriteProblem(w, r, http.StatusConflict, "Name Taken", err.Error())
 	case errors.Is(err, control.ErrScheduleChanged):
 		telemetry.WriteProblem(w, r, http.StatusConflict, "Schedule Changed", "the schedule ran or changed meanwhile; read it again and retry")
-	case errors.Is(err, errScheduleBusy):
-		telemetry.WriteProblem(w, r, http.StatusConflict, "Schedule Running", err.Error())
+	case errors.Is(err, control.ErrScheduleRunning):
+		telemetry.WriteProblem(w, r, http.StatusConflict, "Schedule Running", errScheduleBusy.Error())
 	default:
 		telemetry.WriteProblem(w, r, http.StatusInternalServerError, "Schedule Not Saved", err.Error())
 	}
@@ -832,12 +1124,7 @@ func (h *ServerAdminHandler) CreateSchedule(w http.ResponseWriter, r *http.Reque
 	}
 	h.recordAudit("schedule", "Create Scheduled Job", sess.Username, sess.Database, sc.Name, "success",
 		fmt.Sprintf("Created the %s schedule %q (%s)", sc.Type, sc.Name, sc.Cron))
-	saved, err := h.controlStore.GetSchedule(r.Context(), sc.ID)
-	if err != nil {
-		h.writeScheduleError(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, h.viewSchedule(*saved, nil))
+	h.writeScheduleView(w, r, http.StatusCreated, sc.ID)
 }
 
 // UpdateSchedule changes a schedule: its settings, or whether it is enabled.
@@ -869,17 +1156,13 @@ func (h *ServerAdminHandler) UpdateSchedule(w http.ResponseWriter, r *http.Reque
 	}
 	h.recordAudit("schedule", "Update Scheduled Job", sess.Username, sess.Database, sc.Name, "success",
 		fmt.Sprintf("The %s schedule %q is %s (%s)", sc.Type, sc.Name, state, sc.Cron))
-	saved, err := h.controlStore.GetSchedule(r.Context(), sc.ID)
-	if err != nil {
-		h.writeScheduleError(w, r, err)
-		return
-	}
-	last, _ := h.controlStore.LastScheduleRuns(r.Context())
-	writeJSON(w, http.StatusOK, h.viewSchedule(*saved, last))
+	h.writeScheduleView(w, r, http.StatusOK, sc.ID)
 }
 
 // RunScheduleNow runs a schedule as soon as the scheduler is free, whether
 // it is enabled or not, and answers at once: its outcome is its last run.
+// The request is kept in the control store, so the process running the
+// schedules runs it, whichever process was asked.
 func (h *ServerAdminHandler) RunScheduleNow(w http.ResponseWriter, r *http.Request) {
 	sess := currentSession(r)
 	sc, err := h.controlStore.GetSchedule(r.Context(), chi.URLParam(r, "id"))
@@ -887,9 +1170,28 @@ func (h *ServerAdminHandler) RunScheduleNow(w http.ResponseWriter, r *http.Reque
 		h.writeScheduleError(w, r, err)
 		return
 	}
-	if err := h.scheduler.enqueue(sc.ID); err != nil {
+	held, err := h.controlStore.SchedulerLeaseHeld(r.Context(), time.Now())
+	if err != nil {
+		telemetry.WriteProblem(w, r, http.StatusInternalServerError, "Not Run", err.Error())
+		return
+	}
+	if !held {
+		// Never accepted to wait for ever.
+		telemetry.WriteProblem(w, r, http.StatusConflict, "Not Run",
+			"no server process runs the schedules now: they are off (FILE4BASE_SERVER_SCHEDULER=false, or no persistent control store), or the process running them is stopped or stuck")
+		return
+	}
+	switch err := h.controlStore.RequestScheduleRun(r.Context(), sc.ID, h.scheduler.now()); {
+	case errors.Is(err, control.ErrScheduleRunning), errors.Is(err, control.ErrScheduleQueued):
 		telemetry.WriteProblem(w, r, http.StatusConflict, "Not Run", err.Error())
 		return
+	case err != nil:
+		h.writeScheduleError(w, r, err)
+		return
+	}
+	select {
+	case h.scheduler.wake <- struct{}{}:
+	default:
 	}
 	h.recordAudit("schedule", "Run Scheduled Job", sess.Username, sess.Database, sc.Name, "success",
 		fmt.Sprintf("Asked to run the %s schedule %q now", sc.Type, sc.Name))
@@ -920,9 +1222,7 @@ func (h *ServerAdminHandler) DeleteSchedule(w http.ResponseWriter, r *http.Reque
 		h.writeScheduleError(w, r, err)
 		return
 	}
-	if err := h.scheduler.deleteUnlessRunning(sc.ID, func() error {
-		return h.controlStore.DeleteSchedule(r.Context(), sc.ID)
-	}); err != nil {
+	if err := h.controlStore.DeleteSchedule(r.Context(), sc.ID, time.Now()); err != nil {
 		h.writeScheduleError(w, r, err)
 		return
 	}

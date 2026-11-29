@@ -95,15 +95,39 @@ func TestNextIn_ReadsTheWallClockOfItsZone(t *testing.T) {
 	assert.Equal(t, local("2026-07-01 02:00").UTC(), daily.NextIn(local("2026-06-30 12:00"), paris))
 
 	// 29 March 2026: 02:00 to 03:00 does not exist in Paris, so a 02:30 job
-	// does not run that day.
+	// runs when the clock goes to 03:00, and then at 02:30 the next day.
 	gap, err := cronexpr.Parse("30 2 * * *")
 	require.NoError(t, err)
-	assert.Equal(t, local("2026-03-30 02:30").UTC(), gap.NextIn(local("2026-03-29 00:00"), paris))
+	assert.Equal(t, at("2026-03-29 01:00"), gap.NextIn(local("2026-03-29 00:00"), paris), "03:00 summer time")
+	assert.Equal(t, local("2026-03-30 02:30").UTC(), gap.NextIn(at("2026-03-29 01:00"), paris))
+	assert.Equal(t, at("2026-03-29 01:00"), daily.NextIn(local("2026-03-28 21:13"), paris), "02:00 is in the gap too")
+	// Every time the change skips is run once, at its end; the times after
+	// it run as usual.
+	quarters, err := cronexpr.Parse("*/15 2,3 * * *")
+	require.NoError(t, err)
+	first := quarters.NextIn(local("2026-03-29 01:50"), paris)
+	assert.Equal(t, at("2026-03-29 01:00"), first)
+	second := quarters.NextIn(first, paris)
+	assert.Equal(t, at("2026-03-29 01:15"), second, "03:15, the next time that exists")
+	weekly, err := cronexpr.Parse("0 2 * * 0")
+	require.NoError(t, err)
+	assert.Equal(t, at("2026-03-29 01:00"), weekly.NextIn(local("2026-03-28 12:00"), paris), "a weekly job on that Sunday is not lost")
+	// New York goes from 02:00 to 03:00 on 8 March 2026 (time.Date places a
+	// time of its gap before the change, Paris's after it), and Lord Howe
+	// Island from 02:00 to 02:30 on 4 October 2026.
+	newYork, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	assert.Equal(t, at("2026-03-08 07:00"), gap.NextIn(at("2026-03-08 05:00"), newYork), "03:00 EDT")
+	lordHowe, err := time.LoadLocation("Australia/Lord_Howe")
+	require.NoError(t, err)
+	early, err := cronexpr.Parse("15 2 * * *")
+	require.NoError(t, err)
+	assert.Equal(t, at("2026-10-03 15:30"), early.NextIn(at("2026-10-03 14:00"), lordHowe), "02:30 +11")
 
 	// 25 October 2026: 02:00 to 03:00 happens twice; a 02:30 job runs once.
 	repeat, err := cronexpr.Parse("30 2 * * *")
 	require.NoError(t, err)
-	first := repeat.NextIn(local("2026-10-25 00:00"), paris)
+	first = repeat.NextIn(local("2026-10-25 00:00"), paris)
 	assert.Equal(t, at("2026-10-25 00:30"), first, "the first 02:30, still summer time")
 	assert.Equal(t, local("2026-10-26 02:30").UTC(), repeat.NextIn(first, paris), "not again an hour later")
 	assert.Equal(t, local("2026-10-26 02:30").UTC(), repeat.NextIn(at("2026-10-25 01:10"), paris),
