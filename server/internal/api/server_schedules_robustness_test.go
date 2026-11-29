@@ -327,3 +327,28 @@ func TestSchedules_TimeZoneName(t *testing.T) {
 		"a zone no name matches is given by its offset")
 	assert.NotEqual(t, "Local", api.TimeZoneName(time.Local))
 }
+
+// A Run Now still waiting when the server stopped is recorded as skipped
+// when the server starts again, not run hours later.
+func TestSchedules_ARunNowFromBeforeAStopIsNotRunLate(t *testing.T) {
+	store, err := control.NewStore(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	ctx := context.Background()
+	asked := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+	require.NoError(t, store.CreateSchedule(ctx, control.ServerSchedule{
+		ID: "friday", Name: "Friday", Type: control.ScheduleMaintenance, Databases: []string{"f4b_not_there"},
+		Cron: "0 3 1 1 *", Enabled: true,
+	}))
+	require.NoError(t, store.RequestScheduleRun(ctx, "friday", asked))
+
+	// The server starts again on Monday morning.
+	h := newScheduleHarness(t, store, time.Date(2026, 11, 30, 8, 0, 0, 0, time.UTC))
+	runs := h.waitRuns(t, "friday", 1)
+	assert.Equal(t, control.RunSkipped, runs[0].Status)
+	assert.Equal(t, "manual", runs[0].Trigger)
+	assert.Contains(t, runs[0].Error, "still waiting when the server stopped")
+	assert.False(t, h.get(t, "friday").Queued, "the request is answered")
+	time.Sleep(100 * time.Millisecond)
+	assert.Len(t, h.runs(t, "friday"), 1, "nothing was run")
+}

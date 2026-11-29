@@ -130,7 +130,9 @@ func (s *Store) initScheduleSchema(ctx context.Context) error {
 		return fmt.Errorf("failed initializing the schedules of the control store: %w", err)
 	}
 	if !has {
-		if _, err := s.db.ExecContext(ctx, `ALTER TABLE server_schedules ADD COLUMN run_requested_at TEXT`); err != nil {
+		// Another process starting on the same store may have added it since.
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE server_schedules ADD COLUMN run_requested_at TEXT`); err != nil &&
+			!strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
 			return fmt.Errorf("failed initializing the schedules of the control store: %w", err)
 		}
 	}

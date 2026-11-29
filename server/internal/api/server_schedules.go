@@ -337,6 +337,16 @@ func (s *serverScheduler) skipMissed(ctx context.Context) {
 	}
 	now := s.now()
 	for _, sc := range list {
+		// A Run Now asked for before the server stopped is not run when it
+		// starts again, hours later perhaps, as an occurrence is not.
+		if r := sc.RunRequestedAt; r != nil && now.Sub(*r) > missedAfter {
+			why := fmt.Sprintf("its Run Now, asked for at %s, was still waiting when the server stopped", s.format(*r))
+			if _, _, err := s.h.controlStore.ClaimRequestedRun(ctx, sc.ID, *r,
+				control.ScheduleRun{ScheduleID: sc.ID, Trigger: scheduleTriggerManual, Status: control.RunSkipped,
+					StartedAt: *r, Error: why}); err != nil {
+				s.logf("%s: its skipped Run Now could not be recorded: %v", sc.Name, err)
+			}
+		}
 		if !sc.Enabled || sc.NextRunAt == nil || now.Sub(*sc.NextRunAt) <= missedAfter {
 			continue
 		}
