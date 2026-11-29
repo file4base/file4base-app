@@ -2151,20 +2151,22 @@ func (s *Service) WriteDatabaseData(ctx context.Context, dbName string, w io.Wri
 	}
 	db := s.driver.DB()
 	for _, tbl := range userTables {
-		var count int
+		var count int64
 		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+s.driver.Dialect().QuoteIdentifier(tbl.Name)).Scan(&count); err != nil {
 			return fmt.Errorf("failed counting the records of %s: %w", tbl.Name, err)
 		}
 		if err := enc.EncodeString(tbl.Name); err != nil {
 			return err
 		}
-		if count > math.MaxUint32 {
+		// A MessagePack array holds at most MaxUint32 items, and a 32-bit
+		// server (linux/arm/v7 image) cannot count past MaxInt.
+		if count > math.MaxUint32 || int64(int(count)) != count {
 			return fmt.Errorf("%s has more records than a backup can hold", tbl.Name)
 		}
-		if err := enc.EncodeArrayLen(count); err != nil {
+		if err := enc.EncodeArrayLen(int(count)); err != nil {
 			return err
 		}
-		written := 0
+		var written int64
 		if err := s.exportTableRows(ctx, tbl, func(row map[string]interface{}) error {
 			if written++; written > count {
 				return fmt.Errorf("the records of %s changed while they were read", tbl.Name)
