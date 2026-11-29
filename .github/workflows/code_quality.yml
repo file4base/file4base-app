@@ -43,6 +43,18 @@ jobs:
         working-directory: server
         run: go vet ./...
 
+      # The Docker Hub images include linux/arm/v7, where int is 32 bits.
+      # Build for it here so a constant that overflows int fails the pull
+      # request instead of the image publish on main.
+      - name: Build for 32-bit ARM
+        working-directory: server
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: arm
+          GOARM: "7"
+        run: go build -o /dev/null ./...
+
       # Disabled by default: the Qodana Cloud license token is rejected
       # ("token was declined by Qodana Cloud server"), which failed every pull
       # request. Re-enable by running this workflow manually with run_qodana
