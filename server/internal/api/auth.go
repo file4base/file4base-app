@@ -31,7 +31,7 @@ type AuthMiddleware struct {
 // serverAccountChecker is the part of the control store a session needs to
 // confirm its server account is still valid for its database.
 type serverAccountChecker interface {
-	ServerAccountSessionStamp(ctx context.Context, name, database string) (string, error)
+	ServerAccountSessionStamp(ctx context.Context, accountID, database string) (string, error)
 }
 
 // currentStamp returns the stamp the session's account has now: from the

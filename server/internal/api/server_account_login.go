@@ -68,7 +68,7 @@ func (h *SecurityHandler) signInServerAccount(w http.ResponseWriter, r *http.Req
 	h.throttle.Succeed(throttleKey)
 	h.syncProjectSecurity(ctx, dbName, svc)
 
-	userID, err := svc.EnsureServerAccountMirror(ctx, acc.Name)
+	userID, err := svc.EnsureServerAccountMirror(ctx, acc.ID, acc.Name)
 	if errors.Is(err, schema.ErrServerAccountNameTaken) {
 		telemetry.WriteProblem(w, r, http.StatusConflict, "Name Already Used",
 			"this database already has a database account named '"+acc.Name+"'; rename one of them to sign in with the server account")
@@ -79,12 +79,12 @@ func (h *SecurityHandler) signInServerAccount(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	stamp, err := h.controlStore.ServerAccountSessionStamp(ctx, acc.Name, dbName)
+	stamp, err := h.controlStore.ServerAccountSessionStamp(ctx, acc.ID, dbName)
 	if err != nil {
 		telemetry.WriteInternalError(w, r, errors.New("failed reading the server account"))
 		return
 	}
-	token, sess, err := h.sessions.CreateForServerAccount(userID, acc.Name, acc.Role, dbName, stamp, acc.SuperOwner, acc.Name)
+	token, sess, err := h.sessions.CreateForServerAccount(userID, acc.Name, acc.Role, dbName, stamp, acc.SuperOwner, acc.ID)
 	if err != nil {
 		telemetry.WriteInternalError(w, r, errors.New("failed creating session"))
 		return

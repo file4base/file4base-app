@@ -169,6 +169,7 @@ func (s *Store) initSchema(ctx context.Context) error {
 		// lowercase name. The password is only a bcrypt hash.
 		`CREATE TABLE IF NOT EXISTS server_accounts (
 			name_key TEXT PRIMARY KEY,
+			id TEXT,
 			name TEXT NOT NULL,
 			password_hash TEXT NOT NULL,
 			is_active INTEGER NOT NULL DEFAULT 1,
@@ -188,8 +189,9 @@ func (s *Store) initSchema(ctx context.Context) error {
 			return fmt.Errorf("failed initializing control store schema: %w", err)
 		}
 	}
-	// Stores created before accounts carried a role get the column in place.
-	if err := s.ensureServerAccountRoleColumn(ctx); err != nil {
+	// Stores created before accounts carried a role or an id get the columns
+	// in place.
+	if err := s.ensureServerAccountColumns(ctx); err != nil {
 		return err
 	}
 	return s.initScheduleSchema(ctx)

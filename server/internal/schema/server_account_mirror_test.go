@@ -2,6 +2,8 @@ package schema_test
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"testing"
@@ -34,6 +36,15 @@ func mirrorTestService(t *testing.T) (*schema.Service, dbal.DatabaseDriver) {
 	return svc, driver
 }
 
+// testAccountID returns a random server account id, as the control store makes them.
+func testAccountID() string {
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(raw)
+}
+
 // rebindMirror turns $n placeholders into the engine's own.
 func rebindMirror(q string) string {
 	if testdb.Engine() == dbal.EnginePostgres {
@@ -54,7 +65,7 @@ func TestServerAccountMirror_NeverAuthenticates(t *testing.T) {
 	ctx := context.Background()
 
 	name := fmt.Sprintf("srvmirror_%d", uniqueTestStamp())
-	id := schema.ServerAccountUserID(name)
+	id := schema.ServerAccountUserID(testAccountID())
 	require.True(t, schema.IsServerAccountMirror(id))
 	hash, err := bcrypt.GenerateFromPassword([]byte("forged-pass-1"), bcrypt.MinCost)
 	require.NoError(t, err)
@@ -85,7 +96,8 @@ func TestServerAccountMirror_RefreshNeutralizesTheRow(t *testing.T) {
 	ctx := context.Background()
 
 	name := fmt.Sprintf("srvrefresh_%d", uniqueTestStamp())
-	id, err := svc.EnsureServerAccountMirror(ctx, name)
+	accountID := testAccountID()
+	id, err := svc.EnsureServerAccountMirror(ctx, accountID, name)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		_, _ = driver.DB().ExecContext(context.Background(), `DELETE FROM sys_users WHERE id = $1`, id)
@@ -112,8 +124,50 @@ func TestServerAccountMirror_RefreshNeutralizesTheRow(t *testing.T) {
 		WHERE id = $1`, id)
 	require.NoError(t, err)
 
-	again, err := svc.EnsureServerAccountMirror(ctx, name)
+	again, err := svc.EnsureServerAccountMirror(ctx, accountID, name)
 	require.NoError(t, err)
 	assert.Equal(t, id, again)
 	assert.Equal(t, neutral, read())
+}
+
+// An account created again under the name of a deleted one is another
+// account: it gets a row of its own, and the old row, with whatever it owns,
+// is retired under its id instead of being taken over (#190, 3). A database
+// account of the name is never taken over either.
+func TestServerAccountMirror_RecreatedAccountGetsANewRow(t *testing.T) {
+	if testdb.Engine() != dbal.EnginePostgres {
+		t.Skip("server accounts sign in to PostgreSQL databases only")
+	}
+	svc, driver := mirrorTestService(t)
+	ctx := context.Background()
+	name := fmt.Sprintf("srvagain_%d", uniqueTestStamp())
+
+	first, err := svc.EnsureServerAccountMirror(ctx, testAccountID(), name)
+	require.NoError(t, err)
+	second, err := svc.EnsureServerAccountMirror(ctx, testAccountID(), strings.ToUpper(name))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = driver.DB().ExecContext(context.Background(), `DELETE FROM sys_users WHERE id IN ($1, $2)`, first, second)
+	})
+	require.NotEqual(t, first, second)
+
+	var username string
+	var active bool
+	require.NoError(t, driver.DB().QueryRowContext(ctx,
+		`SELECT username, is_active FROM sys_users WHERE id = $1`, first).Scan(&username, &active))
+	assert.Equal(t, first, username, "the old row is retired under its id")
+	assert.False(t, active)
+	require.NoError(t, driver.DB().QueryRowContext(ctx,
+		`SELECT username FROM sys_users WHERE id = $1`, second).Scan(&username))
+	assert.Equal(t, strings.ToUpper(name), username)
+
+	// A database account of the name is never merged.
+	classic := fmt.Sprintf("srvclassic_%d", uniqueTestStamp())
+	_, err = svc.CreateUser(ctx, classic, "classic-pass-1", "user")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = driver.DB().ExecContext(context.Background(), `DELETE FROM sys_users WHERE username = $1`, classic)
+	})
+	_, err = svc.EnsureServerAccountMirror(ctx, testAccountID(), classic)
+	assert.ErrorIs(t, err, schema.ErrServerAccountNameTaken)
 }

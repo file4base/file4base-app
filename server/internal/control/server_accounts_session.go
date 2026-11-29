@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -65,22 +66,22 @@ func serverAccountStamp(passwordHash, role string, active, superOwner, allDataba
 	return hex.EncodeToString(sum[:])
 }
 
-// ServerAccountSessionStamp returns the stamp of an account as stored now for
-// a session in database. It fails with ErrServerAccountNotFound when the
-// account is gone, disabled, or does not reach the database, so a session
-// opened before any of those stops working on its next request.
-func (s *Store) ServerAccountSessionStamp(ctx context.Context, name, database string) (string, error) {
-	_, key, err := normalizeServerAccountName(name)
-	if err != nil {
+// ServerAccountSessionStamp returns the stamp of the account with this id as
+// stored now, for a session in database. It fails with
+// ErrServerAccountNotFound when the account is gone, disabled, or does not
+// reach the database, so a session opened before any of those stops working
+// on its next request.
+func (s *Store) ServerAccountSessionStamp(ctx context.Context, accountID, database string) (string, error) {
+	if accountID == "" {
 		return "", ErrServerAccountNotFound
 	}
 	var (
-		hash, role            string
+		key, hash, role       string
 		active, super, allDBs int
 	)
-	err = s.db.QueryRowContext(ctx,
-		`SELECT password_hash, role, is_active, super_owner, all_databases FROM server_accounts WHERE name_key = ?`,
-		key).Scan(&hash, &role, &active, &super, &allDBs)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT name_key, password_hash, role, is_active, super_owner, all_databases FROM server_accounts WHERE id = ?`,
+		accountID).Scan(&key, &hash, &role, &active, &super, &allDBs)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", ErrServerAccountNotFound
@@ -104,20 +105,75 @@ func (s *Store) ServerAccountSessionStamp(ctx context.Context, name, database st
 	return serverAccountStamp(hash, role, true, super != 0, allDBs != 0), nil
 }
 
-// ensureServerAccountRoleColumn adds the role column to a server_accounts
-// table created before accounts carried a role. Existing accounts are users.
-func (s *Store) ensureServerAccountRoleColumn(ctx context.Context) error {
-	var n int
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(1) FROM pragma_table_info('server_accounts') WHERE name = 'role'`).Scan(&n); err != nil {
-		return fmt.Errorf("failed reading server account columns: %w", err)
+// ensureServerAccountColumns brings a server_accounts table created by an
+// earlier version up to date: the role column (existing accounts are users),
+// and the immutable id, which every account gets once and keeps.
+func (s *Store) ensureServerAccountColumns(ctx context.Context) error {
+	for _, col := range []struct{ name, ddl string }{
+		{"role", `ALTER TABLE server_accounts ADD COLUMN role TEXT NOT NULL DEFAULT 'user'`},
+		{"id", `ALTER TABLE server_accounts ADD COLUMN id TEXT`},
+	} {
+		var n int
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT COUNT(1) FROM pragma_table_info('server_accounts') WHERE name = ?`, col.name).Scan(&n); err != nil {
+			return fmt.Errorf("failed reading server account columns: %w", err)
+		}
+		if n > 0 {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, col.ddl); err != nil {
+			return fmt.Errorf("failed adding server account %s: %w", col.name, err)
+		}
 	}
-	if n > 0 {
-		return nil
+	if err := s.assignServerAccountIDs(ctx); err != nil {
+		return err
 	}
 	if _, err := s.db.ExecContext(ctx,
-		`ALTER TABLE server_accounts ADD COLUMN role TEXT NOT NULL DEFAULT 'user'`); err != nil {
-		return fmt.Errorf("failed adding server account role: %w", err)
+		`CREATE UNIQUE INDEX IF NOT EXISTS server_accounts_id ON server_accounts(id)`); err != nil {
+		return fmt.Errorf("failed indexing server account ids: %w", err)
 	}
 	return nil
+}
+
+// assignServerAccountIDs gives an id to every account that has none yet.
+func (s *Store) assignServerAccountIDs(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT name_key FROM server_accounts WHERE id IS NULL OR id = ''`)
+	if err != nil {
+		return fmt.Errorf("failed reading server accounts: %w", err)
+	}
+	var keys []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, key := range keys {
+		id, err := newServerAccountID()
+		if err != nil {
+			return err
+		}
+		if _, err := s.db.ExecContext(ctx,
+			`UPDATE server_accounts SET id = ? WHERE name_key = ? AND (id IS NULL OR id = '')`, id, key); err != nil {
+			return fmt.Errorf("failed assigning a server account id: %w", err)
+		}
+	}
+	return nil
+}
+
+// newServerAccountID returns a random 128-bit id, in hexadecimal. It is made
+// once with the account and never derived from the name, so an account
+// created again under an old name is another account everywhere: its row in
+// each database, and what that row owns, are not the old one's.
+func newServerAccountID() (string, error) {
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return "", fmt.Errorf("failed generating a server account id: %w", err)
+	}
+	return hex.EncodeToString(raw), nil
 }

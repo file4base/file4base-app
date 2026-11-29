@@ -158,3 +158,34 @@ func TestServerAccountMirror_SecurityChangesAreRefused(t *testing.T) {
 		assert.Equal(t, http.StatusUnauthorized, code, password)
 	}
 }
+
+// #190, finding 3: an account deleted then created again under the same name
+// is another account in each database: another row, so none of the old
+// row's per-database objects.
+func TestServerAccountMirror_RecreatedAccountIsAnotherIdentity(t *testing.T) {
+	requireServerAccountSignIn(t)
+	s := newServerToolsHarness(t, true)
+	body := map[string]interface{}{"name": "clerk", "password": "clerk-pass-1", "databases": []string{s.aliceDB}}
+	createServerAccount(t, s, body)
+	_, first := signIn(t, s, s.aliceDB, "clerk", "clerk-pass-1")
+	require.NotEmpty(t, first.Token)
+	old := s.mirrorOf(s.aliceDB, "clerk").ID
+
+	rec := s.do(http.MethodDelete, "/api/v1/server/accounts/clerk", s.adminToken, nil, nil)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	createServerAccount(t, s, body)
+	_, second := signIn(t, s, s.aliceDB, "clerk", "clerk-pass-1")
+	require.NotEmpty(t, second.Token)
+
+	var current struct {
+		User struct {
+			ID string `json:"id"`
+		} `json:"user"`
+	}
+	rec = s.do(http.MethodGet, "/api/v1/auth/session", second.Token, nil, &current)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotEqual(t, old, current.User.ID)
+	assert.Equal(t, current.User.ID, s.mirrorOf(s.aliceDB, "clerk").ID)
+	assert.Equal(t, http.StatusUnauthorized, s.do(http.MethodGet, "/api/v1/auth/session", first.Token, nil, nil).Code,
+		"the old account's session does not come back with the name")
+}

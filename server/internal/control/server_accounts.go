@@ -48,6 +48,8 @@ const maxServerAccountNameLength = 128
 
 // ServerAccount is a server-level identity and the databases it reaches.
 type ServerAccount struct {
+	// ID is random, made with the account and never changed or reused.
+	ID           string    `json:"id"`
 	Name         string    `json:"name"`
 	Active       bool      `json:"active"`
 	SuperOwner   bool      `json:"super_owner"`
@@ -160,6 +162,10 @@ func (s *Store) CreateServerAccount(ctx context.Context, name, password, role st
 	if err != nil {
 		return fmt.Errorf("failed hashing password: %w", err)
 	}
+	id, err := newServerAccountID()
+	if err != nil {
+		return err
+	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -175,9 +181,9 @@ func (s *Store) CreateServerAccount(ctx context.Context, name, password, role st
 		return ErrServerAccountExists
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO server_accounts (name_key, name, password_hash, is_active, super_owner, all_databases, updated_at, role)
-		VALUES (?, ?, ?, 1, ?, ?, ?, ?)`,
-		key, display, string(hash), boolToInt(superOwner), boolToInt(allDatabases), serverAccountNowText(), role,
+		INSERT INTO server_accounts (name_key, id, name, password_hash, is_active, super_owner, all_databases, updated_at, role)
+		VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+		key, id, display, string(hash), boolToInt(superOwner), boolToInt(allDatabases), serverAccountNowText(), role,
 	); err != nil {
 		return err
 	}
@@ -378,14 +384,14 @@ func (s *Store) AuthenticateServerAccount(ctx context.Context, name, password st
 
 func (s *Store) loadServerAccount(ctx context.Context, q queryer, key string) (*ServerAccount, error) {
 	var (
-		name                  string
+		id, name              string
 		active, super, allDBs int
 		updated, role         string
 	)
 	err := q.QueryRowContext(ctx, `
-		SELECT name, is_active, super_owner, all_databases, updated_at, role
+		SELECT id, name, is_active, super_owner, all_databases, updated_at, role
 		FROM server_accounts WHERE name_key = ?`, key).
-		Scan(&name, &active, &super, &allDBs, &updated, &role)
+		Scan(&id, &name, &active, &super, &allDBs, &updated, &role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrServerAccountNotFound
 	}
@@ -393,6 +399,7 @@ func (s *Store) loadServerAccount(ctx context.Context, q queryer, key string) (*
 		return nil, err
 	}
 	acc := &ServerAccount{
+		ID:           id,
 		Name:         name,
 		Active:       active != 0,
 		SuperOwner:   super != 0,

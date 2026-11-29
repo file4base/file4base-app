@@ -2,9 +2,7 @@ package schema
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"strings"
 	"time"
@@ -34,11 +32,11 @@ func IsServerAccountMirror(id string) bool {
 }
 
 // ServerAccountUserID is the id of the sys_users row that stands for a server
-// account in a database. It is derived from the name, so it is the same in
-// every database and fits the id column.
-func ServerAccountUserID(name string) string {
-	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(name))))
-	return ServerAccountIDPrefix + hex.EncodeToString(sum[:])[:32]
+// account in a database: the prefix and the account's own id, which is
+// random and never reused. It is the same in every database, fits the id
+// column, and an account created again under an old name gets another one.
+func ServerAccountUserID(accountID string) string {
+	return ServerAccountIDPrefix + accountID
 }
 
 // mirrorRole is the role stored on every mirror row. It is a neutral
@@ -48,40 +46,59 @@ const mirrorRole = "user"
 
 // EnsureServerAccountMirror creates or refreshes the row that stands for a
 // server account in this database and returns its id. The row is an identity
-// only: each refresh puts back the password marker, the neutral role, no
-// super-owner flag and no second factor, whatever was written to it since. It
-// works on PostgreSQL databases only, which is the only engine server
-// accounts sign in to.
-func (s *Service) EnsureServerAccountMirror(ctx context.Context, name string) (string, error) {
-	id := ServerAccountUserID(name)
+// only: each refresh puts back the account's name, the password marker, the
+// neutral role, no super-owner flag and no second factor, whatever was
+// written to it since. A row left by another server account of the same name
+// (deleted, then created again) is retired rather than taken over: it keeps
+// what it owns, under its id as its name. A database account of the name
+// answers ErrServerAccountNameTaken. It works on PostgreSQL databases only,
+// which is the only engine server accounts sign in to.
+func (s *Service) EnsureServerAccountMirror(ctx context.Context, accountID, name string) (string, error) {
+	if accountID == "" {
+		return "", errors.New("a server account without an id has no row")
+	}
+	id := ServerAccountUserID(accountID)
 	db := s.driver.DB()
-
-	var existing string
-	err := db.QueryRowContext(ctx,
-		`SELECT id FROM sys_users WHERE lower(username) = lower($1)`, name).Scan(&existing)
 	now := time.Now().UTC()
+
+	var holder string
+	err := db.QueryRowContext(ctx,
+		`SELECT id FROM sys_users WHERE lower(username) = lower($1)`, name).Scan(&holder)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		_, err = db.ExecContext(ctx, `
-			INSERT INTO sys_users (id, username, password_hash, role, is_active, mfa_enabled, mfa_secret, super_owner, password_pending, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, TRUE, FALSE, '', FALSE, FALSE, $5, $5)`,
-			id, name, serverAccountPasswordMarker, mirrorRole, now)
-		if err != nil {
-			return "", err
-		}
 	case err != nil:
 		return "", err
-	case existing != id:
+	case holder == id:
+	case !IsServerAccountMirror(holder):
 		return "", ErrServerAccountNameTaken
 	default:
-		_, err = db.ExecContext(ctx, `
-			UPDATE sys_users SET password_hash = $1, role = $2, is_active = TRUE, mfa_enabled = FALSE,
-				mfa_secret = '', super_owner = FALSE, password_pending = FALSE, updated_at = $3
+		// The row of an earlier account of this name: never inherited.
+		if _, err := db.ExecContext(ctx, `
+			UPDATE sys_users SET username = id, password_hash = $1, role = $2, is_active = FALSE,
+				mfa_enabled = FALSE, mfa_secret = '', super_owner = FALSE, password_pending = FALSE, updated_at = $3
 			WHERE id = $4`,
-			serverAccountPasswordMarker, mirrorRole, now, id)
-		if err != nil {
+			serverAccountPasswordMarker, mirrorRole, now, holder); err != nil {
 			return "", err
 		}
+	}
+
+	res, err := db.ExecContext(ctx, `
+		UPDATE sys_users SET username = $1, password_hash = $2, role = $3, is_active = TRUE, mfa_enabled = FALSE,
+			mfa_secret = '', super_owner = FALSE, password_pending = FALSE, updated_at = $4
+		WHERE id = $5`,
+		name, serverAccountPasswordMarker, mirrorRole, now, id)
+	if err != nil {
+		return "", err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return id, nil
+	}
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO sys_users (id, username, password_hash, role, is_active, mfa_enabled, mfa_secret, super_owner, password_pending, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, TRUE, FALSE, '', FALSE, FALSE, $5, $5)`,
+		id, name, serverAccountPasswordMarker, mirrorRole, now)
+	if err != nil {
+		return "", err
 	}
 	return id, nil
 }
