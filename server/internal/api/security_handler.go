@@ -357,7 +357,12 @@ func (h *SecurityHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.isServerAccountName(r.Context(), req.Username) {
+	isServer, err := h.isServerAccountName(r.Context(), req.Username)
+	if err != nil {
+		writeServerAccountsUnavailable(w, r)
+		return
+	}
+	if isServer {
 		h.signInServerAccount(w, r, dbName, driver, svc, throttleKey, req.Username, req.Password)
 		return
 	}

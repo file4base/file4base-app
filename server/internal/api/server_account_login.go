@@ -15,13 +15,29 @@ import (
 )
 
 // isServerAccountName reports whether a sign-in name refers to a server
-// account. A name with "@" is a directory account and never one of these.
-func (h *SecurityHandler) isServerAccountName(ctx context.Context, username string) bool {
+// account. A name with "@" is a directory account and never one of these. A
+// failed read of the control store is an error, never "not a server
+// account": the caller refuses the sign-in rather than check the name against
+// the database's own accounts (#190, 3).
+func (h *SecurityHandler) isServerAccountName(ctx context.Context, username string) (bool, error) {
 	if h.controlStore == nil || strings.Contains(username, "@") {
-		return false
+		return false, nil
 	}
 	_, err := h.controlStore.GetServerAccount(ctx, username)
-	return err == nil
+	if errors.Is(err, control.ErrServerAccountNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// writeServerAccountsUnavailable refuses a sign-in whose name could not be
+// looked up in the control store.
+func writeServerAccountsUnavailable(w http.ResponseWriter, r *http.Request) {
+	telemetry.WriteProblem(w, r, http.StatusServiceUnavailable, "Accounts Unavailable",
+		"the server accounts could not be read; try again later")
 }
 
 // serverAccountReaches reports whether a server account may sign in to a database.
