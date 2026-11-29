@@ -227,3 +227,42 @@ func TestServerAccountLogin_RecreatedDatabaseIsNotReached(t *testing.T) {
 	code, _ = signIn(t, s, s.bobDB, "clerk", "clerk-pass-1")
 	assert.Equal(t, http.StatusOK, code, "the other databases are still reached")
 }
+
+// Mario's first point on #189 (and the name shadowing of the #190 review):
+// the server path is taken only where the server account reaches the
+// database. A server account bob scoped to aliceDB leaves the database
+// account bob of bobDB as it was.
+func TestServerAccountLogin_ScopedNameDoesNotLockOutOtherDatabases(t *testing.T) {
+	requireServerAccountSignIn(t)
+	s := newServerToolsHarness(t, true)
+	createServerAccount(t, s, map[string]interface{}{
+		"name": "bob", "password": "server-bob-1", "databases": []string{s.aliceDB},
+	})
+
+	code, reply := signIn(t, s, s.bobDB, "bob", "bob-pass-1")
+	require.Equal(t, http.StatusOK, code, "the database account signs in")
+	assert.False(t, reply.User.ServerAccount)
+	code, _ = signIn(t, s, s.bobDB, "bob", "server-bob-1")
+	assert.Equal(t, http.StatusUnauthorized, code, "the server password opens nothing there")
+
+	code, reply = signIn(t, s, s.aliceDB, "bob", "server-bob-1")
+	require.Equal(t, http.StatusOK, code)
+	assert.True(t, reply.User.ServerAccount, "where it reaches, the name is the server account")
+}
+
+// On an engine server accounts do not sign in to yet, a server account
+// reaching every database leaves the database accounts of its name alone.
+func TestServerAccountLogin_OtherEnginesKeepTheirAccounts(t *testing.T) {
+	if testdb.Engine() == dbal.EnginePostgres {
+		t.Skip("server accounts sign in to PostgreSQL databases")
+	}
+	s := newServerToolsHarness(t, true)
+	createServerAccount(t, s, map[string]interface{}{
+		"name": "alice", "password": "server-alice-1", "all_databases": true,
+	})
+	code, reply := signIn(t, s, s.aliceDB, "alice", "alice-pass-1")
+	require.Equal(t, http.StatusOK, code)
+	assert.False(t, reply.User.ServerAccount)
+	code, _ = signIn(t, s, s.aliceDB, "alice", "server-alice-1")
+	assert.Equal(t, http.StatusUnauthorized, code)
+}

@@ -14,8 +14,11 @@ import (
 
 // #190, finding 3: when the control store cannot be read, a sign-in cannot
 // tell whether the name is a server account, so it is refused (503) rather
-// than checked against the database's own accounts.
+// than checked against the database's own accounts. On an engine server
+// accounts do not sign in to, the answer does not depend on the control
+// store, which is not read.
 func TestServerAccountLookup_FailsClosed(t *testing.T) {
+	requireServerAccountSignIn(t)
 	store, err := control.NewStore(filepath.Join(t.TempDir(), "control.db"))
 	require.NoError(t, err)
 	s := newServerToolsHarnessWith(t, true, func(o *api.Options) { o.ControlStore = store })

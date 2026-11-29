@@ -14,23 +14,23 @@ import (
 	"github.com/file4base/file4base-app/server/internal/telemetry"
 )
 
-// isServerAccountName reports whether a sign-in name refers to a server
-// account. A name with "@" is a directory account and never one of these. A
-// failed read of the control store is an error, never "not a server
-// account": the caller refuses the sign-in rather than check the name against
-// the database's own accounts (#190, 3).
-func (h *SecurityHandler) isServerAccountName(ctx context.Context, username string) (bool, error) {
+// takesServerAccountPath reports whether a sign-in to database goes through
+// the server accounts: only when a server account of the name reaches it, on
+// an engine server accounts sign in to. Anywhere else the name is a database
+// account name like any other, so a server account bob scoped to one
+// database does not lock out the database account bob of another. A name
+// with "@" is a directory account and never one of these. A failed read of
+// the control store is an error, never "not a server account": the caller
+// refuses the sign-in rather than check the name against the database's own
+// accounts.
+func (h *SecurityHandler) takesServerAccountPath(ctx context.Context, username, database string, driver dbal.DatabaseDriver) (bool, error) {
 	if h.controlStore == nil || strings.Contains(username, "@") {
 		return false, nil
 	}
-	_, err := h.controlStore.GetServerAccount(ctx, username)
-	if errors.Is(err, control.ErrServerAccountNotFound) {
+	if driver.Dialect().Engine() != dbal.EnginePostgres {
 		return false, nil
 	}
-	if err != nil {
-		return false, err
-	}
-	return true, nil
+	return h.controlStore.ServerAccountReaches(ctx, username, database)
 }
 
 // writeServerAccountsUnavailable refuses a sign-in whose name could not be

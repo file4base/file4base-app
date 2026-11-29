@@ -68,6 +68,31 @@ func serverAccountStamp(accountID string, revision int64) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// ServerAccountReaches reports whether a server account of this name, active
+// or not, reaches database. The sign-in takes the server-account path only
+// then; anywhere else the name is a database account name like any other
+// (docs/specs/server_access_model.md, 3.1). The database name is compared
+// exactly, as the rest of the server compares it. A failed read is an error,
+// never false.
+func (s *Store) ServerAccountReaches(ctx context.Context, name, database string) (bool, error) {
+	_, key, err := normalizeServerAccountName(name)
+	if err != nil {
+		return false, nil
+	}
+	var allDBs, listed int
+	err = s.db.QueryRowContext(ctx, `
+		SELECT a.all_databases,
+			(SELECT COUNT(1) FROM server_account_databases d WHERE d.name_key = a.name_key AND d.database_name = ?)
+		FROM server_accounts a WHERE a.name_key = ?`, database, key).Scan(&allDBs, &listed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return allDBs != 0 || listed > 0, nil
+}
+
 // ServerAccountSessionStamp returns the stamp of the account with this id as
 // stored now, for a session in database. It fails with
 // ErrServerAccountNotFound when the account is gone, disabled, or does not
