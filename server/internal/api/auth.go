@@ -27,6 +27,8 @@ type AuthMiddleware struct {
 	// serverAccounts checks the server accounts that sessions were opened
 	// with. Nil means no server account can have a live session.
 	serverAccounts serverAccountChecker
+	// adminDatabase is FILE4BASE_ADMIN_DATABASE (see capAdminDatabase).
+	adminDatabase string
 }
 
 // serverAccountChecker is the part of the control store a session needs to
@@ -52,8 +54,22 @@ func (m *AuthMiddleware) currentStamp(ctx context.Context, sess *auth.Session, d
 	if err != nil {
 		return "", err
 	}
+	now.Access = capAdminDatabase(now.Access, sess.Database, m.adminDatabase, now.AdministerServer)
 	applyServerAccess(sess, now)
 	return now.Stamp, nil
+}
+
+// capAdminDatabase keeps a data grant from becoming server administration.
+// The owners of the server administration database are server
+// administrators, and full access there includes making owners (an account,
+// a solution import, a migration), so a full grant on it applies as
+// read_write with design unless the account holds administer_server.
+func capAdminDatabase(a control.Access, database, adminDatabase string, administer bool) control.Access {
+	if administer || adminDatabase == "" || a.Level != control.LevelFull || !strings.EqualFold(database, adminDatabase) {
+		return a
+	}
+	a.Level, a.Design = control.LevelReadWrite, true
+	return a
 }
 
 // sessionRoleForGrant maps a grant to the session role the server already
@@ -319,14 +335,7 @@ func sessionAllows(r *http.Request, sess auth.Session, capability string) (bool,
 }
 
 func serverGrantAllows(g auth.ServerGrant, capability string) bool {
-	switch capability {
-	case schema.CapabilityBulkExport:
-		return g.Export
-	case schema.CapabilityBulkImport:
-		return g.Import
-	}
-	// fmrest is paths.data_api, reserved: a server account has no Data API.
-	return false
+	return schema.ServerGrantAllows(g.Export, g.Import, capability)
 }
 
 // serverGrantCapabilities lists the capabilities a server-account session

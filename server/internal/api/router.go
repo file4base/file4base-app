@@ -142,6 +142,7 @@ func Mount(r chi.Router, dbMgr *dbal.MultiDatabaseManager, sessions *auth.Store,
 
 	authMW := NewAuthMiddleware(sessions, dbMgr)
 	authMW.clientIP = ipResolver
+	authMW.adminDatabase = opts.AdminDatabase
 	if controlStore != nil {
 		authMW.serverAccounts = controlStore
 	}

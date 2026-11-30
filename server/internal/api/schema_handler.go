@@ -689,12 +689,6 @@ func (h *SchemaHandler) GetLayout(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	svc := schemaService(r)
 	if sess := currentSession(r); !sess.IsAdmin() {
-		// A server account changes a layout through a design grant only,
-		// whatever its access to the layout (spec 3.2).
-		if sess.ServerAccount != "" {
-			writeForbidden(w, r, "changing a layout needs a design grant")
-			return
-		}
 		level, err := svc.LayoutAccess(r.Context(), sess.UserID, id)
 		if err != nil {
 			telemetry.WriteInternalError(w, r, err)
@@ -729,6 +723,12 @@ func (h *SchemaHandler) UpdateLayout(w http.ResponseWriter, r *http.Request) {
 
 	svc := schemaService(r)
 	if sess := currentSession(r); !sess.IsAdmin() {
+		// A server account changes a layout through a design grant only,
+		// whatever its access to the layout (spec 3.2).
+		if sess.ServerAccount != "" {
+			writeForbidden(w, r, "changing a layout needs a design grant")
+			return
+		}
 		level, err := svc.LayoutAccess(r.Context(), sess.UserID, id)
 		if err != nil {
 			telemetry.WriteInternalError(w, r, err)

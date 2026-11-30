@@ -298,9 +298,12 @@ func (h *TransferHandler) endAllows(
 	w http.ResponseWriter, r *http.Request, end transferEnd,
 	capability, tableName string, writing bool,
 ) bool {
-	err := transfer.CheckEnd(r.Context(), end.driver,
-		transfer.Account{ID: end.session.UserID, Role: end.session.Role},
-		end.database, capability, tableName, writing)
+	account := transfer.Account{ID: end.session.UserID, Role: end.session.Role}
+	if end.session.ServerAccount != "" {
+		grant := end.session.Grant
+		account.Grant = &grant
+	}
+	err := transfer.CheckEnd(r.Context(), end.driver, account, end.database, capability, tableName, writing)
 	switch {
 	case err == nil:
 		return true

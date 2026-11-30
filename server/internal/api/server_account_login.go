@@ -75,7 +75,7 @@ func (h *SecurityHandler) signInServerAccount(w http.ResponseWriter, r *http.Req
 	}
 	acc, err := h.controlStore.AuthenticateServerAccount(ctx, username, password)
 	if err != nil && !errors.Is(err, control.ErrInvalidCredentials) {
-		telemetry.WriteInternalError(w, r, errors.New("failed checking the server account"))
+		writeServerAccountsUnavailable(w, r)
 		return
 	}
 	var access control.Access
@@ -106,6 +106,7 @@ func (h *SecurityHandler) signInServerAccount(w http.ResponseWriter, r *http.Req
 
 	h.throttle.Succeed(throttleKey)
 	h.syncProjectSecurity(ctx, dbName, svc)
+	access = capAdminDatabase(access, dbName, h.adminDatabase, acc.HasRole(control.RoleAdministerServer))
 
 	userID, err := svc.EnsureServerAccountMirror(ctx, acc.ID, acc.Name)
 	if errors.Is(err, schema.ErrServerAccountNameTaken) {

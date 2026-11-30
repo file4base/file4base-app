@@ -37,6 +37,12 @@ func writeLegacyStore(t *testing.T, withRoleAndID bool) string {
 		`CREATE TABLE server_account_databases (
 			name_key TEXT NOT NULL REFERENCES server_accounts(name_key) ON DELETE CASCADE,
 			database_name TEXT NOT NULL, PRIMARY KEY (name_key, database_name))`,
+		`CREATE TABLE projects (
+			database_name TEXT PRIMARY KEY, project_name TEXT NOT NULL, engine TEXT NOT NULL DEFAULT 'postgres',
+			design_locked INTEGER NOT NULL DEFAULT 0, file_options_json TEXT NOT NULL DEFAULT '{}',
+			page_setup_json TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL)`,
+		`INSERT INTO projects (database_name, project_name, updated_at) VALUES
+			('sales', 'Sales', '2026-11-25T00:00:00Z'), ('hr', 'HR', '2026-11-25T00:00:00Z')`,
 	}
 	rows := []struct {
 		key, name, role, id string
@@ -45,6 +51,7 @@ func writeLegacyStore(t *testing.T, withRoleAndID bool) string {
 		{"root", "Root", "owner", "11111111111111111111111111111111", 1, 1, 1},
 		{"dev", "Dev", "admin", "22222222222222222222222222222222", 0, 0, 1},
 		{"clerk", "Clerk", "user", "33333333333333333333333333333333", 0, 0, 0},
+		{"odd", "Odd", "auditor", "44444444444444444444444444444444", 0, 0, 1},
 	}
 	for _, r := range rows {
 		stmts = append(stmts, `INSERT INTO server_accounts (name_key, name, password_hash, is_active, super_owner, all_databases, updated_at`+
@@ -52,7 +59,8 @@ func writeLegacyStore(t *testing.T, withRoleAndID bool) string {
 			`, '2026-11-25T00:00:00Z'`+extraVals(r.role, r.id)+`)`)
 	}
 	stmts = append(stmts,
-		`INSERT INTO server_account_databases VALUES ('dev', 'sales'), ('dev', 'hr'), ('clerk', 'sales')`)
+		`INSERT INTO server_account_databases VALUES ('dev', 'sales'), ('dev', 'hr'), ('clerk', 'sales'),
+			('clerk', '*'), ('clerk', 'gone'), ('odd', 'sales')`)
 	for _, stmt := range stmts {
 		_, err := db.ExecContext(ctx, stmt)
 		require.NoError(t, err, stmt)
@@ -98,10 +106,17 @@ func TestMigration_LegacyStoreMovesToRolesAndGrants(t *testing.T) {
 	assert.False(t, clerk.Active, "the active state is kept")
 	grants, err = store.ListAccountGrants(ctx, clerk.ID)
 	require.NoError(t, err)
-	require.Len(t, grants, 1)
+	require.Len(t, grants, 1, "a listed * and a database no longer registered are not migrated")
+	assert.Equal(t, "sales", grants[0].Database)
 	assert.Equal(t, LevelReadWrite, grants[0].Level)
 	assert.False(t, grants[0].Design, "user becomes read_write without design")
 	assert.True(t, grants[0].Export && grants[0].Import && grants[0].Paths.Client)
+
+	odd, err := store.GetServerAccountByName(ctx, "odd")
+	require.NoError(t, err)
+	grants, err = store.ListAccountGrants(ctx, odd.ID)
+	require.NoError(t, err)
+	assert.Empty(t, grants, "an unknown role gives no grant")
 
 	_, err = store.AuthenticateServerAccount(ctx, "Root", "legacy-pass-1")
 	require.NoError(t, err, "the password hash is kept")

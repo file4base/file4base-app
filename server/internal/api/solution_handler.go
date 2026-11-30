@@ -442,7 +442,9 @@ func (h *SolutionHandler) DeleteDatabase(w http.ResponseWriter, r *http.Request)
 	}
 
 	sess := currentSession(r)
-	authorized := sess.IsOwner() && sess.Database == name
+	// A full grant is not the drop: a server account drops a database as a
+	// server administrator only (docs/specs/server_access_model.md 2.3).
+	authorized := sess.IsOwner() && sess.Database == name && (sess.ServerAccount == "" || sess.SuperOwner)
 	if !authorized {
 		var creds DeleteDatabaseRequest
 		if r.Body != nil {
@@ -486,7 +488,12 @@ func (h *SolutionHandler) DeleteDatabase(w http.ResponseWriter, r *http.Request)
 
 	// Grants naming the database go before it is dropped: if that
 	// fails, the database stays, rather than its grants staying behind
-	// for a database created later under it.
+	// for a database created later under it. A drop that would be refused
+	// is refused first, so it removes no grant.
+	if err := h.dbMgr.CheckDroppable(name); err != nil {
+		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Database Deletion Error", err.Error())
+		return
+	}
 	if err := h.opts.ControlStore.RemoveDatabaseGrants(r.Context(), name); err != nil {
 		writeServerAccountsUnavailable(w, r)
 		return

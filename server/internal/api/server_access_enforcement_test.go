@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/file4base/file4base-app/server/internal/schema"
 )
 
 type grantSignIn struct {
@@ -37,7 +39,7 @@ func grantedSession(t *testing.T, s *serverToolsHarness, name string, grant map[
 	return reply
 }
 
-func notesTable(t *testing.T, s *serverToolsHarness) {
+func notesTable(t *testing.T, s *serverToolsHarness) string {
 	t.Helper()
 	var table struct {
 		ID string `json:"id"`
@@ -50,6 +52,7 @@ func notesTable(t *testing.T, s *serverToolsHarness) {
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	rec = s.do(http.MethodPost, "/api/v1/data/notes", s.aliceToken, map[string]string{"body": "seed"}, nil)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	return table.ID
 }
 
 func client(level string) map[string]interface{} {
@@ -89,6 +92,7 @@ func TestServerAccessEnforcement_LevelDecidesTheSession(t *testing.T) {
 		{http.MethodGet, "/api/v1/security/users"},
 		{http.MethodGet, "/api/v1/data-sources"},
 		{http.MethodGet, "/api/v1/solutions/export"},
+		{http.MethodGet, "/api/v1/transfer-schedules"},
 	} {
 		rec = s.do(c.method, c.path, ds.Token, nil, nil)
 		assert.Equal(t, http.StatusForbidden, rec.Code, c.method+" "+c.path)
@@ -99,6 +103,9 @@ func TestServerAccessEnforcement_LevelDecidesTheSession(t *testing.T) {
 	assert.True(t, full.Access.Design, "full implies design")
 	rec = s.do(http.MethodGet, "/api/v1/security/users", full.Token, nil, nil)
 	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	// Review finding: full is not the drop (spec 2.3).
+	rec = s.do(http.MethodDelete, "/api/v1/databases/"+s.aliceDB, full.Token, nil, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 
 	var who map[string]interface{}
 	rec = s.do(http.MethodGet, "/api/v1/auth/session", ro.Token, nil, &who)
@@ -164,4 +171,110 @@ func TestServerAccessEnforcement_PathAndNone(t *testing.T) {
 	}, &reply)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.False(t, reply.User.ServerAccount)
+}
+
+// Review finding: reading a layout needs no design grant, changing one does.
+func TestServerAccessEnforcement_LayoutsNeedDesignToChange(t *testing.T) {
+	s := newServerToolsHarness(t, true)
+	table := notesTable(t, s)
+	var layout struct {
+		ID string `json:"id"`
+	}
+	rec := s.do(http.MethodPost, "/api/v1/schemas/layouts", s.aliceToken, map[string]interface{}{
+		"name": "Notes Form", "table_occurrence_id": table, "definition": map[string]string{"theme": "default"},
+	}, &layout)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	path := "/api/v1/schemas/layouts/" + layout.ID
+	change := map[string]interface{}{"name": "Changed", "definition": map[string]string{"theme": "default"}}
+
+	ro := grantedSession(t, s, "reader", client("read_only"))
+	rec = s.do(http.MethodGet, path, ro.Token, nil, nil)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	rw := grantedSession(t, s, "writer", client("read_write"))
+	rec = s.do(http.MethodPut, path, rw.Token, change, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+	designer := client("read_write")
+	designer["design"] = true
+	ds := grantedSession(t, s, "designer", designer)
+	rec = s.do(http.MethodPut, path, ds.Token, change, nil)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
+// Review finding: a transfer's ends check export and import against the
+// grant, not against the privilege set of the role the grant maps to.
+func TestServerAccessEnforcement_TransfersUseTheGrant(t *testing.T) {
+	s := newServerToolsHarness(t, true)
+	notesTable(t, s)
+	var archive struct {
+		ID string `json:"id"`
+	}
+	rec := s.do(http.MethodPost, "/api/v1/schemas/tables", s.aliceToken, map[string]string{"display_name": "Archive", "custom_name": "archive"}, &archive)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	rec = s.do(http.MethodPost, "/api/v1/schemas/tables/"+archive.ID+"/columns", s.aliceToken, map[string]interface{}{
+		"name": "body", "display_name": "body", "field_type": "TEXT", "is_nullable": true,
+	}, nil)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var saved struct {
+		ID string `json:"id"`
+	}
+	rec = s.do(http.MethodPost, "/api/v1/transfers", s.aliceToken, map[string]interface{}{
+		"name": "Archive notes", "source": map[string]string{"table": "notes"}, "destination": map[string]string{"table": "archive"},
+		"mappings": []map[string]string{{"source_field": "body", "destination_field": "body"}},
+		"mode":     schema.TransferModeAdd,
+	}, &saved)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	run := "/api/v1/transfers/" + saved.ID + "/run"
+
+	// The database's role "user" holds bulk_export and bulk_import by
+	// default; the grant without them refuses the run.
+	plain := grantedSession(t, s, "plain", client("read_write"))
+	rec = s.do(http.MethodPost, run, plain.Token, nil, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+	both := client("read_write")
+	both["export"], both["import"] = true, true
+	mover := grantedSession(t, s, "mover", both)
+	rec = s.do(http.MethodPost, run, mover.Token, nil, nil)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
+// Review finding: full on the server administration database would let a
+// server account make a database owner there, who is a server
+// administrator. Without administer_server it applies as read_write with
+// design, so the database accounts stay out of reach.
+func TestServerAccessEnforcement_AdminDatabaseFullIsNotServerAdministration(t *testing.T) {
+	s := newServerToolsHarness(t, true)
+	createServerAccount(t, s, map[string]interface{}{"name": "everywhere", "password": "everywhere-pass-1", "role": "owner", "all_databases": true})
+	createServerAccount(t, s, map[string]interface{}{"name": "operator", "password": "operator-pass-1", "role": "owner", "all_databases": true, "super_owner": true})
+	login := func(name string) grantSignIn {
+		var reply grantSignIn
+		rec := s.do(http.MethodPost, "/api/v1/auth/login", "", map[string]string{
+			"database": s.adminDB, "username": name, "password": name + "-pass-1",
+		}, &reply)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		return reply
+	}
+
+	plain := login("everywhere")
+	assert.Equal(t, "admin", plain.User.Role)
+	assert.Equal(t, "read_write", plain.Access.Level)
+	rec := s.do(http.MethodPost, "/api/v1/security/users", plain.Token,
+		map[string]string{"username": "minted", "password": "minted-pass-1", "role": "owner"}, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	rec = s.do(http.MethodGet, "/api/v1/server/accounts", plain.Token, nil, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+	// Elsewhere the same grant is full.
+	var other grantSignIn
+	rec = s.do(http.MethodPost, "/api/v1/auth/login", "", map[string]string{
+		"database": s.aliceDB, "username": "everywhere", "password": "everywhere-pass-1",
+	}, &other)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "owner", other.User.Role)
+
+	admin := login("operator")
+	assert.Equal(t, "owner", admin.User.Role)
+	assert.Equal(t, "full", admin.Access.Level)
 }

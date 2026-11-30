@@ -49,15 +49,18 @@ const serverAccountsTable = `(
 
 // legacyGrantFor maps the role of an unreleased #189/#190 account to the
 // grant it becomes (spec 5). Export and import are granted because database
-// roles held every capability by default.
-func legacyGrantFor(role string) (level string, design bool) {
+// roles held every capability by default. A role the legacy versions never
+// wrote gives no grant (deny by default).
+func legacyGrantFor(role string) (level string, design bool, ok bool) {
 	switch role {
 	case "owner":
-		return LevelFull, true
+		return LevelFull, true, true
 	case "admin":
-		return LevelReadWrite, true
+		return LevelReadWrite, true, true
+	case "user":
+		return LevelReadWrite, false, true
 	default:
-		return LevelReadWrite, false
+		return "", false, false
 	}
 }
 
@@ -136,6 +139,7 @@ func (s *Store) migrateLegacyServerAccounts(ctx context.Context) error {
 		}
 	}
 
+	skipped := 0
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		stmts := []string{
 			`CREATE TABLE server_accounts_v2 ` + serverAccountsTable,
@@ -159,10 +163,23 @@ func (s *Store) migrateLegacyServerAccounts(ctx context.Context) error {
 					return err
 				}
 			}
-			level, design := legacyGrantFor(a.role)
-			targets := a.databases
+			level, design, ok := legacyGrantFor(a.role)
+			if !ok {
+				skipped++
+				continue
+			}
+			var targets []string
 			if a.allDBs {
-				targets = append([]string{AllDatabases}, targets...)
+				targets = append(targets, AllDatabases)
+			}
+			for _, db := range a.databases {
+				// Only a registered database: a listed "*" or a name no
+				// database has any more must not become a live grant.
+				if db == AllDatabases || checkGrantDatabase(ctx, tx, db) != nil {
+					skipped++
+					continue
+				}
+				targets = append(targets, db)
 			}
 			for _, db := range targets {
 				if _, err := tx.ExecContext(ctx, `
@@ -179,7 +196,8 @@ func (s *Store) migrateLegacyServerAccounts(ctx context.Context) error {
 	}
 	if len(keys) > 0 {
 		log.Printf("control store: %d server account(s) moved to server roles and grants (super-owner became administer_server; "+
-			"the role became a grant with export and import, which a database's role privileges no longer restrict)", len(keys))
+			"the role became a grant with export and import, which a database's role privileges no longer restrict); "+
+			"%d entr(ies) with an unknown role or an unregistered database were not migrated", len(keys), skipped)
 	}
 	return nil
 }

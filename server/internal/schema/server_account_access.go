@@ -38,3 +38,17 @@ func mirrorAccess(ctx context.Context, userID string) string {
 	}
 	return AccessNone
 }
+
+// ServerGrantAllows reports whether a server-account session holds a
+// capability: bulk_export and bulk_import come from its grant's export and
+// import, never from the database's privilege sets, and fmrest, which is
+// the reserved paths.data_api, is never held.
+func ServerGrantAllows(export, imports bool, capability string) bool {
+	switch capability {
+	case CapabilityBulkExport:
+		return export
+	case CapabilityBulkImport:
+		return imports
+	}
+	return false
+}
