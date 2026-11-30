@@ -451,7 +451,7 @@ nobody ever sees the database engine.
 |---|---|---|---|
 | **Server administrator** | Server account with `administer_server`. The first one is created at first run (6.2). | Everything in the console: solutions, backups, accounts and grants, access paths, configuration, monitoring. | Read records without a grant. Server roles give no data access (1.5), but an administrator can grant access to themselves, and that grant is audited. |
 | **Delegated administrator** | Server account with some of `manage_solutions`, `manage_backups`, `manage_accounts`, `view_monitoring`. | Only the console sections of their roles. | Hand out more than they hold (2.2). |
-| **Solution administrator** (the developer of one solution) | A `full` grant on that database and `none` on `*`, or a database account with a Full Access privilege set, as in FileMaker. | Everything inside that solution: design, its database accounts and privilege sets, export and import, the solution export. | See or reach any other solution. The console. Dropping the database, server backups and restores. |
+| **Solution administrator** (the developer of one solution) | A `full` grant on that database and `none` on `*`, or a database account with a Full Access privilege set, as in FileMaker. | Everything inside that solution: design, its database accounts and privilege sets, export and import, the solution export. | See or reach any other solution. The console. Dropping the database, server backups and restores, engine maintenance. |
 | **User of an application** | A database account (migrated from FileMaker, or created in Manage Security), or a server account with `read_write` or `read_only` and `client`. | Work in the solution through its layouts and scripts, within its privilege set or grant. | Design. The console. Creating a database (public creation is off by default, #202). |
 | **Integration** (another system) | A dedicated account with `paths.data_api` or `paths.odata` and nothing else. | Read or write through that path only, within its level. | Sign in to the client. Phase A reserves these paths (3.5). |
 
@@ -518,7 +518,7 @@ FileMaker, without anyone redesigning its security:
 | Restore over a database | `manage_backups` or `administer_server`. The database is closed during the restore. | Console |
 | Download a backup archive | `manage_backups`, and also `full` on that database, since an archive holds every table (2.2) | Console |
 | Export the solution (design, or design and data) | `full` on that database | Client, for that solution |
-| Verify and optimize the solution | `manage_solutions` (2.2), or `full` on that database for that one solution | Console, or the client for that solution |
+| Verify a database, refresh the engine's statistics (today's "Database Maintenance & Optimizer") | `manage_solutions` (2.2), or a maintenance schedule (#243) | Console |
 | Export records | The grant's `export`, within the user's access | Client |
 
 Backups stay server work for the same reasons as in FileMaker Server:
@@ -531,6 +531,13 @@ Backups stay server work for the same reasons as in FileMaker Server:
 A solution administrator therefore exports their solution, but does not run or
 restore server backups.
 
+Engine maintenance is server work too. Verifying a database and refreshing
+the engine's statistics (`VACUUM ANALYZE`, `ANALYZE TABLE`, `PRAGMA optimize`)
+names the engine, which users never see, and FileMaker Pro has no equivalent:
+FileMaker Server verifies databases from its Admin Console. These actions
+therefore run on a schedule or from the console, and the client's "Database
+Maintenance & Optimizer" panel goes once the console has them.
+
 ### 6.6 Engines
 
 The access decision is the same on every engine. It is taken from the control
@@ -538,9 +545,9 @@ store (1.1), which is SQLite owned by the server whatever engine holds the
 solutions. Database-engine roles and row-level security, when they come, are
 derived from it and never decide by themselves (open question 6).
 
-**Known gap.** Today server accounts sign in to PostgreSQL databases only
-(`server_account_login.go`). On MariaDB and SQLite the database's own accounts
-answer. Nothing in this model depends on the engine, so that check should go.
+Server accounts therefore work on every supported engine. Today's check that
+limits their sign-in to PostgreSQL databases (`server_account_login.go`) comes
+from the first implementation and is being removed.
 
 ## 7. UI notes
 
