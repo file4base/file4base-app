@@ -1018,6 +1018,13 @@ func AnalyzeAndConvert(req MigrationRequest) (*ConvertedSolution, error) {
 	for _, it := range applyLayoutAccess(bundle.Users, setOfAccount, privilegeLayoutAccess(root, layoutIDBySource)) {
 		addReportItem(report, it)
 	}
+	recordItems := recordPrivilegesUnknownItems(setsByRole)
+	if restrictions, listed := privilegeRecordRestrictions(root); listed {
+		recordItems = recordPrivilegeItems(bundle.Users, setOfAccount, restrictions)
+	}
+	for _, it := range recordItems {
+		addReportItem(report, it)
+	}
 	grants, grantItems := fmrestGrants(root, setsByRole)
 	for _, it := range grantItems {
 		addReportItem(report, it)
