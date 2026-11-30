@@ -437,7 +437,112 @@ API-only account in FileMaker) is created inactive and reported, rather than
 gaining client sign-in. The import also reports a name already used by a
 server account that reaches the database (`name_collision`).
 
-## 6. UI notes
+## 6. Who does what
+
+This section puts sections 1 to 5 into workflows: who sets up a server, who
+builds a solution, who only uses one, who migrates FileMaker files and who
+backs up what. The reference is FileMaker Server: the person who administers
+the server and the people who work in a file are different accounts, and
+nobody ever sees the database engine.
+
+### 6.1 People
+
+| Person | Account | Can | Cannot |
+|---|---|---|---|
+| **Server administrator** | Server account with `administer_server`. The first one is created at first run (6.2). | Everything in the console: solutions, backups, accounts and grants, access paths, configuration, monitoring. | Read records without a grant. Server roles give no data access (1.5), but an administrator can grant access to themselves, and that grant is audited. |
+| **Delegated administrator** | Server account with some of `manage_solutions`, `manage_backups`, `manage_accounts`, `view_monitoring`. | Only the console sections of their roles. | Hand out more than they hold (2.2). |
+| **Solution administrator** (the developer of one solution) | A `full` grant on that database and `none` on `*`, or a database account with a Full Access privilege set, as in FileMaker. | Everything inside that solution: design, its database accounts and privilege sets, export and import, the solution export. | See or reach any other solution. The console. Dropping the database, server backups and restores. |
+| **User of an application** | A database account (migrated from FileMaker, or created in Manage Security), or a server account with `read_write` or `read_only` and `client`. | Work in the solution through its layouts and scripts, within its privilege set or grant. | Design. The console. Creating a database (public creation is off by default, #202). |
+| **Integration** (another system) | A dedicated account with `paths.data_api` or `paths.odata` and nothing else. | Read or write through that path only, within its level. | Sign in to the client. Phase A reserves these paths (3.5). |
+
+Every new account starts with no roles and no grants (1.4). A person who only
+uses an application can therefore not change a setting by mistake: nothing in
+their session offers one.
+
+### 6.2 Setting up a server
+
+1. **Install.** No one chooses or types a database engine setting.
+   - Compose refuses to start without a database password, and the README
+     generates one with one command (#202).
+   - The database is never published outside the Docker network.
+   - PostgreSQL, MariaDB or SQLite is chosen once, by the compose file or
+     `DATABASE_URL`, and never appears in the UI.
+2. **First run.** The API prints a one-time setup code in its log. The
+   console's first page asks for that code, then creates the first
+   `administer_server` account (#200). This is the console's only page that
+   needs no sign-in. Once that account has signed in, the legacy sources of
+   server administration stop working (section 5, cutover).
+   - Until the console ships, the #239 setup code plays the same role for the
+     reserved bootstrap database names.
+3. **Day to day.** Administrators sign in to the console with their server
+   account. Nobody signs in to a solution to administer the server.
+
+### 6.3 Creating a solution
+
+A `manage_solutions` holder (or `administer_server`) creates it by name only.
+There is no engine setting and nothing is downloaded. The creator gets a `full`
+grant on it and nothing more (2.2). The administrator then either:
+
+- grants other server accounts access to it, or
+- gives a solution administrator `full`, who creates the database accounts and
+  privilege sets inside the solution, as in FileMaker.
+
+### 6.4 Migrating FileMaker files
+
+The goal is that a migrated solution behaves for its users as it did in
+FileMaker, without anyone redesigning its security:
+
+1. **Who.** A `manage_solutions` holder or `administer_server` runs the
+   migration, from the console once it exists, as a FileMaker Server
+   administrator uploads a file.
+2. **Accounts.** Each file account becomes a database account of that solution,
+   and each privilege set an object of its own that the accounts point to
+   (#213, #246). Users keep their names and their privilege sets.
+3. **Passwords.** FileMaker does not export them, so those accounts arrive
+   inactive, "pending a password" (#207). The administrator sets or resets them.
+4. **Not carried over yet.** A privilege set that restricts what File4Base
+   does not enforce yet (for example record- or field-level access, #233)
+   produces a `manual_action_required` item that names its accounts (#252). An
+   API-only file account is created inactive and reported (section 5).
+5. **Name collisions.** A server account that reaches the database under the
+   same name is reported (`name_collision`) and never merged (1.2).
+6. **Afterwards.** Moving people from file accounts to server accounts is
+   optional. The table in section 5 gives the vocabulary for it. A company that
+   keeps its file accounts loses nothing.
+
+### 6.5 Backups and restores
+
+| Action | Who | Where |
+|---|---|---|
+| Server backups: schedules, retention, run now, every database | `manage_backups` or `administer_server` | Console |
+| Restore over a database | `manage_backups` or `administer_server`. The database is closed during the restore. | Console |
+| Download a backup archive | `manage_backups`, and also `full` on that database, since an archive holds every table (2.2) | Console |
+| Export the solution (design, or design and data) | `full` on that database | Client, for that solution |
+| Verify and optimize the solution | `manage_solutions` (2.2), or `full` on that database for that one solution | Console, or the client for that solution |
+| Export records | The grant's `export`, within the user's access | Client |
+
+Backups stay server work for the same reasons as in FileMaker Server:
+
+- they must work when the solution is closed, damaged or being restored;
+- they must work when no solution exists yet;
+- they must work while the restore closes the very solution the administrator
+  would otherwise be signed into.
+
+A solution administrator therefore exports their solution, but does not run or
+restore server backups.
+
+### 6.6 Engines
+
+The access decision is the same on every engine. It is taken from the control
+store (1.1), which is SQLite owned by the server whatever engine holds the
+solutions. Database-engine roles and row-level security, when they come, are
+derived from it and never decide by themselves (open question 6).
+
+**Known gap.** Today server accounts sign in to PostgreSQL databases only
+(`server_account_login.go`). On MariaDB and SQLite the database's own accounts
+answer. Nothing in this model depends on the engine, so that check should go.
+
+## 7. UI notes
 
 Wording follows what a FileMaker administrator expects, in File4Base's own
 words and layout: *access level*, *access paths*, *server roles*,
@@ -461,7 +566,7 @@ FileMaker screens, labels or help text are copied.
   `GET /access-model`); a non-`none` default says it reaches solutions
   created later.
 
-## 7. Open questions for Mario
+## 8. Open questions for Mario
 
 1. Whole-row replacement of `*` by a named grant (2.4), or per-field
    inheritance?
