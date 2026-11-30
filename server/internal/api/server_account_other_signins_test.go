@@ -20,7 +20,6 @@ import (
 // sign-in refuse the name too, rather than sign in the database account of
 // that name in its place. Elsewhere the database account signs in as before.
 func TestServerAccountName_OtherSignInsRefuseTheDatabaseAccount(t *testing.T) {
-	requireServerAccountSignIn(t)
 	shop := uniqueDB("shop")
 	s := newServerToolsHarnessWith(t, true, func(o *api.Options) {
 		o.DataAPI = &fmdapi.Config{Databases: []fmdapi.DatabaseAlias{{Name: shop, Database: shop}}}

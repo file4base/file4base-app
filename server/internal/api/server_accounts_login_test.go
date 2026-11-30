@@ -10,19 +10,7 @@ import (
 
 	"github.com/file4base/file4base-app/server/internal/api"
 	"github.com/file4base/file4base-app/server/internal/auth"
-	"github.com/file4base/file4base-app/server/internal/dbal"
-	"github.com/file4base/file4base-app/server/internal/testdb"
 )
-
-// requireServerAccountSignIn skips a test of the server-account sign-in on an
-// engine it does not support yet: server accounts sign in to PostgreSQL
-// databases only, and CI runs the whole suite on MariaDB too (#217).
-func requireServerAccountSignIn(t *testing.T) {
-	t.Helper()
-	if testdb.Engine() != dbal.EnginePostgres {
-		t.Skip("server accounts sign in to PostgreSQL databases only")
-	}
-}
 
 type signInReply struct {
 	Token    string `json:"token"`
@@ -45,7 +33,6 @@ func signIn(t *testing.T, s *serverToolsHarness, database, username, password st
 }
 
 func TestServerAccountLogin_SignsInToReachedDatabasesOnly(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "Clerk", "password": "clerk-pass-1", "databases": []string{s.aliceDB},
@@ -72,7 +59,6 @@ func TestServerAccountLogin_SignsInToReachedDatabasesOnly(t *testing.T) {
 }
 
 func TestServerAccountLogin_LeftoverRowNeverTakesThePassword(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "clerk", "password": "clerk-pass-1", "databases": []string{s.aliceDB},
@@ -90,7 +76,6 @@ func TestServerAccountLogin_LeftoverRowNeverTakesThePassword(t *testing.T) {
 }
 
 func TestServerAccountLogin_SessionEndsWithAccountChanges(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "clerk", "password": "clerk-pass-1", "databases": []string{s.aliceDB},
@@ -135,7 +120,6 @@ func TestServerAccountLogin_SessionEndsWithAccountChanges(t *testing.T) {
 }
 
 func TestServerAccountLogin_NameUsedByDatabaseAccountIsRefused(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	// bob is a database account of bobDB, so a server account of that name
 	// cannot be signed in there without merging the two.
@@ -147,7 +131,6 @@ func TestServerAccountLogin_NameUsedByDatabaseAccountIsRefused(t *testing.T) {
 }
 
 func TestServerAccountLogin_SuperOwnerAccountReachesServerTools(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "root3", "password": "root3-pass-1", "super_owner": true, "all_databases": true,
@@ -164,7 +147,6 @@ func TestServerAccountLogin_SuperOwnerAccountReachesServerTools(t *testing.T) {
 // change is undone, and removing a database from the account's scope ends
 // the session there at once.
 func TestServerAccountLogin_UndoneChangesDoNotReviveTokens(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "clerk", "password": "clerk-pass-1", "databases": []string{s.aliceDB},
@@ -207,7 +189,6 @@ func TestServerAccountLogin_UndoneChangesDoNotReviveTokens(t *testing.T) {
 // #190, finding 3: a database dropped and created again under its name is
 // not reached by the old database's server accounts.
 func TestServerAccountLogin_RecreatedDatabaseIsNotReached(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "clerk", "password": "clerk-pass-1", "role": "owner", "databases": []string{s.aliceDB, s.bobDB},
@@ -233,7 +214,6 @@ func TestServerAccountLogin_RecreatedDatabaseIsNotReached(t *testing.T) {
 // database. A server account bob scoped to aliceDB leaves the database
 // account bob of bobDB as it was.
 func TestServerAccountLogin_ScopedNameDoesNotLockOutOtherDatabases(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "bob", "password": "server-bob-1", "databases": []string{s.aliceDB},
@@ -250,27 +230,9 @@ func TestServerAccountLogin_ScopedNameDoesNotLockOutOtherDatabases(t *testing.T)
 	assert.True(t, reply.User.ServerAccount, "where it reaches, the name is the server account")
 }
 
-// On an engine server accounts do not sign in to yet, a server account
-// reaching every database leaves the database accounts of its name alone.
-func TestServerAccountLogin_OtherEnginesKeepTheirAccounts(t *testing.T) {
-	if testdb.Engine() == dbal.EnginePostgres {
-		t.Skip("server accounts sign in to PostgreSQL databases")
-	}
-	s := newServerToolsHarness(t, true)
-	createServerAccount(t, s, map[string]interface{}{
-		"name": "alice", "password": "server-alice-1", "all_databases": true,
-	})
-	code, reply := signIn(t, s, s.aliceDB, "alice", "alice-pass-1")
-	require.Equal(t, http.StatusOK, code)
-	assert.False(t, reply.User.ServerAccount)
-	code, _ = signIn(t, s, s.aliceDB, "alice", "server-alice-1")
-	assert.Equal(t, http.StatusUnauthorized, code)
-}
-
 // #190, point 4: a server account's failed sign-ins count once for the whole
 // server, by name and client address, not once per database it reaches.
 func TestServerAccountLogin_ThrottleIsServerWide(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarnessWith(t, true, func(o *api.Options) {
 		o.LoginThrottle = auth.NewLoginThrottle(3, time.Hour, time.Hour)
 	})

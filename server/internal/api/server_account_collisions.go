@@ -33,8 +33,7 @@ func newNameCollision(database, name string) nameCollision {
 }
 
 // serverAccountCollisions lists the databases a server account reaches where
-// a database account has its name. Only PostgreSQL databases count, the only
-// ones server accounts sign in to. A database that cannot be read is left
+// a database account has its name. A database that cannot be read is left
 // out: the sign-in still refuses the collision there.
 func serverAccountCollisions(ctx context.Context, mgr *dbal.MultiDatabaseManager, store *control.Store, acc *control.ServerAccount) []nameCollision {
 	if mgr == nil || store == nil || acc == nil {
@@ -51,7 +50,7 @@ func serverAccountCollisions(ctx context.Context, mgr *dbal.MultiDatabaseManager
 			continue
 		}
 		driver, err := mgr.DriverFor(ctx, p.Database)
-		if err != nil || driver.Dialect().Engine() != dbal.EnginePostgres {
+		if err != nil {
 			continue
 		}
 		svc := schema.NewService(driver)
@@ -70,7 +69,7 @@ func serverAccountCollisions(ctx context.Context, mgr *dbal.MultiDatabaseManager
 // warning. An unreadable control store gives no warning: the sign-in fails
 // closed there anyway.
 func databaseAccountCollision(ctx context.Context, store *control.Store, driver dbal.DatabaseDriver, database, name string) *nameCollision {
-	if store == nil || driver == nil || driver.Dialect().Engine() != dbal.EnginePostgres || strings.Contains(name, "@") {
+	if store == nil || driver == nil || strings.Contains(name, "@") {
 		return nil
 	}
 	reaches, err := store.ServerAccountReaches(ctx, strings.TrimSpace(name), database)

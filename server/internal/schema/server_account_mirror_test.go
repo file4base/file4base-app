@@ -89,9 +89,6 @@ func TestServerAccountMirror_NeverAuthenticates(t *testing.T) {
 // Each sign-in puts the mirror row back to an identity: the password marker,
 // the neutral role, no super-owner flag and no second factor.
 func TestServerAccountMirror_RefreshNeutralizesTheRow(t *testing.T) {
-	if testdb.Engine() != dbal.EnginePostgres {
-		t.Skip("server accounts sign in to PostgreSQL databases only")
-	}
 	svc, driver := mirrorTestService(t)
 	ctx := context.Background()
 
@@ -100,7 +97,7 @@ func TestServerAccountMirror_RefreshNeutralizesTheRow(t *testing.T) {
 	id, err := svc.EnsureServerAccountMirror(ctx, accountID, name)
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		_, _ = driver.DB().ExecContext(context.Background(), `DELETE FROM sys_users WHERE id = $1`, id)
+		_, _ = driver.DB().ExecContext(context.Background(), rebindMirror(`DELETE FROM sys_users WHERE id = $1`), id)
 	})
 
 	type row struct {
@@ -109,19 +106,19 @@ func TestServerAccountMirror_RefreshNeutralizesTheRow(t *testing.T) {
 	}
 	read := func() row {
 		var r row
-		require.NoError(t, driver.DB().QueryRowContext(ctx, `
+		require.NoError(t, driver.DB().QueryRowContext(ctx, rebindMirror(`
 			SELECT password_hash, role, COALESCE(mfa_secret, ''), is_active, super_owner, mfa_enabled, password_pending
-			FROM sys_users WHERE id = $1`, id).
+			FROM sys_users WHERE id = $1`), id).
 			Scan(&r.hash, &r.role, &r.secret, &r.active, &r.super, &r.mfa, &r.pending))
 		return r
 	}
 	neutral := row{hash: "!server-account", role: "user", active: true}
 	assert.Equal(t, neutral, read())
 
-	_, err = driver.DB().ExecContext(ctx, `
+	_, err = driver.DB().ExecContext(ctx, rebindMirror(`
 		UPDATE sys_users SET password_hash = 'x', role = 'owner', super_owner = TRUE,
 			mfa_enabled = TRUE, mfa_secret = 'ABCDEF', password_pending = TRUE, is_active = FALSE
-		WHERE id = $1`, id)
+		WHERE id = $1`), id)
 	require.NoError(t, err)
 
 	again, err := svc.EnsureServerAccountMirror(ctx, accountID, name)
@@ -135,9 +132,6 @@ func TestServerAccountMirror_RefreshNeutralizesTheRow(t *testing.T) {
 // is retired under its id instead of being taken over (#190, 3). A database
 // account of the name is never taken over either.
 func TestServerAccountMirror_RecreatedAccountGetsANewRow(t *testing.T) {
-	if testdb.Engine() != dbal.EnginePostgres {
-		t.Skip("server accounts sign in to PostgreSQL databases only")
-	}
 	svc, driver := mirrorTestService(t)
 	ctx := context.Background()
 	name := fmt.Sprintf("srvagain_%d", uniqueTestStamp())
@@ -147,18 +141,18 @@ func TestServerAccountMirror_RecreatedAccountGetsANewRow(t *testing.T) {
 	second, err := svc.EnsureServerAccountMirror(ctx, testAccountID(), strings.ToUpper(name))
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		_, _ = driver.DB().ExecContext(context.Background(), `DELETE FROM sys_users WHERE id IN ($1, $2)`, first, second)
+		_, _ = driver.DB().ExecContext(context.Background(), rebindMirror(`DELETE FROM sys_users WHERE id IN ($1, $2)`), first, second)
 	})
 	require.NotEqual(t, first, second)
 
 	var username string
 	var active bool
 	require.NoError(t, driver.DB().QueryRowContext(ctx,
-		`SELECT username, is_active FROM sys_users WHERE id = $1`, first).Scan(&username, &active))
+		rebindMirror(`SELECT username, is_active FROM sys_users WHERE id = $1`), first).Scan(&username, &active))
 	assert.Equal(t, first, username, "the old row is retired under its id")
 	assert.False(t, active)
 	require.NoError(t, driver.DB().QueryRowContext(ctx,
-		`SELECT username FROM sys_users WHERE id = $1`, second).Scan(&username))
+		rebindMirror(`SELECT username FROM sys_users WHERE id = $1`), second).Scan(&username))
 	assert.Equal(t, strings.ToUpper(name), username)
 
 	// A database account of the name is never merged.
@@ -166,20 +160,18 @@ func TestServerAccountMirror_RecreatedAccountGetsANewRow(t *testing.T) {
 	_, err = svc.CreateUser(ctx, classic, "classic-pass-1", "user")
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		_, _ = driver.DB().ExecContext(context.Background(), `DELETE FROM sys_users WHERE username = $1`, classic)
+		_, _ = driver.DB().ExecContext(context.Background(), rebindMirror(`DELETE FROM sys_users WHERE username = $1`), classic)
 	})
 	_, err = svc.EnsureServerAccountMirror(ctx, testAccountID(), classic)
 	assert.ErrorIs(t, err, schema.ErrServerAccountNameTaken)
 }
 
-// Fable review: sys_users.username is unique in its letter case only, so a
-// server account's row bob and a database account Bob can both exist. The
+// Fable review: on PostgreSQL sys_users.username is unique in its letter
+// case only, so a server account's row bob and a database account Bob can
+// both exist. The
 // database account still signs in, and still takes the name from the
 // server account, whichever row the database returns first.
 func TestServerAccountMirror_DatabaseAccountInAnotherCaseWins(t *testing.T) {
-	if testdb.Engine() != dbal.EnginePostgres {
-		t.Skip("server accounts sign in to PostgreSQL databases only")
-	}
 	svc, driver := mirrorTestService(t)
 	ctx := context.Background()
 	name := fmt.Sprintf("srvcase_%d", uniqueTestStamp())
@@ -188,9 +180,16 @@ func TestServerAccountMirror_DatabaseAccountInAnotherCaseWins(t *testing.T) {
 	mirror, err := svc.EnsureServerAccountMirror(ctx, accountID, name)
 	require.NoError(t, err)
 	classic, err := svc.CreateUser(ctx, strings.ToUpper(name), "classic-pass-1", "user")
+	if testdb.Engine() == dbal.EngineMariaDB {
+		// MariaDB compares usernames without case, so the two rows cannot
+		// both exist: the database account is refused, and nothing merges.
+		require.Error(t, err)
+		_, _ = driver.DB().ExecContext(context.Background(), rebindMirror(`DELETE FROM sys_users WHERE id = $1`), mirror)
+		return
+	}
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		_, _ = driver.DB().ExecContext(context.Background(), `DELETE FROM sys_users WHERE id IN ($1, $2)`, mirror, classic.ID)
+		_, _ = driver.DB().ExecContext(context.Background(), rebindMirror(`DELETE FROM sys_users WHERE id IN ($1, $2)`), mirror, classic.ID)
 	})
 
 	user, err := svc.Authenticate(ctx, name, "classic-pass-1")

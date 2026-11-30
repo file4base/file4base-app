@@ -362,7 +362,7 @@ func (h *SecurityHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	isServer, err := h.takesServerAccountPath(r.Context(), req.Username, dbName, driver)
+	isServer, err := h.takesServerAccountPath(r.Context(), req.Username, dbName)
 	if err != nil {
 		writeServerAccountsUnavailable(w, r)
 		return

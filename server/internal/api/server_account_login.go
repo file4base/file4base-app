@@ -16,23 +16,20 @@ import (
 )
 
 // takesServerAccountPath reports whether a sign-in to database goes through
-// the server accounts: only when a server account of the name reaches it, on
-// an engine server accounts sign in to. Anywhere else the name is a database
+// the server accounts: only when a server account of the name reaches it,
+// on any engine. Anywhere else the name is a database
 // account name like any other, so a server account bob scoped to one
 // database does not lock out the database account bob of another. A name
 // with "@" is a directory account and never one of these. A failed read of
 // the control store is an error, never "not a server account": the caller
 // refuses the sign-in rather than check the name against the database's own
 // accounts.
-func (h *SecurityHandler) takesServerAccountPath(ctx context.Context, username, database string, driver dbal.DatabaseDriver) (bool, error) {
-	return takesServerAccountPath(ctx, h.controlStore, username, database, driver)
+func (h *SecurityHandler) takesServerAccountPath(ctx context.Context, username, database string) (bool, error) {
+	return takesServerAccountPath(ctx, h.controlStore, username, database)
 }
 
-func takesServerAccountPath(ctx context.Context, store *control.Store, username, database string, driver dbal.DatabaseDriver) (bool, error) {
+func takesServerAccountPath(ctx context.Context, store *control.Store, username, database string) (bool, error) {
 	if store == nil || strings.Contains(username, "@") {
-		return false, nil
-	}
-	if driver.Dialect().Engine() != dbal.EnginePostgres {
 		return false, nil
 	}
 	return store.ServerAccountReaches(ctx, username, database)
@@ -104,12 +101,6 @@ func (h *SecurityHandler) signInServerAccount(w http.ResponseWriter, r *http.Req
 		h.throttle.Succeed(throttleKey)
 		writeCodedProblem(w, r, http.StatusForbidden, "Access Path Denied",
 			"this server account's grant on the database does not include the File4Base client", codeAccessPathDenied)
-		return
-	}
-
-	if driver.Dialect().Engine() != dbal.EnginePostgres {
-		telemetry.WriteProblem(w, r, http.StatusUnprocessableEntity, "Validation Failed",
-			"server accounts sign in to PostgreSQL databases only")
 		return
 	}
 

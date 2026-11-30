@@ -32,7 +32,6 @@ func (w withWarnings) databases() []string {
 // rescoping the server account warns for each database it reaches where the
 // name is taken, and the sign-in there answers 409 name_collision.
 func TestServerAccountCollisions_WarnedAtServerAccountCreation(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 
 	id := createServerAccount(t, s, map[string]interface{}{"name": "Bob", "password": "server-bob-1"})
@@ -78,7 +77,6 @@ func TestServerAccountCollisions_WarnedAtServerAccountCreation(t *testing.T) {
 // The same, from the other side: a database account created with the name of
 // a server account that reaches the database is created, with a warning.
 func TestServerAccountCollisions_WarnedAtDatabaseAccountCreation(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "clerk", "password": "clerk-pass-1", "databases": []string{s.aliceDB},
@@ -102,7 +100,6 @@ func TestServerAccountCollisions_WarnedAtDatabaseAccountCreation(t *testing.T) {
 // and a server account's row is neither exported nor merged with a file's
 // account.
 func TestServerAccountCollisions_WarnedAtImport(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	// bobDB's file holds the database account bob.
 	rec := s.do(http.MethodPost, "/api/v1/solutions/export", s.bobToken, map[string]interface{}{}, nil)

@@ -92,7 +92,7 @@ func (h *SecurityHandler) openSolution(ctx context.Context, name string) (string
 // that account's own lockout, and links the session on success.
 func (h *SecurityHandler) link(r *http.Request, group, database, username, password, totp string) linkAttempt {
 	ctx := r.Context()
-	database, driver, svc, status := h.openSolution(ctx, database)
+	database, _, svc, status := h.openSolution(ctx, database)
 	if status != "" {
 		return linkAttempt{status: status}
 	}
@@ -103,7 +103,7 @@ func (h *SecurityHandler) link(r *http.Request, group, database, username, passw
 	// Server accounts cannot link yet. Where a server account of the name
 	// reaches the solution, the name is the server account's there: the
 	// database account of that name is not signed in instead.
-	if isServer, err := h.takesServerAccountPath(ctx, username, database, driver); err != nil {
+	if isServer, err := h.takesServerAccountPath(ctx, username, database); err != nil {
 		return linkAttempt{status: linkRefused, err: errServerAccountsUnavailable}
 	} else if isServer {
 		return linkAttempt{status: linkRefused, err: errServerAccountCannotLink}

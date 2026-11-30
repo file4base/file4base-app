@@ -13,7 +13,6 @@ import (
 // account that is an owner there, but not a super-owner, gets no server
 // authority from it, as its sign-in already gives it no super-owner flag.
 func TestServerAccount_OwnerOfTheAdminDatabaseIsNotServerAdmin(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "ops", "password": "ops-pass-1", "role": "owner", "databases": []string{s.adminDB},

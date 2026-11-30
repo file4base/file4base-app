@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/file4base/file4base-app/server/internal/auth"
-	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/schema"
 )
 
@@ -89,7 +88,7 @@ func (h *Handler) login(w http.ResponseWriter, req *request) {
 		writeError(w, engineError("-1"))
 		return
 	}
-	if h.deps.ServerAccounts != nil && !strings.Contains(username, "@") && driver.Dialect().Engine() == dbal.EnginePostgres {
+	if h.deps.ServerAccounts != nil && !strings.Contains(username, "@") {
 		reaches, err := h.deps.ServerAccounts.ServerAccountReaches(ctx, username, database)
 		if err != nil {
 			writeError(w, engineError("-1"))

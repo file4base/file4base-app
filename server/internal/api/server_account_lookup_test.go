@@ -18,7 +18,6 @@ import (
 // accounts do not sign in to, the answer does not depend on the control
 // store, which is not read.
 func TestServerAccountLookup_FailsClosed(t *testing.T) {
-	requireServerAccountSignIn(t)
 	store, err := control.NewStore(filepath.Join(t.TempDir(), "control.db"))
 	require.NoError(t, err)
 	s := newServerToolsHarnessWith(t, true, func(o *api.Options) { o.ControlStore = store })

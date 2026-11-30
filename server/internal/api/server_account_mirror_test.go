@@ -47,7 +47,6 @@ func (s *serverToolsHarness) forgeMirrorPassword(database, id, password string) 
 // solution, nor the credentials that authorize dropping the database, nor the
 // database-account sign-in once the server account is gone.
 func TestServerAccountMirror_DatabaseOwnerCannotBecomeSuperOwner(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "root3", "password": "root3-pass-1", "super_owner": true, "all_databases": true,
@@ -101,7 +100,6 @@ func TestServerAccountMirror_DatabaseOwnerCannotBecomeSuperOwner(t *testing.T) {
 // the database. The account cannot set itself a password the control store
 // knows nothing of, so deleting it leaves nothing that signs in.
 func TestServerAccountMirror_SecurityChangesAreRefused(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "clerk", "password": "clerk-pass-1", "databases": []string{s.aliceDB},
@@ -164,7 +162,6 @@ func TestServerAccountMirror_SecurityChangesAreRefused(t *testing.T) {
 // is another account in each database: another row, so none of the old
 // row's per-database objects.
 func TestServerAccountMirror_RecreatedAccountIsAnotherIdentity(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	body := map[string]interface{}{"name": "clerk", "password": "clerk-pass-1", "databases": []string{s.aliceDB}}
 	createServerAccount(t, s, body)

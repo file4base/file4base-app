@@ -459,7 +459,7 @@ func (h *SolutionHandler) DeleteDatabase(w http.ResponseWriter, r *http.Request)
 				// The name of a server account that reaches the database is
 				// the server account's there: the database account of that
 				// name does not authorise the drop.
-				isServer, lookupErr := takesServerAccountPath(r.Context(), h.opts.ControlStore, creds.Username, name, driver)
+				isServer, lookupErr := takesServerAccountPath(r.Context(), h.opts.ControlStore, creds.Username, name)
 				if lookupErr != nil {
 					writeServerAccountsUnavailable(w, r)
 					return
