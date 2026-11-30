@@ -556,6 +556,15 @@ words and layout: *access level*, *access paths*, *server roles*,
 *All solutions (default)*, *database accounts* vs *server accounts*. No
 FileMaker screens, labels or help text are copied.
 
+Two mockups show the target, including fields that phase A reserves (3.5):
+
+![Account page: server roles and solution access](../../assets/mockups/access-account-page.png)
+
+![Access overview: accounts against solutions](../../assets/mockups/access-overview.png)
+
+The overview mockup has 6 solutions, so it puts accounts as rows. With about
+50 solutions, the console turns it around, as the list below says.
+
 - **Account page**: server roles as checkboxes, then the solution table:
   *All solutions (default)* first, then overrides, a *show all solutions*
   toggle and search. Columns follow 2.3 (*No access / Read only / Read & write
