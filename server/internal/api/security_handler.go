@@ -285,21 +285,25 @@ func (h *SecurityHandler) RegisterRoutes(r chi.Router) {
 
 	r.Route("/api/v1/security", func(r chi.Router) {
 		r.Use(RequireSession)
-		r.With(RequireAdmin).Get("/users", h.ListUsers)
-		r.With(RequireAdmin).Post("/users", h.CreateUser)
-		r.Put("/users/{id}", h.UpdateUser) // admins, or a user changing their own password
+		// Database accounts and privilege sets: a server account needs a
+		// full grant, even where a route lets admins through (spec 3.2).
+		// On its own row it reaches the handler, which refuses the row.
+		full, fullOrSelf := RequireFullAccess, requireFullAccessUnlessSelf
+		r.With(RequireAdmin, full).Get("/users", h.ListUsers)
+		r.With(RequireAdmin, full).Post("/users", h.CreateUser)
+		r.With(fullOrSelf).Put("/users/{id}", h.UpdateUser) // admins, or a user changing their own password
 		// Super-ownership is a server-wide privilege, so only a super-owner may
 		// grant or revoke it (never a mere database owner or admin).
 		r.With(RequireSuperOwner).Put("/users/{id}/super-owner", h.SetSuperOwner)
-		r.With(RequireAdmin).Delete("/users/{id}", h.DeleteUser)
-		r.Get("/users/{id}/permissions", h.GetUserPermissions) // admins, or the user themselves
-		r.With(RequireAdmin).Put("/users/{id}/permissions", h.SetUserPermissions)
-		r.Get("/users/{id}/table-permissions", h.GetUserTablePermissions) // admins, or the user themselves
-		r.With(RequireAdmin).Put("/users/{id}/table-permissions", h.SetUserTablePermissions)
-		r.Post("/users/{id}/mfa/setup", h.SetupUserMFA)
-		r.Post("/users/{id}/mfa/enable", h.EnableUserMFA)
-		r.Post("/users/{id}/mfa/disable", h.DisableUserMFA)
-		r.With(RequireAdmin).Get("/privileges", h.GetRolePrivileges)
+		r.With(RequireAdmin, fullOrSelf).Delete("/users/{id}", h.DeleteUser)
+		r.With(fullOrSelf).Get("/users/{id}/permissions", h.GetUserPermissions) // admins, or the user themselves
+		r.With(RequireAdmin, fullOrSelf).Put("/users/{id}/permissions", h.SetUserPermissions)
+		r.With(fullOrSelf).Get("/users/{id}/table-permissions", h.GetUserTablePermissions) // admins, or the user themselves
+		r.With(RequireAdmin, fullOrSelf).Put("/users/{id}/table-permissions", h.SetUserTablePermissions)
+		r.With(fullOrSelf).Post("/users/{id}/mfa/setup", h.SetupUserMFA)
+		r.With(fullOrSelf).Post("/users/{id}/mfa/enable", h.EnableUserMFA)
+		r.With(fullOrSelf).Post("/users/{id}/mfa/disable", h.DisableUserMFA)
+		r.With(RequireAdmin, full).Get("/privileges", h.GetRolePrivileges)
 		// Granting a capability to a role is a change to the security
 		// policy of the database, so only an owner may make it.
 		r.With(RequireOwner).Put("/privileges", h.SetRolePrivileges)
@@ -475,15 +479,15 @@ func (h *SecurityHandler) CurrentSession(w http.ResponseWriter, r *http.Request)
 		tablePerms = make([]schema.UserTablePermission, 0)
 	}
 
-	capabilities, err := svc.CapabilitiesOf(r.Context(), sess.Role)
-	if err != nil {
+	var capabilities []string
+	if sess.ServerAccount != "" {
+		capabilities = serverGrantCapabilities(sess.Grant)
+	} else if capabilities, err = svc.CapabilitiesOf(r.Context(), sess.Role); err != nil {
 		telemetry.WriteInternalError(w, r, err)
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+	resp := map[string]interface{}{
 		"database":     sess.Database,
 		"capabilities": capabilities,
 		"user": schema.AuthUser{
@@ -497,7 +501,15 @@ func (h *SecurityHandler) CurrentSession(w http.ResponseWriter, r *http.Request)
 		},
 		"expires_at": sess.ExpiresAt.UTC().Format(time.RFC3339),
 		"linked":     h.linkedSolutions(sess.Group),
-	})
+	}
+	if sess.ServerAccount != "" {
+		// A courtesy for the interface: the server checks every call.
+		resp["server_account"] = true
+		resp["access"] = sess.Grant
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func (h *SecurityHandler) ListUsers(w http.ResponseWriter, r *http.Request) {

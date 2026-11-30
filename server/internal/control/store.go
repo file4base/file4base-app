@@ -20,13 +20,13 @@ var ErrProjectNotFound = errors.New("project not found in control store")
 // ProjectRecord links a logical File4Base project/solution name to its physical
 // database, engine, design lock state, and project-level options.
 type ProjectRecord struct {
-	Database    string                 `json:"database"`
-	Name        string                 `json:"name"`
-	Engine      string                 `json:"engine"`
-	DesignLocked bool                  `json:"design_locked"`
-	FileOptions map[string]interface{} `json:"file_options,omitempty"`
-	PageSetup   map[string]interface{} `json:"page_setup,omitempty"`
-	UpdatedAt   time.Time              `json:"updated_at"`
+	Database     string                 `json:"database"`
+	Name         string                 `json:"name"`
+	Engine       string                 `json:"engine"`
+	DesignLocked bool                   `json:"design_locked"`
+	FileOptions  map[string]interface{} `json:"file_options,omitempty"`
+	PageSetup    map[string]interface{} `json:"page_setup,omitempty"`
+	UpdatedAt    time.Time              `json:"updated_at"`
 }
 
 // UserRecord mirrors an account registered for a project database in the API control store.
@@ -164,36 +164,25 @@ func (s *Store) initSchema(ctx context.Context) error {
 			granted_by TEXT NOT NULL DEFAULT '',
 			granted_at TEXT NOT NULL
 		);`,
-		// Server accounts (#server-accounts): identities kept at server level,
-		// unique across the server and compared without case. The name_key is the
-		// lowercase name. The password is only a bcrypt hash.
-		`CREATE TABLE IF NOT EXISTS server_accounts (
-			name_key TEXT PRIMARY KEY,
-			id TEXT,
-			name TEXT NOT NULL,
-			password_hash TEXT NOT NULL,
-			is_active INTEGER NOT NULL DEFAULT 1,
-			super_owner INTEGER NOT NULL DEFAULT 0,
-			all_databases INTEGER NOT NULL DEFAULT 0,
-			revision INTEGER NOT NULL DEFAULT 0,
-			updated_at TEXT NOT NULL
-		);`,
-		// The databases a server account reaches, when it does not reach all of them.
-		`CREATE TABLE IF NOT EXISTS server_account_databases (
-			name_key TEXT NOT NULL REFERENCES server_accounts(name_key) ON DELETE CASCADE,
-			database_name TEXT NOT NULL,
-			PRIMARY KEY (name_key, database_name)
-		);`,
+		// Server accounts: identities kept at server level, unique across the
+		// server and compared without case. The name_key is the lowercase
+		// name. The password is only a bcrypt hash.
+		`CREATE TABLE IF NOT EXISTS server_accounts ` + serverAccountsTable + `;`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("failed initializing control store schema: %w", err)
 		}
 	}
-	// Stores created before accounts carried a role or an id get the columns
-	// in place.
-	if err := s.ensureServerAccountColumns(ctx); err != nil {
+	// Stores written by the unreleased #187/#189/#190 versions are moved to
+	// roles and grants in place, then the access tables are made.
+	if err := s.migrateLegacyServerAccounts(ctx); err != nil {
 		return err
+	}
+	for _, stmt := range serverAccessSchema {
+		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("failed initializing control store schema: %w", err)
+		}
 	}
 	return s.initScheduleSchema(ctx)
 }
@@ -341,40 +330,6 @@ func (s *Store) ListProjects(ctx context.Context) ([]ProjectRecord, error) {
 	return out, rows.Err()
 }
 
-// RemoveFromServerAccountScopes takes a database out of every server
-// account's scope. It runs before the database is dropped, so that a failure
-// stops the drop rather than leave the scope behind: a database created later
-// under the name is not the old accounts' (#190, 3).
-func (s *Store) RemoveFromServerAccountScopes(ctx context.Context, databaseName string) error {
-	if s == nil || s.db == nil {
-		return nil
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := removeFromServerAccountScopes(ctx, tx, strings.TrimSpace(databaseName)); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-// removeFromServerAccountScopes raises the revision of the accounts listing
-// the database first, which ends their sessions there, then removes it.
-func removeFromServerAccountScopes(ctx context.Context, tx *sql.Tx, dbName string) error {
-	for _, q := range []string{
-		`UPDATE server_accounts SET revision = revision + 1
-			WHERE name_key IN (SELECT name_key FROM server_account_databases WHERE database_name = ?)`,
-		`DELETE FROM server_account_databases WHERE database_name = ?`,
-	} {
-		if _, err := tx.ExecContext(ctx, q, dbName); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // DeleteProject removes a project and all its associated users and permissions from the control store.
 func (s *Store) DeleteProject(ctx context.Context, databaseName string) error {
 	if s == nil || s.db == nil {
@@ -387,7 +342,7 @@ func (s *Store) DeleteProject(ctx context.Context, databaseName string) error {
 	}
 	defer tx.Rollback()
 
-	if err := removeFromServerAccountScopes(ctx, tx, dbName); err != nil {
+	if err := removeDatabaseGrants(ctx, tx, dbName); err != nil {
 		return err
 	}
 	for _, q := range []string{

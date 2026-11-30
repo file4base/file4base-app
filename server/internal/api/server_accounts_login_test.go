@@ -44,12 +44,6 @@ func signIn(t *testing.T, s *serverToolsHarness, database, username, password st
 	return rec.Code, reply
 }
 
-func createServerAccount(t *testing.T, s *serverToolsHarness, body map[string]interface{}) {
-	t.Helper()
-	rec := s.do(http.MethodPost, "/api/v1/server/accounts", s.adminToken, body, nil)
-	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-}
-
 func TestServerAccountLogin_SignsInToReachedDatabasesOnly(t *testing.T) {
 	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
@@ -88,7 +82,7 @@ func TestServerAccountLogin_LeftoverRowNeverTakesThePassword(t *testing.T) {
 
 	// Deleting the account leaves its row in the database. That row must not
 	// accept the old password through the database's own check.
-	rec := s.do(http.MethodDelete, "/api/v1/server/accounts/clerk", s.adminToken, nil, nil)
+	rec := s.do(http.MethodDelete, accountPath(t, s, "clerk"), s.adminToken, nil, nil)
 	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 
 	code, _ = signIn(t, s, s.aliceDB, "clerk", "clerk-pass-1")
@@ -109,34 +103,33 @@ func TestServerAccountLogin_SessionEndsWithAccountChanges(t *testing.T) {
 	require.Equal(t, http.StatusOK, access(reply.Token))
 
 	// Disabling the account ends its session on the next request.
-	rec := s.do(http.MethodPut, "/api/v1/server/accounts/clerk/active", s.adminToken, map[string]bool{"active": false}, nil)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	setActive(t, s, "clerk", false)
 	assert.Equal(t, http.StatusUnauthorized, access(reply.Token))
 	codeDisabled, _ := signIn(t, s, s.aliceDB, "clerk", "clerk-pass-1")
 	assert.Equal(t, http.StatusUnauthorized, codeDisabled)
 
-	rec = s.do(http.MethodPut, "/api/v1/server/accounts/clerk/active", s.adminToken, map[string]bool{"active": true}, nil)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	setActive(t, s, "clerk", true)
 	_, again := signIn(t, s, s.aliceDB, "clerk", "clerk-pass-1")
 	require.NotEmpty(t, again.Token)
 	require.Equal(t, http.StatusOK, access(again.Token))
 
 	// A new password ends the session opened with the old one.
-	rec = s.do(http.MethodPut, "/api/v1/server/accounts/clerk/password", s.adminToken, map[string]string{"password": "clerk-pass-2"}, nil)
-	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	clerk := accountPath(t, s, "clerk")
+	rec := s.do(http.MethodPut, clerk+"/password", s.adminToken, map[string]string{"password": "clerk-pass-2"}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, http.StatusUnauthorized, access(again.Token))
 
-	// A new role takes effect at the next sign-in, and ends the session before it.
+	// A grant change ends the session, and the new grant applies at the next sign-in.
 	_, third := signIn(t, s, s.aliceDB, "clerk", "clerk-pass-2")
 	require.NotEmpty(t, third.Token)
-	rec = s.do(http.MethodPut, "/api/v1/server/accounts/clerk/role", s.adminToken, map[string]string{"role": "admin"}, nil)
+	rec = s.do(http.MethodPut, clerk+"/grants/"+s.aliceDB, s.adminToken, legacyGrant("admin", s.aliceDB), nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, http.StatusUnauthorized, access(third.Token))
 	_, fourth := signIn(t, s, s.aliceDB, "clerk", "clerk-pass-2")
 	assert.Equal(t, "admin", fourth.User.Role)
 
 	// Deleting the account ends every session it has.
-	rec = s.do(http.MethodDelete, "/api/v1/server/accounts/clerk", s.adminToken, nil, nil)
+	rec = s.do(http.MethodDelete, clerk, s.adminToken, nil, nil)
 	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 	assert.Equal(t, http.StatusUnauthorized, access(fourth.Token))
 }
@@ -179,17 +172,21 @@ func TestServerAccountLogin_UndoneChangesDoNotReviveTokens(t *testing.T) {
 	session := func(token string) int {
 		return s.do(http.MethodGet, "/api/v1/auth/session", token, nil, nil).Code
 	}
-	put := func(path string, body interface{}) {
+	put := func(path string, body map[string]interface{}) {
 		t.Helper()
-		rec := s.do(http.MethodPut, "/api/v1/server/accounts/clerk/"+path, s.adminToken, body, nil)
+		if path == "active" {
+			setActive(t, s, "clerk", body["active"].(bool))
+			return
+		}
+		rec := setScope(t, s, "clerk", body)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	}
 
 	// Disabled then enabled again, with no request in between.
 	_, first := signIn(t, s, s.aliceDB, "clerk", "clerk-pass-1")
 	require.NotEmpty(t, first.Token)
-	put("active", map[string]bool{"active": false})
-	put("active", map[string]bool{"active": true})
+	put("active", map[string]interface{}{"active": false})
+	put("active", map[string]interface{}{"active": true})
 	assert.Equal(t, http.StatusUnauthorized, session(first.Token))
 
 	// Removed from the scope: the live session ends on its next request...

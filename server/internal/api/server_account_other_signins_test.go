@@ -68,8 +68,7 @@ func TestServerAccountName_OtherSignInsRefuseTheDatabaseAccount(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, dataAPISignIn())
 
 	// Out of the server account's scope, the database account is back.
-	rec = s.do(http.MethodPut, "/api/v1/server/accounts/carol/scope", s.adminToken,
-		map[string]interface{}{"databases": []string{s.bobDB}}, nil)
+	rec = setScope(t, s, "carol", map[string]interface{}{"databases": []string{s.bobDB}})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, http.StatusOK, dataAPISignIn())
 }

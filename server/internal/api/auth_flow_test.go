@@ -60,6 +60,12 @@ func newAPIHarness(t *testing.T, opts api.Options) *apiHarness {
 // do performs a request and decodes a JSON object/array response into out (when non-nil).
 func (h *apiHarness) do(method, target, token string, body interface{}, out interface{}) *httptest.ResponseRecorder {
 	h.t.Helper()
+	return h.doWithHeaders(method, target, token, body, nil, out)
+}
+
+// doWithHeaders is do with extra request headers, such as If-Match.
+func (h *apiHarness) doWithHeaders(method, target, token string, body interface{}, headers map[string]string, out interface{}) *httptest.ResponseRecorder {
+	h.t.Helper()
 	var reader *bytes.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -74,6 +80,9 @@ func (h *apiHarness) do(method, target, token string, body interface{}, out inte
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	rec := httptest.NewRecorder()
 	h.router.ServeHTTP(rec, req)

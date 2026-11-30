@@ -37,23 +37,20 @@ func newNameCollision(database, name string) nameCollision {
 // ones server accounts sign in to. A database that cannot be read is left
 // out: the sign-in still refuses the collision there.
 func serverAccountCollisions(ctx context.Context, mgr *dbal.MultiDatabaseManager, store *control.Store, acc *control.ServerAccount) []nameCollision {
-	if mgr == nil || acc == nil {
+	if mgr == nil || store == nil || acc == nil {
 		return nil
 	}
-	databases := acc.Databases
-	if acc.AllDatabases && store != nil {
-		projects, err := store.ListProjects(ctx)
-		if err != nil {
-			return nil
-		}
-		databases = make([]string, 0, len(projects))
-		for _, p := range projects {
-			databases = append(databases, p.Database)
-		}
+	projects, err := store.ListProjects(ctx)
+	if err != nil {
+		return nil
 	}
 	var out []nameCollision
-	for _, db := range databases {
-		driver, err := mgr.DriverFor(ctx, db)
+	for _, p := range projects {
+		access, _, err := store.EffectiveAccess(ctx, acc.ID, p.Database)
+		if err != nil || control.LevelRank(access.Level) == 0 {
+			continue
+		}
+		driver, err := mgr.DriverFor(ctx, p.Database)
 		if err != nil || driver.Dialect().Engine() != dbal.EnginePostgres {
 			continue
 		}
@@ -62,7 +59,7 @@ func serverAccountCollisions(ctx context.Context, mgr *dbal.MultiDatabaseManager
 			continue
 		}
 		if taken, err := svc.HasDatabaseAccountNamed(ctx, acc.Name); err == nil && taken {
-			out = append(out, newNameCollision(db, acc.Name))
+			out = append(out, newNameCollision(p.Database, acc.Name))
 		}
 	}
 	return out

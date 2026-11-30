@@ -124,8 +124,10 @@ func (h *SolutionHandler) RegisterRoutes(r chi.Router) {
 		r.Get("/meta", h.GetSolutionMeta)
 		r.Get("/options", h.GetSolutionOptions)
 		r.With(RequireAdmin).Put("/options", h.UpdateSolutionOptions)
-		r.With(RequireAdmin).Get("/export", h.ExportSolution)
-		r.With(RequireAdmin).Post("/export", h.ExportSolution)
+		// Whole-database operations need a full grant from a server
+		// account: they cover every table (docs/specs/server_access_model.md 2.3).
+		r.With(RequireAdmin, RequireFullAccess).Get("/export", h.ExportSolution)
+		r.With(RequireAdmin, RequireFullAccess).Post("/export", h.ExportSolution)
 		r.With(RequireOwner, RequireDesignUnlocked).Post("/import", h.ImportSolution)
 		r.With(RequireOwner).Post("/clone", h.CloneSolution)
 		r.With(RequireOwner, RequireDesignUnlocked).Post("/rename", h.RenameSolution)
@@ -139,8 +141,8 @@ func (h *SolutionHandler) RegisterRoutes(r chi.Router) {
 		r.With(RequireAdmin).Get("/design-report", h.DesignReport)
 		// The data file carries every record, so it needs the same bulk
 		// capability as a record export or import (#39).
-		r.With(RequireAdmin, RequireCapability(schema.CapabilityBulkExport)).Get("/export-data", h.ExportDatabaseData)
-		r.With(RequireAdmin, RequireCapability(schema.CapabilityBulkImport)).Post("/import-data", h.ImportDatabaseData)
+		r.With(RequireAdmin, RequireFullAccess, RequireCapability(schema.CapabilityBulkExport)).Get("/export-data", h.ExportDatabaseData)
+		r.With(RequireAdmin, RequireFullAccess, RequireCapability(schema.CapabilityBulkImport)).Post("/import-data", h.ImportDatabaseData)
 	})
 }
 
@@ -482,10 +484,10 @@ func (h *SolutionHandler) DeleteDatabase(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Server accounts lose the database before it is dropped: if that
-	// fails, the database stays, rather than its name staying in their scope
+	// Grants naming the database go before it is dropped: if that
+	// fails, the database stays, rather than its grants staying behind
 	// for a database created later under it.
-	if err := h.opts.ControlStore.RemoveFromServerAccountScopes(r.Context(), name); err != nil {
+	if err := h.opts.ControlStore.RemoveDatabaseGrants(r.Context(), name); err != nil {
 		writeServerAccountsUnavailable(w, r)
 		return
 	}

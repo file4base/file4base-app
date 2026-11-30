@@ -90,7 +90,7 @@ func TestServerAccountMirror_DatabaseOwnerCannotBecomeSuperOwner(t *testing.T) {
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "root4", "password": "root4-pass-1", "super_owner": true, "all_databases": true,
 	})
-	rec = s.do(http.MethodDelete, "/api/v1/server/accounts/root3", s.adminToken, nil, nil)
+	rec = s.do(http.MethodDelete, accountPath(t, s, "root3"), s.adminToken, nil, nil)
 	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 	code, _ = signIn(t, s, s.aliceDB, "root3", "forged-pass-1")
 	assert.Equal(t, http.StatusUnauthorized, code)
@@ -152,7 +152,7 @@ func TestServerAccountMirror_SecurityChangesAreRefused(t *testing.T) {
 
 	// Deleted, the account leaves a row that takes no password, the old one
 	// or the one it tried to set.
-	rec = s.do(http.MethodDelete, "/api/v1/server/accounts/clerk", s.adminToken, nil, nil)
+	rec = s.do(http.MethodDelete, accountPath(t, s, "clerk"), s.adminToken, nil, nil)
 	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 	for _, password := range []string{"clerk-pass-1", "self-pass-1", "owner-pass-1"} {
 		code, _ = signIn(t, s, s.aliceDB, "clerk", password)
@@ -172,7 +172,7 @@ func TestServerAccountMirror_RecreatedAccountIsAnotherIdentity(t *testing.T) {
 	require.NotEmpty(t, first.Token)
 	old := s.mirrorOf(s.aliceDB, "clerk").ID
 
-	rec := s.do(http.MethodDelete, "/api/v1/server/accounts/clerk", s.adminToken, nil, nil)
+	rec := s.do(http.MethodDelete, accountPath(t, s, "clerk"), s.adminToken, nil, nil)
 	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 	createServerAccount(t, s, body)
 	_, second := signIn(t, s, s.aliceDB, "clerk", "clerk-pass-1")

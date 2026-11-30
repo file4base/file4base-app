@@ -339,6 +339,9 @@ func (s *Service) countActiveOwners(ctx context.Context) int {
 // LayoutAccess returns the access level a user holds on a layout.
 // A layout without an explicit permission row defaults to read_write.
 func (s *Service) LayoutAccess(ctx context.Context, userID, layoutID string) (string, error) {
+	if IsServerAccountMirror(userID) {
+		return mirrorAccess(ctx, userID), nil
+	}
 	q := `SELECT access_level FROM sys_user_permissions WHERE user_id = $1 AND layout_id = $2`
 	if s.driver.Dialect().Engine() != dbal.EnginePostgres {
 		q = `SELECT access_level FROM sys_user_permissions WHERE user_id = ? AND layout_id = ?`
@@ -360,6 +363,10 @@ func (s *Service) LayoutAccess(ctx context.Context, userID, layoutID string) (st
 // TablePermissionFor returns the explicit table permission row for userID on
 // tableName, or (nil, nil) if no explicit per-table rule has been set.
 func (s *Service) TablePermissionFor(ctx context.Context, userID, tableName string) (*UserTablePermission, error) {
+	if IsServerAccountMirror(userID) {
+		// A server account's access is its grant's level: no explicit row.
+		return nil, nil
+	}
 	q := `SELECT id, user_id, table_name, access_level, can_create, can_edit, can_delete, can_modify_schema
 	      FROM sys_table_permissions
 	      WHERE user_id = $1 AND LOWER(table_name) = LOWER($2)`
@@ -391,6 +398,9 @@ func (s *Service) TablePermissionFor(ctx context.Context, userID, tableName stri
 // it takes precedence; otherwise access is derived from the most permissive
 // layout built on the table (defaulting to read_write).
 func (s *Service) TableAccess(ctx context.Context, userID, tableName string) (string, error) {
+	if IsServerAccountMirror(userID) {
+		return mirrorAccess(ctx, userID), nil
+	}
 	tp, err := s.TablePermissionFor(ctx, userID, tableName)
 	if err != nil {
 		return AccessNone, err

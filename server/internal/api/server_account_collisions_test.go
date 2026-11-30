@@ -35,27 +35,35 @@ func TestServerAccountCollisions_WarnedAtServerAccountCreation(t *testing.T) {
 	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 
+	id := createServerAccount(t, s, map[string]interface{}{"name": "Bob", "password": "server-bob-1"})
+	grants := "/api/v1/server/accounts/" + id + "/grants"
+
 	var created withWarnings
-	rec := s.do(http.MethodPost, "/api/v1/server/accounts", s.adminToken, map[string]interface{}{
-		"name": "Bob", "password": "server-bob-1", "databases": []string{s.aliceDB, s.bobDB},
+	rec := s.do(http.MethodPut, grants, s.adminToken, map[string]interface{}{
+		"grants": legacyGrants(map[string]interface{}{"databases": []string{s.aliceDB, s.bobDB}}),
 	}, &created)
-	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, []string{s.bobDB}, created.databases(), "bob is a database account of bobDB only")
 
 	var none withWarnings
-	rec = s.do(http.MethodPut, "/api/v1/server/accounts/bob/scope", s.adminToken, map[string]interface{}{
-		"databases": []string{s.aliceDB},
+	rec = s.do(http.MethodPut, grants, s.adminToken, map[string]interface{}{
+		"grants": legacyGrants(map[string]interface{}{"databases": []string{s.aliceDB}}),
 	}, &none)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Empty(t, none.databases())
 
 	var all withWarnings
-	rec = s.do(http.MethodPut, "/api/v1/server/accounts/bob/scope", s.adminToken, map[string]interface{}{
-		"all_databases": true,
+	rec = s.do(http.MethodPut, grants, s.adminToken, map[string]interface{}{
+		"grants": legacyGrants(map[string]interface{}{"all_databases": true}),
 	}, &all)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Contains(t, all.databases(), s.bobDB)
 	assert.NotContains(t, all.databases(), s.aliceDB)
+
+	var renamed withWarnings
+	rec = s.do(http.MethodPatch, "/api/v1/server/accounts/"+id, s.adminToken, map[string]interface{}{"name": "BOB"}, &renamed)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, renamed.databases(), s.bobDB, "a rename warns too")
 
 	var problem struct {
 		Code string `json:"code"`

@@ -12,6 +12,7 @@ import (
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/schema"
 	"github.com/file4base/file4base-app/server/internal/telemetry"
+	"github.com/go-chi/chi/v5"
 )
 
 // AuthMiddleware resolves the caller's session from the Authorization header
@@ -29,21 +30,55 @@ type AuthMiddleware struct {
 }
 
 // serverAccountChecker is the part of the control store a session needs to
-// confirm its server account is still valid for its database.
+// confirm its server account is still valid for its database, and to read
+// the grant it holds there now.
 type serverAccountChecker interface {
-	ServerAccountSessionStamp(ctx context.Context, accountID, database string) (string, error)
+	ServerAccountSession(ctx context.Context, accountID, database string) (control.SessionAccess, error)
 }
 
 // currentStamp returns the stamp the session's account has now: from the
-// server account for a server-account session, from the database row otherwise.
-func (m *AuthMiddleware) currentStamp(ctx context.Context, sess auth.Session, driver dbal.DatabaseDriver) (string, error) {
+// server account for a server-account session, from the database row
+// otherwise. For a server-account session it also puts the grant resolved
+// now into sess: its role, server administration and grant come from the
+// control store on every request, never from the session or the database.
+func (m *AuthMiddleware) currentStamp(ctx context.Context, sess *auth.Session, driver dbal.DatabaseDriver) (string, error) {
 	if sess.ServerAccount == "" {
 		return schema.NewService(driver).CurrentAccountStamp(ctx, sess.UserID)
 	}
 	if m.serverAccounts == nil {
 		return "", control.ErrServerAccountNotFound
 	}
-	return m.serverAccounts.ServerAccountSessionStamp(ctx, sess.ServerAccount, sess.Database)
+	now, err := m.serverAccounts.ServerAccountSession(ctx, sess.ServerAccount, sess.Database)
+	if err != nil {
+		return "", err
+	}
+	applyServerAccess(sess, now)
+	return now.Stamp, nil
+}
+
+// sessionRoleForGrant maps a grant to the session role the server already
+// enforces (spec 2.3): full is owner, read_write with design is admin,
+// anything else user.
+func sessionRoleForGrant(a control.Access) string {
+	switch {
+	case a.Level == control.LevelFull:
+		return auth.RoleOwner
+	case a.Level == control.LevelReadWrite && a.Design:
+		return auth.RoleAdmin
+	default:
+		return auth.RoleUser
+	}
+}
+
+// applyServerAccess sets what a server-account session may do from the
+// state the control store holds now.
+func applyServerAccess(sess *auth.Session, now control.SessionAccess) {
+	sess.Role = sessionRoleForGrant(now.Access)
+	sess.SuperOwner = now.AdministerServer
+	sess.Grant = auth.ServerGrant{
+		Level: now.Access.Level, Client: now.Access.Paths.Client,
+		Export: now.Access.Export, Import: now.Access.Import, Design: now.Access.Design,
+	}
 }
 
 // NewAuthMiddleware creates the session-resolving middleware.
@@ -63,6 +98,11 @@ func bearerToken(r *http.Request) string {
 
 // requestedDatabase returns the database a client explicitly named on the request, if any.
 func requestedDatabase(r *http.Request) string {
+	if r.URL.Path == effectiveAccessPath {
+		// The database this super-owner read is about, not the one the
+		// request runs against: the handler never uses the request's driver.
+		return strings.TrimSpace(r.Header.Get("X-Database-Name"))
+	}
 	if name := strings.TrimSpace(r.URL.Query().Get("database")); name != "" {
 		return name
 	}
@@ -113,7 +153,7 @@ func (m *AuthMiddleware) attach(w http.ResponseWriter, r *http.Request) (*http.R
 	// The account must still be in the state the session was opened with:
 	// this rejects sessions of deleted, disabled, demoted or re-passworded
 	// accounts, including one created by a sign-in that raced a revocation.
-	stamp, err := m.currentStamp(r.Context(), sess, driver)
+	stamp, err := m.currentStamp(r.Context(), &sess, driver)
 	if err != nil && !errors.Is(err, schema.ErrAccountNotFound) && !errors.Is(err, control.ErrServerAccountNotFound) {
 		telemetry.WriteProblem(w, r, http.StatusServiceUnavailable, "Database Unavailable",
 			"the account of this session could not be checked")
@@ -128,6 +168,11 @@ func (m *AuthMiddleware) attach(w http.ResponseWriter, r *http.Request) (*http.R
 	m.sessions.TouchMeta(token, clientIP, webContainer, userAgent)
 
 	ctx := auth.WithSession(r.Context(), sess)
+	if sess.ServerAccount != "" {
+		// The database's own permission rows never apply to a server
+		// account's row: its record access is the grant's level.
+		ctx = schema.WithServerAccountLevel(ctx, sess.UserID, sess.Grant.Level)
+	}
 	ctx = auth.WithToken(ctx, token)
 	ctx = dbal.WithDriver(ctx, driver)
 	// The solutions the session's group is signed in to, for reads through
@@ -249,7 +294,7 @@ func RequireCapability(capability string) func(http.Handler) http.Handler {
 				writeUnauthorized(w, r, "a valid session token is required; sign in via POST /api/v1/auth/login")
 				return
 			}
-			allowed, err := schemaService(r).RoleAllows(r.Context(), sess.Role, capability)
+			allowed, err := sessionAllows(r, sess, capability)
 			if err != nil {
 				telemetry.WriteInternalError(w, r, err)
 				return
@@ -261,6 +306,70 @@ func RequireCapability(capability string) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// sessionAllows reports whether a session holds a capability. A
+// server-account session holds what its grant gives (export, import) and
+// never the database's role privileges, which its owner could change.
+func sessionAllows(r *http.Request, sess auth.Session, capability string) (bool, error) {
+	if sess.ServerAccount == "" {
+		return schemaService(r).RoleAllows(r.Context(), sess.Role, capability)
+	}
+	return serverGrantAllows(sess.Grant, capability), nil
+}
+
+func serverGrantAllows(g auth.ServerGrant, capability string) bool {
+	switch capability {
+	case schema.CapabilityBulkExport:
+		return g.Export
+	case schema.CapabilityBulkImport:
+		return g.Import
+	}
+	// fmrest is paths.data_api, reserved: a server account has no Data API.
+	return false
+}
+
+// serverGrantCapabilities lists the capabilities a server-account session
+// holds, as a sign-in answers them.
+func serverGrantCapabilities(g auth.ServerGrant) []string {
+	out := []string{}
+	for _, c := range schema.Capabilities() {
+		if serverGrantAllows(g, c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// RequireFullAccess refuses a server-account session whose grant is not
+// full on the routes that need it whatever their role guard says: the
+// database accounts, privilege sets and data sources, and whole-database
+// operations, which would bypass table overrides (spec 2.3 and 3.2).
+// Database-account sessions pass to the route's own guard.
+func RequireFullAccess(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sess, ok := auth.FromContext(r.Context())
+		if ok && sess.ServerAccount != "" && sess.Grant.Level != control.LevelFull {
+			writeForbidden(w, r, "this needs a full grant on the database")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// requireFullAccessUnlessSelf is RequireFullAccess for the account routes a
+// session may use on its own row: a server account's request on its own
+// mirror row goes on, so that the handler refuses the row itself (409
+// server_account_managed).
+func requireFullAccessUnlessSelf(next http.Handler) http.Handler {
+	full := RequireFullAccess(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if sess, ok := auth.FromContext(r.Context()); ok && sess.ServerAccount != "" && chi.URLParam(r, "id") == sess.UserID {
+			next.ServeHTTP(w, r)
+			return
+		}
+		full.ServeHTTP(w, r)
+	})
 }
 
 func writeForbidden(w http.ResponseWriter, r *http.Request, detail string) {

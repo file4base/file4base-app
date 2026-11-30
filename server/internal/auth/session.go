@@ -86,6 +86,10 @@ type Session struct {
 	// checked against the server account's state in the control store, never
 	// against its row in the database.
 	ServerAccount string
+	// Grant is, for a server-account session, the grant of its database as
+	// the control store resolved it for this request (the middleware sets it
+	// on every request, with Role and SuperOwner). Empty otherwise.
+	Grant ServerGrant
 	// Linked marks a session opened in a solution of another session's
 	// group, rather than by a sign-in of its own.
 	Linked bool
@@ -96,6 +100,17 @@ type Session struct {
 	// sign-in, then only accepts the token on requests that name the
 	// database the same way.
 	DataAPIName string
+}
+
+// ServerGrant is the resolved grant of a server-account session in its
+// database (docs/specs/server_access_model.md 2.3). Level is none,
+// read_only, read_write or full.
+type ServerGrant struct {
+	Level  string `json:"level"`
+	Client bool   `json:"client"`
+	Export bool   `json:"export"`
+	Import bool   `json:"import"`
+	Design bool   `json:"design"`
 }
 
 // IsOwner reports whether the session belongs to a database owner.
