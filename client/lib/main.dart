@@ -7,6 +7,7 @@ import 'package:file4base_client/core/models/file_options_model.dart';
 import 'package:file4base_client/core/models/page_setup_model.dart';
 import 'package:file4base_client/core/platform/app_platform.dart';
 import 'package:file4base_client/core/providers/locale_provider.dart';
+import 'package:file4base_client/core/providers/server_hosts_provider.dart';
 import 'package:file4base_client/core/providers/zoom_provider.dart';
 import 'package:file4base_client/core/services/auto_save_service.dart';
 import 'package:file4base_client/core/services/solution_storage.dart';
@@ -74,8 +75,16 @@ enum OperationalMode {
 }
 
 class ServerUrlNotifier extends Notifier<String> {
+  /// The server signed in to last, on the desktop and mobile apps; the Web
+  /// Client always calls the server it was loaded from.
   @override
-  String build() => defaultServerUrl();
+  String build() {
+    if (!kIsWeb) {
+      final hosts = ref.read(serverHostsProvider);
+      if (hosts.isNotEmpty) return hosts.first.url;
+    }
+    return defaultServerUrl();
+  }
 
   void setUrl(String url) => state = url;
 }
@@ -395,8 +404,11 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
       context,
       client,
       onServerUrlChanged: (url) => ref.read(serverUrlProvider.notifier).setUrl(url),
+      savedServers: ref.read(serverHostsProvider),
+      onForgetServer: (url) => unawaited(ref.read(serverHostsProvider.notifier).forget(url)),
     );
     if (auth != null && mounted) {
+      unawaited(ref.read(serverHostsProvider.notifier).remember(client.baseUrl, database: auth.database));
       setState(() {
         _currentUser = auth.user;
         _activeDatabaseName = auth.database;
