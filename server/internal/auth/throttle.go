@@ -63,6 +63,19 @@ func NewLoginThrottle(max int, window, lockout time.Duration) *LoginThrottle {
 	}
 }
 
+// Like returns an empty throttle with the limits of t, its number of failures
+// multiplied by factor, for another kind of attempt that must count apart
+// (the setup code, #200). A nil or disabled t gives a disabled one.
+func (t *LoginThrottle) Like(factor int) *LoginThrottle {
+	if t == nil || t.max <= 0 {
+		return NewLoginThrottle(0, 0, 0)
+	}
+	if factor < 1 {
+		factor = 1
+	}
+	return NewLoginThrottle(t.max*factor, t.window, t.lockout)
+}
+
 // Allow reports whether an attempt on key may proceed, and for how long it is
 // locked out otherwise.
 func (t *LoginThrottle) Allow(key string) (allowed bool, retryAfter time.Duration) {

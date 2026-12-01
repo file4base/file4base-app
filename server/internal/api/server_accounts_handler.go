@@ -27,8 +27,9 @@ const maxGrantBatchChanges = 10000
 
 // The server access API (docs/specs/server_access_model.md, section 4, and
 // docs/api/API_REFERENCE.md, "Server accounts"): accounts, server roles and
-// grants. Every route needs administer_server (a super-owner session); the
-// manage_accounts delegation is reserved, so no bounded delegate exists yet.
+// grants. Every route needs administer_server (a super-owner session, or a
+// console session of an administer_server account); the manage_accounts
+// delegation is reserved, so no bounded delegate exists yet.
 // A password is accepted on write and never returned.
 
 // effectiveAccessPath takes the database it reports on as ?database=, as
@@ -234,6 +235,7 @@ func (h *ServerAdminHandler) UpdateServerAccount(w http.ResponseWriter, r *http.
 		writeServerAccountError(w, r, err)
 		return
 	}
+	h.keepOwnConsoleSession(r, id)
 	out := accountWithWarnings{ServerAccount: acc}
 	if req.Name != nil {
 		out.Warnings = serverAccountCollisions(r.Context(), h.dbMgr, h.controlStore, acc)
@@ -260,6 +262,7 @@ func (h *ServerAdminHandler) SetServerAccountPassword(w http.ResponseWriter, r *
 		writeServerAccountError(w, r, err)
 		return
 	}
+	h.keepOwnConsoleSession(r, id)
 	writeAccount(w, http.StatusOK, accountWithWarnings{ServerAccount: acc})
 }
 
@@ -281,6 +284,7 @@ func (h *ServerAdminHandler) SetServerAccountRoles(w http.ResponseWriter, r *htt
 		writeServerAccountError(w, r, err)
 		return
 	}
+	h.keepOwnConsoleSession(r, id)
 	writeAccount(w, http.StatusOK, accountWithWarnings{ServerAccount: acc})
 }
 
@@ -365,6 +369,7 @@ func (h *ServerAdminHandler) ReplaceAccountGrants(w http.ResponseWriter, r *http
 		writeServerAccountError(w, r, prefixGrantError(err, "grants"))
 		return
 	}
+	h.keepOwnConsoleSession(r, id)
 	h.writeGrants(w, r, id)
 }
 
@@ -395,6 +400,7 @@ func (h *ServerAdminHandler) PutAccountGrant(w http.ResponseWriter, r *http.Requ
 		writeServerAccountError(w, r, err)
 		return
 	}
+	h.keepOwnConsoleSession(r, id)
 	h.writeGrants(w, r, id)
 }
 
@@ -416,6 +422,7 @@ func (h *ServerAdminHandler) DeleteAccountGrant(w http.ResponseWriter, r *http.R
 		writeServerAccountError(w, r, err)
 		return
 	}
+	h.keepOwnConsoleSession(r, id)
 	h.writeGrants(w, r, id)
 }
 
@@ -477,6 +484,7 @@ func (h *ServerAdminHandler) BatchGrants(w http.ResponseWriter, r *http.Request)
 		Warnings []nameCollision `json:"warnings,omitempty"`
 	}{Accounts: []revised{}}
 	for _, id := range ids {
+		h.keepOwnConsoleSession(r, id)
 		acc, err := h.controlStore.GetServerAccount(r.Context(), id)
 		if err != nil {
 			continue

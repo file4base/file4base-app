@@ -156,6 +156,10 @@ type ServerAdminHandler struct {
 	// scheduler runs the server schedules (server_schedules.go).
 	scheduler *serverScheduler
 
+	// console holds the setup code and throttles of the console's first
+	// run and sign-in (server_console.go).
+	console consoleAuth
+
 	// restoring holds the databases a restore is running on (lockRestore).
 	// backingUp counts the backups being taken of each (beginBackup).
 	restoreMu sync.Mutex
@@ -462,21 +466,26 @@ func (h *ServerAdminHandler) recordAudit(category, action, actor, database, targ
 // outside RequireSession (see desktop_update_handler.go).
 func (h *ServerAdminHandler) RegisterPublicRoutes(r chi.Router) {
 	r.Get("/api/v1/updates/desktop", h.GetDesktopUpdate)
+	h.registerConsolePublicRoutes(r)
 }
 
 // RegisterRoutes mounts the /api/v1/server endpoints (admin/owner only).
+// They take console sessions too (#200), which have no database.
 func (h *ServerAdminHandler) RegisterRoutes(r chi.Router) {
 	r.Route("/api/v1/server", func(r chi.Router) {
-		r.Use(RequireSession)
+		r.Use(RequireServerSession)
 
 		r.Get("/access", h.GetAccess)
+		r.Post("/auth/logout", h.ConsoleLogout)
+		r.Get("/auth/session", h.ConsoleSession)
 
 		// Tools of one database: its owners and admins, for their own
 		// database only (a server administrator may name any database).
+		// A console session has no database of its own: refused here.
 		r.Group(func(r chi.Router) {
 			// A backup holds every table: a server account needs a full
 			// grant (spec 2.2 and 2.3).
-			r.Use(RequireAdmin, RequireFullAccess)
+			r.Use(RequireDatabaseSession, RequireAdmin, RequireFullAccess)
 			r.Get("/backups", h.ListBackups)
 			r.Post("/backups", h.CreateBackup)
 			r.Post("/backups/upload", h.UploadBackup)

@@ -7,41 +7,67 @@ import (
 )
 
 func TestBootstrapReservation_SetupCode(t *testing.T) {
-	none := newBootstrapReservation("", []string{"malformed", ":root", "db:"}, "")
+	// The server always has a setup code, for its first run (#200), but a
+	// reservation of nothing takes none.
+	none := newBootstrapReservation("", []string{"malformed", ":root", "db:"}, newSetupCode(""))
 	assert.False(t, none.reserved("db"))
-	assert.Empty(t, none.setupCode, "nothing reserved, no code")
+	assert.Len(t, none.code.code, 16, "a code for the first run")
 	assert.False(t, none.codeMatches(""))
+	assert.False(t, none.codeMatches(groupedSetupCode(none.code.code)), "nothing reserved, no code accepted here")
 
-	b := newBootstrapReservation(" Admin ", []string{"Ops:root"}, "")
+	b := newBootstrapReservation(" Admin ", []string{"Ops:root"}, newSetupCode(""))
 	assert.True(t, b.reserved("admin"))
 	assert.True(t, b.reserved("OPS"))
 	assert.False(t, b.reserved("root"))
-	assert.Len(t, b.setupCode, 16, "80 random bits")
-	assert.NotEqual(t, b.setupCode, newBootstrapReservation("admin", nil, "").setupCode)
-	grouped := groupedSetupCode(b.setupCode)
+	assert.Len(t, b.code.code, 16, "80 random bits")
+	assert.NotEqual(t, b.code.code, newSetupCode("").code)
+	grouped := groupedSetupCode(b.code.code)
 	assert.Len(t, grouped, 19)
 	assert.True(t, b.codeMatches(grouped))
 	assert.False(t, b.codeMatches(""))
 	assert.False(t, b.codeMatches(grouped[:18]))
 
-	assert.False(t, b.fromEnv)
+	assert.False(t, b.code.fromEnv)
 
-	fixed := newBootstrapReservation("admin", nil, "abcd-efgh-ijkl-mnop")
-	assert.True(t, fixed.fromEnv)
+	fixed := newBootstrapReservation("admin", nil, newSetupCode("abcd-efgh-ijkl-mnop"))
+	assert.True(t, fixed.code.fromEnv)
 	assert.True(t, fixed.codeMatches("ABCDEFGHIJKLMNOP"))
 
 	// Too short to resist guessing, or nothing but separators: a random code,
 	// which is then printed.
 	for _, weak := range []string{"1234", "- -"} {
-		r := newBootstrapReservation("admin", nil, weak)
-		assert.False(t, r.fromEnv, weak)
-		assert.Len(t, r.setupCode, 16, weak)
-		assert.False(t, r.codeMatches(weak), weak)
+		c := newSetupCode(weak)
+		assert.False(t, c.fromEnv, weak)
+		assert.Len(t, c.code, 16, weak)
+		assert.False(t, c.matches(weak), weak)
 	}
 
 	// A seeded-only database keeps its seeded usernames; the admin database
 	// takes any first owner.
-	s := newBootstrapReservation("admin", []string{"ops:Root", "ops:deputy"}, "")
+	s := newBootstrapReservation("admin", []string{"ops:Root", "ops:deputy"}, newSetupCode(""))
 	assert.Equal(t, []string{"root", "deputy"}, s.databases["ops"])
 	assert.Equal(t, "admin", s.adminDatabase)
+}
+
+// A random setup code changes after maxSetupCodeFailures wrong ones at the
+// setup page (spec 6.2); FILE4BASE_SETUP_CODE never does.
+func TestSetupCode_RotatesAfterFailures(t *testing.T) {
+	c := newSetupCode("")
+	first := c.code
+	for i := 0; i < maxSetupCodeFailures-1; i++ {
+		c.failed()
+	}
+	assert.Equal(t, first, c.code, "not yet")
+	assert.True(t, c.matches(groupedSetupCode(first)))
+	c.failed()
+	assert.NotEqual(t, first, c.code, "a new code after %d failures", maxSetupCodeFailures)
+	assert.False(t, c.matches(first))
+	assert.True(t, c.matches(c.grouped()))
+	assert.Zero(t, c.failures)
+
+	env := newSetupCode("abcd-efgh-ijkl-mnop")
+	for i := 0; i < 3*maxSetupCodeFailures; i++ {
+		env.failed()
+	}
+	assert.True(t, env.matches("ABCDEFGHIJKLMNOP"), "FILE4BASE_SETUP_CODE is kept")
 }
