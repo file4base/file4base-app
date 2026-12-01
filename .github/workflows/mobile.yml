@@ -1,0 +1,122 @@
+name: File4Base Mobile (Android, iOS)
+
+# Builds File4Base Mobile, the client on phones and tablets (docs/mobile.md).
+# A run of its own, apart from the desktop workflow, so that its artifacts
+# never reach the desktop release.
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+    paths: [ 'client/**', '.github/workflows/mobile.yml', 'VERSION' ]
+  pull_request:
+    branches: [ main ]
+    paths: [ 'client/**', '.github/workflows/mobile.yml' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    name: Build Android (APK per ABI + App Bundle)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        working-directory: client
+        run: flutter pub get
+
+      # With the four ANDROID_* secrets, the release is signed with the upload
+      # key Google Play expects; without them (forks, pull requests), with the
+      # debug key, which installs for testing only.
+      - name: Write the upload keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "No upload keystore: signing with the debug key."
+            exit 0
+          fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          {
+            echo "storeFile=$RUNNER_TEMP/upload.jks"
+            echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
+            echo "keyAlias=$ANDROID_KEY_ALIAS"
+            echo "keyPassword=$ANDROID_KEY_PASSWORD"
+          } > client/android/key.properties
+
+      - name: Build APKs and App Bundle
+        working-directory: client
+        run: |
+          flutter build apk --release --split-per-abi
+          flutter build appbundle --release
+
+      - name: Collect artifacts
+        run: |
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          mkdir -p dist
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            cp "client/build/app/outputs/flutter-apk/app-$abi-release.apk" "dist/File4Base-Mobile-$VERSION-$abi.apk"
+          done
+          cp client/build/app/outputs/bundle/release/app-release.aab "dist/File4Base-Mobile-$VERSION.aab"
+          (cd dist && sha256sum * > SHA256SUMS-mobile-android.txt && cat SHA256SUMS-mobile-android.txt)
+          rm -f client/android/key.properties
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: file4base-mobile-android
+          path: dist/
+
+  build-ios:
+    name: Build iOS / iPadOS (unsigned)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        working-directory: client
+        run: flutter pub get
+
+      # Signing for the App Store needs the Apple team's certificate and
+      # provisioning profile (docs/mobile.md); until then the build is checked
+      # and kept unsigned.
+      - name: Build iOS release (no code signing)
+        working-directory: client
+        run: flutter build ios --release --no-codesign
+
+      - name: Package the unsigned app
+        run: |
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent client/build/ios/iphoneos/Runner.app "dist/File4Base-Mobile-$VERSION-iOS-unsigned.zip"
+
+      - name: Upload iOS artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: file4base-mobile-ios-unsigned
+          path: dist/
