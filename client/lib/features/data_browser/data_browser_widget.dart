@@ -4,6 +4,9 @@ import 'dart:math' as math;
 
 import 'package:file4base_client/core/api/api_client.dart';
 import 'package:file4base_client/core/models/page_setup_model.dart';
+import 'package:file4base_client/core/platform/app_platform.dart';
+import 'package:file4base_client/core/widgets/pinch_zoom_viewport.dart';
+import 'package:file4base_client/core/widgets/toolbar_row.dart';
 import 'package:file4base_client/core/widgets/validation_override.dart';
 import 'package:file4base_client/features/data_browser/external_access.dart';
 import 'package:file4base_client/features/data_browser/external_layout.dart';
@@ -3030,7 +3033,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           // Row 1: position in the found set
-          Row(
+          ToolbarRow(
             children: [
               navButton(Icons.first_page, 'First record', atFirst ? null : () => _goToRecordIndex(0)),
               navButton(Icons.chevron_left, 'Previous record ($_modKey↑)', atFirst ? null : previousRecord),
@@ -3098,7 +3101,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
           ),
           const SizedBox(height: 4),
           // Row 2: record actions and view
-          Row(
+          ToolbarRow(
             children: [
               FilledButton.icon(
                 icon: const Icon(Icons.add, size: 16),
@@ -3972,6 +3975,24 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
     return _buildStandardCardContent();
   }
 
+  /// A layout scrolls on a desktop, sideways too when it is wider than the
+  /// window. On File4Base Mobile it is shown as FileMaker Go shows it: scaled
+  /// to the width of the screen, pinched to zoom and dragged to move.
+  Widget _layoutViewport({required double contentWidth, required Widget child}) {
+    if (isMobileApp) {
+      return PinchZoomViewport(
+        contentWidth: contentWidth + 40,
+        child: Padding(padding: const EdgeInsets.all(20), child: child),
+      );
+    }
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(20),
+      child: Center(
+        child: SingleChildScrollView(scrollDirection: Axis.horizontal, child: child),
+      ),
+    );
+  }
+
   Widget _buildLayoutCanvasView(LayoutDefinitionModel layout, {bool isFindMode = false}) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final record = _records.isNotEmpty && !isFindMode
@@ -4004,11 +4025,8 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
     return LayoutEntryTransition(
       key: ValueKey('layout-entry-${layout.id}'),
       effect: layout.transition,
-      child: SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
-      child: Center(
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
+      child: _layoutViewport(
+          contentWidth: math.max<double>(canvasWidth, 560.0),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -4216,8 +4234,6 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
               ),
             ],
           ),
-        ),
-      ),
       ),
     );
   }

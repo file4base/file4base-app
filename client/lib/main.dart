@@ -15,6 +15,7 @@ import 'package:file4base_client/core/theme/theme_model.dart';
 import 'package:file4base_client/core/theme/theme_provider.dart';
 import 'package:file4base_client/core/widgets/file4base_menu_bar.dart';
 import 'package:file4base_client/core/widgets/file4base_status_sidebar.dart' show File4BaseStatusSidebar, LayoutTool;
+import 'package:file4base_client/core/widgets/toolbar_row.dart';
 import 'package:file4base_client/features/about/about_dialog.dart';
 import 'package:file4base_client/features/auth/database_login_dialog.dart';
 import 'package:file4base_client/features/auth/linked_sign_in_notice.dart';
@@ -94,9 +95,14 @@ class SessionExpiredNotifier extends Notifier<int> {
 final sessionExpiredProvider =
     NotifierProvider<SessionExpiredNotifier, int>(SessionExpiredNotifier.new);
 
+/// The app's one API client. A new server address is applied to it
+/// (`updateBaseUrl`, which ends its session) rather than replacing it: the
+/// sign-in dialog holds the client while the address is typed and then signs
+/// in with it, so a replaced client was closed under it ("Client is already
+/// closed") and the session it opened belonged to a client nothing used.
 final apiClientProvider = Provider<ApiClient>((ref) {
-  final baseUrl = ref.watch(serverUrlProvider);
-  final client = ApiClient(baseUrl: baseUrl);
+  final client = ApiClient(baseUrl: ref.read(serverUrlProvider));
+  ref.listen<String>(serverUrlProvider, (_, url) => client.updateBaseUrl(url));
   client.onUnauthorized = () => ref.read(sessionExpiredProvider.notifier).notify();
   ref.onDispose(() {
     client.onUnauthorized = null;
@@ -2847,11 +2853,16 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
                 Expanded(
                   child: Stack(
                     children: [
-                      Row(
+                      // On a phone the status area is a strip above the
+                      // layout: beside it, it would take a third of the width.
+                      Flex(
+                        direction: _phoneLayout(context) ? Axis.vertical : Axis.horizontal,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           if (!isKiosk && _isToolbarVisible && mode != OperationalMode.layout && _currentUser != null)
                             File4BaseStatusSidebar(
+                              mobile: isMobileApp,
+                              compact: _phoneLayout(context),
                               layouts: _serverLayouts,
                               selectedLayout: _serverLayouts.where((l) => l.id == _activeLayout?.id).firstOrNull ??
                                   (_serverLayouts.isNotEmpty ? _serverLayouts.first : null),
@@ -2981,6 +2992,10 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
     );
   }
 
+  /// File4Base Mobile on a phone (narrower than 600 logical pixels), where
+  /// the status area goes above the layout.
+  bool _phoneLayout(BuildContext context) => isMobileApp && MediaQuery.sizeOf(context).width < 600;
+
   Widget _buildBottomStatusBar(BuildContext context, OperationalMode mode) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final borderColor = isDark ? const Color(0xFF38404B) : const Color(0xFFD1CFCA);
@@ -3000,7 +3015,7 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
         color: isDark ? const Color(0xFF161B22) : const Color(0xFFEBE9E4),
         border: Border(top: BorderSide(color: borderColor)),
       ),
-      child: Row(
+      child: ToolbarRow(
         children: [
           // Zoom indicator (% of magnification + dropdown menu)
           PopupMenuButton<double>(

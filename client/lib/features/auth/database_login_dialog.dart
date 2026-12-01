@@ -163,6 +163,7 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
         });
       }
     } catch (e) {
+      debugPrint('Listing the databases of ${widget.apiClient.baseUrl} failed: $e');
       if (mounted) {
         setState(() {
           _databases = [];
