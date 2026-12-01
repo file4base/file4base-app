@@ -467,15 +467,83 @@ their session offers one.
    - The database is never published outside the Docker network.
    - PostgreSQL, MariaDB or SQLite is chosen once, by the compose file or
      `DATABASE_URL`, and never appears in the UI.
-2. **First run.** The API prints a one-time setup code in its log. The
-   console's first page asks for that code, then creates the first
-   `administer_server` account (#200). This is the console's only page that
-   needs no sign-in. Once that account has signed in, the legacy sources of
-   server administration stop working (section 5, cutover).
+2. **First run.**
+   1. The server starts with no server administrator and prints a one-time
+      setup code in its log.
+   2. The console's first page asks for that code, then for a name and a
+      password, and creates the first `administer_server` account (#200).
+      This is the console's only page that needs no sign-in.
+   3. From then on the page only says that the server is already set up. The
+      code is no longer printed or accepted.
+
+   **Why a code and not just a password:** without one, whoever reaches a new
+   server first becomes its administrator. FileMaker Server avoids this
+   because its installer creates the administrator on the machine itself.
+   The setup code does the same: only someone with access to the host can
+   read the log.
+
+   Rules:
+   - **The first administrator is an ordinary account** with
+     `administer_server`, not a shared master password. It creates the other
+     administrators. At least one active `administer_server` account always
+     remains: the last one cannot be deleted, disabled or lose the role
+     (`409 last_administrator`).
+   - **"Set up" means an administrator exists, not a database.** The #239
+     code, printed while a reserved bootstrap database is missing, is replaced
+     by this one.
+   - **Not set up fails closed.** It means the control store was read and holds
+     no `administer_server` account. A control store that cannot be read
+     answers `503`, and the server never starts on an empty one in its place
+     (#255), which would make a configured server look new.
+   - **Setup happens once.** Checking that no administrator exists and
+     creating the first one are one control-store transaction. Any other
+     submission, a concurrent one with a valid code included, answers that the
+     server is already set up.
+   - **The setup page is throttled.** It counts failed codes like sign-in
+     does. The code (16 letters and digits, `XXXX-XXXX-XXXX-XXXX`) changes at
+     every start and after 10 failed attempts, and the new one is printed.
+   - **`FILE4BASE_SETUP_CODE`** sets the code instead, for deployments that
+     cannot read the log. It is never printed, and it is accepted only while
+     the server is not set up.
+   - **Existing installs.** An install whose server accounts already include a
+     super-owner is set up once they are migrated to `administer_server`
+     (section 5). One that uses only `FILE4BASE_SUPER_OWNER` or
+     `FILE4BASE_ADMIN_DATABASE` offers setup after upgrading. Those sources keep
+     working until the first administrator signs in to the console (section 5,
+     cutover).
    - Until the console ships, the #239 setup code plays the same role for the
      reserved bootstrap database names.
 3. **Day to day.** Administrators sign in to the console with their server
    account. Nobody signs in to a solution to administer the server.
+4. **Recovery.** If the only administrator loses their password or second
+   factor, a command run inside the container resets it, as `fmsadmin resetpw`
+   does on FileMaker Server. It needs access to the host, and nothing is added
+   to the web:
+
+   ```
+   docker exec -it file4base-api /app/server reset-password <name>
+   ```
+
+   - **The password is never an argument**, which would leave it in the shell
+     history and in `ps`. The command asks for it twice on a terminal. Without
+     one, it reads it from standard input (`--password-stdin`), or prints a
+     generated temporary one (`--generate`).
+   - **It raises the account's `revision`,** so its open sessions end (2.5).
+     A generated password is shown once and should be changed after signing
+     in. Forcing that change at sign-in needs an account field that phase A
+     does not have, and is left for later.
+   - `--enable` reactivates the account, `--clear-mfa` turns off its two-step
+     verification, and `--grant-admin` gives it `administer_server`. The last
+     two are for an administrator locked out by a lost second factor, or a
+     server whose administrators all lost the role.
+   - **It writes to the control store directly,** in one transaction. It works
+     while the server runs, which reads the change on the account's next
+     request.
+   - **It is audited** under `server_access`, with actor `host`, never with the
+     password.
+   - `create-admin <name>` creates an `administer_server` account the same way,
+     for unattended installs that set up without the page. It is refused once
+     an administrator exists; use `reset-password --grant-admin` then.
 
 ### 6.3 Creating a solution
 
