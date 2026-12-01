@@ -20,6 +20,13 @@ File4Base Mobile is the Flutter client (`client/`) built for Android and iOS/iPa
 
 The app detects that it is the mobile app from the operating system (`lib/core/platform/app_platform.dart`). The Web Client opened on a tablet is not the mobile app.
 
+## Icons
+
+The mobile app uses the desktop app's icon, `client/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_1024.png` (the web client's too). `scripts/mobile_icons.py` derives the mobile icons from it, so run it again after changing that icon (it needs Pillow):
+
+- **iOS / iPadOS:** square, opaque icons with the artwork on the icon's background colour. iOS rounds the corners itself.
+- **Android:** a legacy launcher icon at each density, which keeps the desktop icon's rounded square. Android 8 and later get an adaptive icon: the artwork on the background colour (`@color/ic_launcher_background`), inside the safe zone the launcher masks to its own shape.
+
 ## Connecting to a server
 
 - **HTTPS is required in production.** Use HTTPS with a certificate the device trusts:
