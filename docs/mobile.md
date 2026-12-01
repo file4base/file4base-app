@@ -48,7 +48,7 @@ On every change to `client/`, CI (`.github/workflows/mobile.yml`) builds the APK
 
 Notes on the iOS project:
 - Its deployment target is iOS 15.0, the oldest the iOS 27 SDK accepts.
-- Simulator builds are arm64 only. This also works around Flutter 3.44's `lipo -verify_arch arm64 x86_64`, which Xcode 27's lipo refuses.
+- Build with Flutter 3.50 or later, as CI does: with Xcode 27, Flutter 3.44 fails simulator and universal macOS builds (its `lipo -verify_arch arm64 x86_64` call is refused).
 
 ## Signing for the stores
 
