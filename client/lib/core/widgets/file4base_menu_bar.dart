@@ -398,7 +398,7 @@ class File4BaseMenuBar extends StatelessWidget {
           ),
         ),
       ),
-      child: MenuBar(
+      child: _scrollOnMobile(MenuBar(
         style: MenuStyle(
           alignment: Alignment.centerLeft,
           backgroundColor: WidgetStatePropertyAll(
@@ -439,9 +439,14 @@ class File4BaseMenuBar extends StatelessWidget {
             _applyCustomMenu('Window', _buildWindowMenu(context)),
           _buildHelpMenu(context),
         ],
-      ),
+      )),
     );
   }
+
+  /// A phone is narrower than the menus, so on File4Base Mobile they scroll
+  /// sideways instead of being cut off.
+  Widget _scrollOnMobile(Widget menuBar) =>
+      mobile ? SingleChildScrollView(scrollDirection: Axis.horizontal, child: menuBar) : menuBar;
 
   bool _isMenuHidden(String menuName) {
     final custom = activeMenuSet?.menuFor(menuName);

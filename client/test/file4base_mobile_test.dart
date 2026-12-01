@@ -11,8 +11,8 @@ import 'package:http/testing.dart';
 
 // File4Base Mobile runs solutions and never designs them, as FileMaker Go.
 
-Future<void> pumpMenuBar(WidgetTester tester, {required bool mobile}) async {
-  tester.view.physicalSize = const Size(1440, 1200);
+Future<void> pumpMenuBar(WidgetTester tester, {required bool mobile, Size size = const Size(1440, 1200)}) async {
+  tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.resetPhysicalSize);
   await tester.pumpWidget(
@@ -140,5 +140,13 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.scrollUntilVisible(find.text('Connect & Sign In'), 100, scrollable: find.byType(Scrollable).last);
     expect(find.text('Connect & Sign In').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('on a phone the mobile menus scroll sideways rather than being cut off', (tester) async {
+    await pumpMenuBar(tester, mobile: true, size: const Size(390, 844));
+    expect(tester.takeException(), isNull);
+    await tester.dragUntilVisible(find.text('Help'), find.byType(SingleChildScrollView), const Offset(-100, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('Help').hitTestable(), findsOneWidget);
   });
 }
