@@ -1,0 +1,7 @@
+#include "Generated.xcconfig"
+
+// Simulators run on Apple silicon only. Building for one architecture also
+// avoids Flutter 3.44's `lipo -verify_arch arm64 x86_64` check, which the
+// lipo of Xcode 27 refuses ("-verify_arch requires exactly one input file").
+ARCHS[sdk=iphonesimulator*] = arm64
+EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64

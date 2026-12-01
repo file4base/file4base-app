@@ -117,6 +117,7 @@ class File4BaseMenuBar extends StatelessWidget {
     this.onResizeObjects,
     this.containerUpdateAvailable = false,
     this.containerLatestVersion,
+    this.mobile = false,
   });
   final OperationalMode activeMode;
   final ValueChanged<OperationalMode> onModeChanged;
@@ -279,6 +280,12 @@ class File4BaseMenuBar extends StatelessWidget {
   final bool containerUpdateAvailable;
   final String? containerLatestVersion;
 
+  /// File4Base Mobile (Android, iOS): as FileMaker Go, the menus run a
+  /// solution and never design it, so Layout mode, File > Manage, the
+  /// local solution files, Insert, Format, Tools and Server Tools are left
+  /// out.
+  final bool mobile;
+
   /// Asks for a record number and goes there.
   Future<void> _promptGoToRecord(BuildContext context) async {
     final l10n = context.l10n;
@@ -391,7 +398,7 @@ class File4BaseMenuBar extends StatelessWidget {
           ),
         ),
       ),
-      child: MenuBar(
+      child: _scrollOnMobile(MenuBar(
         style: MenuStyle(
           alignment: Alignment.centerLeft,
           backgroundColor: WidgetStatePropertyAll(
@@ -407,9 +414,9 @@ class File4BaseMenuBar extends StatelessWidget {
             _applyCustomMenu('Edit', _buildEditMenu(context)),
           if (!_isMenuHidden('View'))
             _applyCustomMenu('View', _buildViewMenu(context)),
-          if (!_isMenuHidden('Insert'))
+          if (!mobile && !_isMenuHidden('Insert'))
             _applyCustomMenu('Insert', _buildInsertMenu(context)),
-          if (!_isMenuHidden('Format'))
+          if (!mobile && !_isMenuHidden('Format'))
             _applyCustomMenu('Format', _buildFormatMenu(context)),
           if (activeMode == OperationalMode.find) ...[
             if (!_isMenuHidden('Requests'))
@@ -420,20 +427,26 @@ class File4BaseMenuBar extends StatelessWidget {
           ],
           if (!_isMenuHidden('Scripts'))
             _applyCustomMenu('Scripts', _buildScriptsMenu(context)),
-          _applyCustomMenu(
-            'Tools',
-            _buildToolsMenu(context),
-            preservedSuffix: [_buildCustomMenusSubmenu(context)],
-          ),
-          if (!_isMenuHidden('Server Tools'))
+          if (!mobile)
+            _applyCustomMenu(
+              'Tools',
+              _buildToolsMenu(context),
+              preservedSuffix: [_buildCustomMenusSubmenu(context)],
+            ),
+          if (!mobile && !_isMenuHidden('Server Tools'))
             _applyCustomMenu('Server Tools', _buildServerToolsMenu(context)),
           if (!_isMenuHidden('Window'))
             _applyCustomMenu('Window', _buildWindowMenu(context)),
           _buildHelpMenu(context),
         ],
-      ),
+      )),
     );
   }
+
+  /// A phone is narrower than the menus, so on File4Base Mobile they scroll
+  /// sideways instead of being cut off.
+  Widget _scrollOnMobile(Widget menuBar) =>
+      mobile ? SingleChildScrollView(scrollDirection: Axis.horizontal, child: menuBar) : menuBar;
 
   bool _isMenuHidden(String menuName) {
     final custom = activeMenuSet?.menuFor(menuName);
@@ -575,71 +588,80 @@ class File4BaseMenuBar extends StatelessWidget {
           ),
           const Divider(height: 1),
         ],
-        MenuItemButton(
-          onPressed: onNewDatabase,
-          shortcut: const SingleActivator(LogicalKeyboardKey.keyN, meta: true),
-          child: Text(l10n.menuFileNewDatabase),
-        ),
-        MenuItemButton(
-          onPressed: onOpenSolution,
-          shortcut: const SingleActivator(LogicalKeyboardKey.keyO, meta: true),
-          child: Text(l10n.menuFileOpen),
-        ),
+        if (!mobile)
+          MenuItemButton(
+            onPressed: onNewDatabase,
+            shortcut: const SingleActivator(LogicalKeyboardKey.keyN, meta: true),
+            child: Text(l10n.menuFileNewDatabase),
+          ),
+        if (!mobile)
+          MenuItemButton(
+            onPressed: onOpenSolution,
+            shortcut: const SingleActivator(LogicalKeyboardKey.keyO, meta: true),
+            child: Text(l10n.menuFileOpen),
+          ),
         MenuItemButton(
           onPressed: onOpenRemote,
           shortcut: const SingleActivator(LogicalKeyboardKey.keyO, meta: true, shift: true),
           child: Text(l10n.menuFileOpenRemote),
         ),
         const Divider(height: 1),
-        MenuItemButton(
-          onPressed: !isAuthenticated
-              ? () => _showNotice(context, l10n.noticeAuthRequiredTitle, l10n.noticeAuthSaveSolution)
-              : onSave,
-          shortcut: const SingleActivator(LogicalKeyboardKey.keyS, meta: true),
-          child: Text(l10n.menuFileSave),
-        ),
-        MenuItemButton(
-          onPressed: !isAuthenticated
-              ? () => _showNotice(context, l10n.noticeAuthRequiredTitle, l10n.noticeAuthSaveSolution)
-              : onSaveAs,
-          shortcut: const SingleActivator(LogicalKeyboardKey.keyS, meta: true, shift: true),
-          child: Text(l10n.menuFileSaveAs),
-        ),
-        MenuItemButton(
-          onPressed: !isAuthenticated
-              ? () => _showNotice(context, l10n.noticeAuthRequiredTitle, l10n.noticeAuthSaveCopy)
-              : onSaveCopyAs,
-          child: Text(l10n.menuFileSaveCopyAs),
-        ),
-        MenuItemButton(
-          onPressed: !isAuthenticated
-              ? () => _showNotice(context, l10n.noticeAuthRequiredTitle, l10n.noticeAuthExportData)
-              : onExportData,
-          child: Text(l10n.menuFileExportData),
-        ),
-        MenuItemButton(
-          onPressed: !isAuthenticated
-              ? () => _showNotice(context, l10n.noticeAuthRequiredTitle, l10n.noticeAuthImportData)
-              : onImportData,
-          child: Text(l10n.menuFileImportData),
-        ),
-        const Divider(height: 1),
-        SubmenuButton(
-          menuChildren: [
-            MenuItemButton(
-              child: Text(l10n.menuFileLocalHost),
-            ),
-          ],
-          child: Text(l10n.menuFileOpenFavorite),
-        ),
-        SubmenuButton(
-          menuChildren: const [
-            MenuItemButton(
-              child: Text('default_workspace (PostgreSQL)'),
-            ),
-          ],
-          child: Text(l10n.menuFileOpenRecent),
-        ),
+        if (!mobile)
+          MenuItemButton(
+            onPressed: !isAuthenticated
+                ? () => _showNotice(context, l10n.noticeAuthRequiredTitle, l10n.noticeAuthSaveSolution)
+                : onSave,
+            shortcut: const SingleActivator(LogicalKeyboardKey.keyS, meta: true),
+            child: Text(l10n.menuFileSave),
+          ),
+        if (!mobile)
+          MenuItemButton(
+            onPressed: !isAuthenticated
+                ? () => _showNotice(context, l10n.noticeAuthRequiredTitle, l10n.noticeAuthSaveSolution)
+                : onSaveAs,
+            shortcut: const SingleActivator(LogicalKeyboardKey.keyS, meta: true, shift: true),
+            child: Text(l10n.menuFileSaveAs),
+          ),
+        if (!mobile)
+          MenuItemButton(
+            onPressed: !isAuthenticated
+                ? () => _showNotice(context, l10n.noticeAuthRequiredTitle, l10n.noticeAuthSaveCopy)
+                : onSaveCopyAs,
+            child: Text(l10n.menuFileSaveCopyAs),
+          ),
+        if (!mobile)
+          MenuItemButton(
+            onPressed: !isAuthenticated
+                ? () => _showNotice(context, l10n.noticeAuthRequiredTitle, l10n.noticeAuthExportData)
+                : onExportData,
+            child: Text(l10n.menuFileExportData),
+          ),
+        if (!mobile)
+          MenuItemButton(
+            onPressed: !isAuthenticated
+                ? () => _showNotice(context, l10n.noticeAuthRequiredTitle, l10n.noticeAuthImportData)
+                : onImportData,
+            child: Text(l10n.menuFileImportData),
+          ),
+        if (!mobile) const Divider(height: 1),
+        if (!mobile)
+          SubmenuButton(
+            menuChildren: [
+              MenuItemButton(
+                child: Text(l10n.menuFileLocalHost),
+              ),
+            ],
+            child: Text(l10n.menuFileOpenFavorite),
+          ),
+        if (!mobile)
+          SubmenuButton(
+            menuChildren: const [
+              MenuItemButton(
+                child: Text('default_workspace (PostgreSQL)'),
+              ),
+            ],
+            child: Text(l10n.menuFileOpenRecent),
+          ),
         const Divider(height: 1),
         if (isAuthenticated && onSignOut != null) ...[
           MenuItemButton(
@@ -654,60 +676,62 @@ class File4BaseMenuBar extends StatelessWidget {
           ),
           const Divider(height: 1),
         ],
-        SubmenuButton(
-          menuChildren: [
-            MenuItemButton(
-              onPressed: !isAuthenticated
-                  ? (onSignIn ?? () => _showNotice(context, l10n.noticeAuthRequiredTitle, l10n.noticeAuthManageSchema))
-                  : onManageDatabase,
-              shortcut: const SingleActivator(LogicalKeyboardKey.keyD, meta: true, shift: true),
-              child: Text(l10n.menuManageDatabase),
-            ),
-            MenuItemButton(
-              onPressed: onManageSecurity ??
-                  () => _showRoadmapDialog(context, 'Manage Security', 'Roadmap Phase 8', 'User accounts, privilege sets, and extended access rules.'),
-              shortcut: const SingleActivator(LogicalKeyboardKey.keyS, meta: true, shift: true),
-              child: Text(l10n.menuManageSecurity),
-            ),
-            MenuItemButton(
-              onPressed: onManageValueLists,
-              child: Text(l10n.menuManageValueLists),
-            ),
-            MenuItemButton(
-              onPressed: onManageCustomFunctions,
-              child: Text(l10n.menuManageCustomFunctions),
-            ),
-            MenuItemButton(
-              onPressed: onManageFileReferences,
-              child: Text(l10n.menuManageFileReferences),
-            ),
-            MenuItemButton(
-              onPressed: onManageDataSources,
-              child: Text(l10n.menuManageExternalDataSources),
-            ),
-            MenuItemButton(
-              onPressed: onManageLayouts ?? () => onModeChanged(OperationalMode.layout),
-              child: Text(l10n.menuManageLayouts),
-            ),
-            MenuItemButton(
-              onPressed: onManageScripts ?? onScriptWorkspace ?? () => _showRoadmapDialog(context, 'Manage Scripts', 'Roadmap Phase 7', 'Automated workflows and calculation scripts.'),
-              child: Text(l10n.menuManageScripts),
-            ),
-            MenuItemButton(
-              onPressed: onManageScriptTriggers,
-              child: Text(l10n.menuManageScriptTriggers),
-            ),
-            MenuItemButton(
-              onPressed: onManageThemes ?? () => _showRoadmapDialog(context, 'Themes', 'Roadmap Phase 5', 'Visual styling themes, typography rules, and CSS presets.'),
-              child: Text(l10n.menuManageThemes),
-            ),
-          ],
-          child: Text(l10n.menuFileManage),
-        ),
-        MenuItemButton(
-          onPressed: onFileOptions,
-          child: Text(l10n.menuFileOptions),
-        ),
+        if (!mobile)
+          SubmenuButton(
+            menuChildren: [
+              MenuItemButton(
+                onPressed: !isAuthenticated
+                    ? (onSignIn ?? () => _showNotice(context, l10n.noticeAuthRequiredTitle, l10n.noticeAuthManageSchema))
+                    : onManageDatabase,
+                shortcut: const SingleActivator(LogicalKeyboardKey.keyD, meta: true, shift: true),
+                child: Text(l10n.menuManageDatabase),
+              ),
+              MenuItemButton(
+                onPressed: onManageSecurity ??
+                    () => _showRoadmapDialog(context, 'Manage Security', 'Roadmap Phase 8', 'User accounts, privilege sets, and extended access rules.'),
+                shortcut: const SingleActivator(LogicalKeyboardKey.keyS, meta: true, shift: true),
+                child: Text(l10n.menuManageSecurity),
+              ),
+              MenuItemButton(
+                onPressed: onManageValueLists,
+                child: Text(l10n.menuManageValueLists),
+              ),
+              MenuItemButton(
+                onPressed: onManageCustomFunctions,
+                child: Text(l10n.menuManageCustomFunctions),
+              ),
+              MenuItemButton(
+                onPressed: onManageFileReferences,
+                child: Text(l10n.menuManageFileReferences),
+              ),
+              MenuItemButton(
+                onPressed: onManageDataSources,
+                child: Text(l10n.menuManageExternalDataSources),
+              ),
+              MenuItemButton(
+                onPressed: onManageLayouts ?? () => onModeChanged(OperationalMode.layout),
+                child: Text(l10n.menuManageLayouts),
+              ),
+              MenuItemButton(
+                onPressed: onManageScripts ?? onScriptWorkspace ?? () => _showRoadmapDialog(context, 'Manage Scripts', 'Roadmap Phase 7', 'Automated workflows and calculation scripts.'),
+                child: Text(l10n.menuManageScripts),
+              ),
+              MenuItemButton(
+                onPressed: onManageScriptTriggers,
+                child: Text(l10n.menuManageScriptTriggers),
+              ),
+              MenuItemButton(
+                onPressed: onManageThemes ?? () => _showRoadmapDialog(context, 'Themes', 'Roadmap Phase 5', 'Visual styling themes, typography rules, and CSS presets.'),
+                child: Text(l10n.menuManageThemes),
+              ),
+            ],
+            child: Text(l10n.menuFileManage),
+          ),
+        if (!mobile)
+          MenuItemButton(
+            onPressed: onFileOptions,
+            child: Text(l10n.menuFileOptions),
+          ),
         MenuItemButton(
           onPressed: !isAuthenticated
               ? () => _showNotice(context, l10n.noticeAuthRequiredTitle, l10n.noticeAuthChangePassword)
@@ -766,21 +790,23 @@ class File4BaseMenuBar extends StatelessWidget {
               : onExportRecords,
           child: Text(l10n.menuFileExportRecords),
         ),
-        MenuItemButton(
-          child: Text(l10n.menuFileRecover),
-        ),
-        const Divider(height: 1),
-        MenuItemButton(
-          onPressed: onQuit ?? SolutionStorageService.triggerQuit,
-          shortcut: const SingleActivator(LogicalKeyboardKey.keyQ, meta: true),
-          child: Row(
-            children: [
-              const Icon(Icons.exit_to_app, size: 16, color: Colors.redAccent),
-              const SizedBox(width: 8),
-              Text(l10n.menuFileQuit),
-            ],
+        if (!mobile)
+          MenuItemButton(
+            child: Text(l10n.menuFileRecover),
           ),
-        ),
+        const Divider(height: 1),
+        if (!mobile)
+          MenuItemButton(
+            onPressed: onQuit ?? SolutionStorageService.triggerQuit,
+            shortcut: const SingleActivator(LogicalKeyboardKey.keyQ, meta: true),
+            child: Row(
+              children: [
+                const Icon(Icons.exit_to_app, size: 16, color: Colors.redAccent),
+                const SizedBox(width: 8),
+                Text(l10n.menuFileQuit),
+              ],
+            ),
+          ),
       ],
       child: Text(l10n.menuFile, style: const TextStyle(fontSize: 13)),
     );
@@ -947,12 +973,13 @@ class File4BaseMenuBar extends StatelessWidget {
           shortcut: const SingleActivator(LogicalKeyboardKey.keyF, meta: true),
           child: Text(l10n.menuViewFindMode),
         ),
-        MenuItemButton(
-          leadingIcon: activeMode == OperationalMode.layout ? const Icon(Icons.check, size: 14) : null,
-          onPressed: () => handleModeChange(OperationalMode.layout),
-          shortcut: const SingleActivator(LogicalKeyboardKey.keyL, meta: true),
-          child: Text(l10n.menuViewLayoutMode),
-        ),
+        if (!mobile)
+          MenuItemButton(
+            leadingIcon: activeMode == OperationalMode.layout ? const Icon(Icons.check, size: 14) : null,
+            onPressed: () => handleModeChange(OperationalMode.layout),
+            shortcut: const SingleActivator(LogicalKeyboardKey.keyL, meta: true),
+            child: Text(l10n.menuViewLayoutMode),
+          ),
         MenuItemButton(
           leadingIcon: activeMode == OperationalMode.preview ? const Icon(Icons.check, size: 14) : null,
           onPressed: () => handleModeChange(OperationalMode.preview),

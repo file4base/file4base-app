@@ -5,6 +5,7 @@ import 'package:file4base_client/core/api/api_client.dart';
 import 'package:file4base_client/core/api/default_server_url.dart';
 import 'package:file4base_client/core/models/file_options_model.dart';
 import 'package:file4base_client/core/models/page_setup_model.dart';
+import 'package:file4base_client/core/platform/app_platform.dart';
 import 'package:file4base_client/core/providers/locale_provider.dart';
 import 'package:file4base_client/core/providers/zoom_provider.dart';
 import 'package:file4base_client/core/services/auto_save_service.dart';
@@ -1458,6 +1459,11 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
       return;
     }
 
+    // File4Base Mobile runs solutions and never designs them, as FileMaker Go.
+    if (newMode == OperationalMode.layout && isMobileApp) {
+      return;
+    }
+
     if (newMode == OperationalMode.layout && _designLocked) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -2443,6 +2449,7 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
                     onSignIn: _startAuthSequence,
                     onSignOut: _handleSignOut,
                     onModeChanged: _changeMode,
+                    mobile: isMobileApp,
                   onManageDatabase: () async {
                     if (_currentUser == null) {
                       unawaited(_startAuthSequence());
@@ -3104,14 +3111,18 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
               color: isDark ? const Color(0xFF90CAF9) : const Color(0xFF1E88E5),
             ),
           ),
-          const SizedBox(width: 12),
-          const Text(
-            'For Help, choose Help > File4Base Help',
-            style: TextStyle(fontSize: 10, color: Colors.grey),
-          ),
-          const SizedBox(width: 8),
-          const VerticalDivider(width: 1, indent: 4, endIndent: 4),
-          const SizedBox(width: 8),
+          // File4Base Mobile has no room, nor menus to point at, for these.
+          if (!isMobileApp) ...[
+            const SizedBox(width: 12),
+            const Text(
+              'For Help, choose Help > File4Base Help',
+              style: TextStyle(fontSize: 10, color: Colors.grey),
+            ),
+            const SizedBox(width: 8),
+            const VerticalDivider(width: 1, indent: 4, endIndent: 4),
+            const SizedBox(width: 8),
+          ] else
+            const SizedBox(width: 10),
 
           // Active MessagePack File & PostgreSQL Database info
           Tooltip(
@@ -3119,12 +3130,15 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(Icons.file_present_outlined, size: 13, color: Color(0xFF1E88E5)),
-                const SizedBox(width: 4),
-                Text(
-                  _activeSolutionFileName,
-                  style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold),
-                ),
+                // File4Base Mobile shows the database only: it has no local file.
+                if (!isMobileApp) ...[
+                  const Icon(Icons.file_present_outlined, size: 13, color: Color(0xFF1E88E5)),
+                  const SizedBox(width: 4),
+                  Text(
+                    _activeSolutionFileName,
+                    style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold),
+                  ),
+                ],
                 if (_activeDatabaseName.isNotEmpty) ...[
                   const SizedBox(width: 6),
                   Container(
@@ -3154,46 +3168,49 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
           const VerticalDivider(width: 1, indent: 4, endIndent: 4),
           const SizedBox(width: 8),
 
-          // Auto-save status indicator
-          StreamBuilder<AutoSaveStatus>(
-            stream: AutoSaveService.instance.statusStream,
-            initialData: AutoSaveService.instance.currentStatus,
-            builder: (context, snapshot) {
-              final status = snapshot.data ?? AutoSaveStatus.idle;
-              final (icon, label, color) = switch (status) {
-                AutoSaveStatus.saving => (Icons.sync, 'Saving...', Colors.blue),
-                AutoSaveStatus.saved  => (Icons.cloud_done_outlined, 'Saved', Colors.green),
-                AutoSaveStatus.dirty  => (Icons.edit_note_outlined, 'Unsaved', Colors.orange),
-                AutoSaveStatus.error  => (Icons.cloud_off_outlined, 'Save Error', Colors.red),
-                AutoSaveStatus.idle   => (Icons.cloud_done_outlined, 'Auto-save', Colors.grey),
-              };
-              return Tooltip(
-                message: status == AutoSaveStatus.error
-                    ? 'Auto-save error: ${AutoSaveService.instance.lastError ?? "unknown"}'
-                    : status == AutoSaveStatus.saved
-                        ? 'Last saved: ${AutoSaveService.instance.lastSavedAt?.toLocal().toString().substring(11, 19) ?? ""}'
-                        : 'Structure auto-saves every 3 seconds. Use File → Export Data... for row data.',
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (status == AutoSaveStatus.saving)
-                      const SizedBox(
-                        width: 10, height: 10,
-                        child: CircularProgressIndicator(strokeWidth: 1.5, color: Colors.blue),
-                      )
-                    else
-                      Icon(icon, size: 11, color: color),
-                    const SizedBox(width: 3),
-                    Text(label, style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: color)),
-                  ],
-                ),
-              );
-            },
-          ),
+          // File4Base Mobile keeps no local solution file to auto-save.
+          if (!isMobileApp) ...[
+            // Auto-save status indicator
+            StreamBuilder<AutoSaveStatus>(
+              stream: AutoSaveService.instance.statusStream,
+              initialData: AutoSaveService.instance.currentStatus,
+              builder: (context, snapshot) {
+                final status = snapshot.data ?? AutoSaveStatus.idle;
+                final (icon, label, color) = switch (status) {
+                  AutoSaveStatus.saving => (Icons.sync, 'Saving...', Colors.blue),
+                  AutoSaveStatus.saved  => (Icons.cloud_done_outlined, 'Saved', Colors.green),
+                  AutoSaveStatus.dirty  => (Icons.edit_note_outlined, 'Unsaved', Colors.orange),
+                  AutoSaveStatus.error  => (Icons.cloud_off_outlined, 'Save Error', Colors.red),
+                  AutoSaveStatus.idle   => (Icons.cloud_done_outlined, 'Auto-save', Colors.grey),
+                };
+                return Tooltip(
+                  message: status == AutoSaveStatus.error
+                      ? 'Auto-save error: ${AutoSaveService.instance.lastError ?? "unknown"}'
+                      : status == AutoSaveStatus.saved
+                          ? 'Last saved: ${AutoSaveService.instance.lastSavedAt?.toLocal().toString().substring(11, 19) ?? ""}'
+                          : 'Structure auto-saves every 3 seconds. Use File → Export Data... for row data.',
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (status == AutoSaveStatus.saving)
+                        const SizedBox(
+                          width: 10, height: 10,
+                          child: CircularProgressIndicator(strokeWidth: 1.5, color: Colors.blue),
+                        )
+                      else
+                        Icon(icon, size: 11, color: color),
+                      const SizedBox(width: 3),
+                      Text(label, style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: color)),
+                    ],
+                  ),
+                );
+              },
+            ),
 
-          const SizedBox(width: 8),
-          const VerticalDivider(width: 1, indent: 4, endIndent: 4),
-          const SizedBox(width: 8),
+            const SizedBox(width: 8),
+            const VerticalDivider(width: 1, indent: 4, endIndent: 4),
+            const SizedBox(width: 8),
+          ],
 
           // User info chip & switch user trigger
           InkWell(
@@ -3796,34 +3813,37 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
                       onPressed: _startAuthSequence,
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          icon: const Icon(Icons.folder_open, size: 16),
-                          label: const Text('Open Solution (.f4p)'),
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  // File4Base Mobile opens solutions on a server only, as FileMaker Go.
+                  if (!isMobileApp) ...[
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            icon: const Icon(Icons.folder_open, size: 16),
+                            label: const Text('Open Solution (.f4p)'),
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                            ),
+                            onPressed: _handleOpenSolution,
                           ),
-                          onPressed: _handleOpenSolution,
                         ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          icon: const Icon(Icons.add_box_outlined, size: 16),
-                          label: const Text('New Solution...'),
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            icon: const Icon(Icons.add_box_outlined, size: 16),
+                            label: const Text('New Solution...'),
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                            ),
+                            onPressed: _handleNewDatabase,
                           ),
-                          onPressed: _handleNewDatabase,
                         ),
-                      ),
-                    ],
-                  ),
+                      ],
+                    ),
+                  ],
                   const SizedBox(height: 14),
                   TextButton.icon(
                     icon: const Icon(Icons.cloud_outlined, size: 16),
