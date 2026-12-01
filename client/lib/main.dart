@@ -5,6 +5,7 @@ import 'package:file4base_client/core/api/api_client.dart';
 import 'package:file4base_client/core/api/default_server_url.dart';
 import 'package:file4base_client/core/models/file_options_model.dart';
 import 'package:file4base_client/core/models/page_setup_model.dart';
+import 'package:file4base_client/core/platform/app_platform.dart';
 import 'package:file4base_client/core/providers/locale_provider.dart';
 import 'package:file4base_client/core/providers/zoom_provider.dart';
 import 'package:file4base_client/core/services/auto_save_service.dart';
@@ -1458,6 +1459,11 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
       return;
     }
 
+    // File4Base Mobile runs solutions and never designs them, as FileMaker Go.
+    if (newMode == OperationalMode.layout && isMobileApp) {
+      return;
+    }
+
     if (newMode == OperationalMode.layout && _designLocked) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -2443,6 +2449,7 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
                     onSignIn: _startAuthSequence,
                     onSignOut: _handleSignOut,
                     onModeChanged: _changeMode,
+                    mobile: isMobileApp,
                   onManageDatabase: () async {
                     if (_currentUser == null) {
                       unawaited(_startAuthSequence());
@@ -3796,34 +3803,37 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
                       onPressed: _startAuthSequence,
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          icon: const Icon(Icons.folder_open, size: 16),
-                          label: const Text('Open Solution (.f4p)'),
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  // File4Base Mobile opens solutions on a server only, as FileMaker Go.
+                  if (!isMobileApp) ...[
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            icon: const Icon(Icons.folder_open, size: 16),
+                            label: const Text('Open Solution (.f4p)'),
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                            ),
+                            onPressed: _handleOpenSolution,
                           ),
-                          onPressed: _handleOpenSolution,
                         ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          icon: const Icon(Icons.add_box_outlined, size: 16),
-                          label: const Text('New Solution...'),
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            icon: const Icon(Icons.add_box_outlined, size: 16),
+                            label: const Text('New Solution...'),
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                            ),
+                            onPressed: _handleNewDatabase,
                           ),
-                          onPressed: _handleNewDatabase,
                         ),
-                      ),
-                    ],
-                  ),
+                      ],
+                    ),
+                  ],
                   const SizedBox(height: 14),
                   TextButton.icon(
                     icon: const Icon(Icons.cloud_outlined, size: 16),

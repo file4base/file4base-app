@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:file4base_client/core/platform/app_platform.dart';
 import 'package:file4base_client/core/system/environment_checker.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -15,6 +16,11 @@ class PreflightDialog extends StatefulWidget {
     required VoidCallback onProceed,
     String? serverUrl,
   }) async {
+    // File4Base Mobile runs no local server: it only connects to one.
+    if (isMobileApp) {
+      onProceed();
+      return;
+    }
     final dockerReq = await EnvironmentChecker.checkDocker(serverUrl: serverUrl);
     final archReq = await EnvironmentChecker.checkPlatformArchitecture();
 
