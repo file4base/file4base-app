@@ -10,6 +10,16 @@ File? _resolvePreferencesFile() {
       if (home != null && home.isNotEmpty) {
         baseDir = '$home/Library/Application Support/File4Base';
       }
+    } else if (Platform.isIOS) {
+      // The app's own container: its Library is writable and backed up.
+      final home = env['HOME'];
+      if (home != null && home.isNotEmpty) {
+        baseDir = '$home/Library/Application Support/File4Base';
+      }
+    } else if (Platform.isAndroid) {
+      // Android sets no HOME: the app's private files directory is next to
+      // its cache directory, which is the system temp directory.
+      baseDir = '${Directory.systemTemp.parent.path}/files/file4base';
     } else if (Platform.isWindows) {
       final appData = env['APPDATA'] ?? env['USERPROFILE'];
       if (appData != null && appData.isNotEmpty) {

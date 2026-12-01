@@ -3,6 +3,7 @@ import 'package:file4base_client/core/api/api_client.dart';
 import 'package:file4base_client/core/api/default_server_url.dart';
 import 'package:file4base_client/core/models/solution_models.dart';
 import 'package:file4base_client/core/platform/app_platform.dart';
+import 'package:file4base_client/core/providers/server_hosts_provider.dart';
 import 'package:file4base_client/core/services/solution_storage.dart';
 import 'package:file4base_client/features/about/about_dialog.dart';
 import 'package:file4base_client/features/solution_manager/new_database_dialog.dart';
@@ -13,11 +14,20 @@ class DatabaseLoginDialog extends StatefulWidget {
   const DatabaseLoginDialog({
     required this.apiClient, super.key,
     this.onServerUrlChanged,
+    this.savedServers = const [],
+    this.onForgetServer,
     this.linkDatabase,
     this.usedBy = '',
   });
   final ApiClient apiClient;
   final ValueChanged<String>? onServerUrlChanged;
+
+  /// The servers signed in to before, most recent first, offered to pick
+  /// from as FileMaker Go's Hosts list.
+  final List<ServerHost> savedServers;
+
+  /// Removes a server from [savedServers].
+  final ValueChanged<String>? onForgetServer;
 
   /// The solution to sign in to for the session [apiClient] holds, when the
   /// dialog opens a solution that one reads through its external
@@ -46,12 +56,16 @@ class DatabaseLoginDialog extends StatefulWidget {
     BuildContext context,
     ApiClient apiClient, {
     ValueChanged<String>? onServerUrlChanged,
+    List<ServerHost> savedServers = const [],
+    ValueChanged<String>? onForgetServer,
   }) {
     return showDialog<AuthResult>(
       context: context,
       builder: (ctx) => DatabaseLoginDialog(
         apiClient: apiClient,
         onServerUrlChanged: onServerUrlChanged,
+        savedServers: savedServers,
+        onForgetServer: onForgetServer,
       ),
     );
   }
@@ -67,6 +81,12 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
   final _passwordController = TextEditingController();
   final _totpController = TextEditingController();
   List<String> _databases = [];
+
+  /// The saved servers, less those forgotten while the dialog is open.
+  late List<ServerHost> _savedServers = widget.savedServers;
+
+  /// The database last opened on the server picked from the saved ones.
+  String? _preferredDatabase;
   Map<String, String> _projectNamesByDatabase = {};
   String? _selectedDatabase;
   bool _isLoadingDatabases = true;
@@ -113,6 +133,62 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
     }
   }
 
+  String? _savedDatabaseFor(String url) {
+    final key = ServerHostsNotifier.normalize(url);
+    for (final h in _savedServers) {
+      if (ServerHostsNotifier.normalize(h.url) == key && h.database.isNotEmpty) return h.database;
+    }
+    return null;
+  }
+
+  /// The servers signed in to before: picking one fills in its address and
+  /// lists its databases, the one opened there last selected.
+  Widget _savedServersMenu() {
+    return PopupMenuButton<ServerHost>(
+      key: const Key('login_saved_servers_button'),
+      tooltip: 'Saved servers',
+      icon: const Icon(Icons.history, size: 20),
+      onSelected: (host) {
+        _apiUrlController.text = host.url;
+        _preferredDatabase = host.database.isEmpty ? null : host.database;
+        unawaited(_loadDatabases());
+      },
+      itemBuilder: (context) => [
+        for (final host in _savedServers)
+          PopupMenuItem<ServerHost>(
+            value: host,
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(host.url, overflow: TextOverflow.ellipsis),
+                      if (host.database.isNotEmpty)
+                        Text(host.database, style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Forget this server',
+                  icon: const Icon(Icons.close, size: 16),
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    widget.onForgetServer?.call(host.url);
+                    setState(() => _savedServers = [
+                          for (final h in _savedServers)
+                            if (h.url != host.url) h,
+                        ]);
+                  },
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
   Future<void> _loadDatabases() async {
     _applyApiUrlIfChanged();
     setState(() {
@@ -145,8 +221,11 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
         setState(() {
           _databases = dbs;
           _projectNamesByDatabase = projectMap;
+          final preferred = _preferredDatabase ?? _savedDatabaseFor(widget.apiClient.baseUrl);
           if (active != null && dbs.contains(active)) {
             _selectedDatabase = active;
+          } else if (preferred != null && dbs.contains(preferred)) {
+            _selectedDatabase = preferred;
           } else if (dbs.isNotEmpty) {
             _selectedDatabase = dbs.first;
           } else {
@@ -163,6 +242,7 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
         });
       }
     } catch (e) {
+      debugPrint('Listing the databases of ${widget.apiClient.baseUrl} failed: $e');
       if (mounted) {
         setState(() {
           _databases = [];
@@ -457,6 +537,10 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
                                 onFieldSubmitted: (_) => _loadDatabases(),
                               ),
                             ),
+                            if (_savedServers.isNotEmpty) ...[
+                              const SizedBox(width: 8),
+                              _savedServersMenu(),
+                            ],
                             const SizedBox(width: 8),
                             IconButton.outlined(
                               key: const Key('login_api_connect_button'),
