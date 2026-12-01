@@ -532,15 +532,17 @@ their session offers one.
      A generated password is shown once and should be changed after signing
      in. Forcing that change at sign-in needs an account field that phase A
      does not have, and is left for later.
-   - `--enable` reactivates the account, `--clear-mfa` turns off its two-step
-     verification, and `--grant-admin` gives it `administer_server`. The last
-     two are for an administrator locked out by a lost second factor, or a
-     server whose administrators all lost the role.
+   - `--enable` reactivates the account, and `--grant-admin` gives it
+     `administer_server`, for a server whose administrators were all disabled
+     or lost the role. `--clear-mfa`, for a lost second factor, comes with
+     two-step verification for server accounts (reserved in phase A, 3.5).
    - **It writes to the control store directly,** in one transaction. It works
      while the server runs, which reads the change on the account's next
-     request.
-   - **It is audited** under `server_access`, with actor `host`, never with the
-     password.
+     request. It never creates a store: one missing where `CONTROL_DB_PATH`
+     points is not the server's.
+   - **It is logged** as a `server_access: ... by host` line in the server's
+     log (`docker logs`), never with the password. The API's `server_access`
+     audit events are kept by the server process and do not include it.
    - `create-admin <name>` creates an `administer_server` account the same way,
      for unattended installs that set up without the page. It is refused once
      an administrator exists; use `reset-password --grant-admin` then.
