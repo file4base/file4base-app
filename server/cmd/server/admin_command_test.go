@@ -1,0 +1,147 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/file4base/file4base-app/server/internal/control"
+)
+
+// adminRun runs a host command against the store at path and returns its
+// exit status, standard output and error, and audit lines.
+func adminRun(t *testing.T, path, stdin string, terminal []string, args ...string) (int, string, string, []string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	var audit []string
+	cio := adminCommandIO{
+		Stdin: strings.NewReader(stdin), Stdout: &out, Stderr: &errOut,
+		Audit:         func(line string) { audit = append(audit, line) },
+		ControlDBPath: path,
+	}
+	if terminal != nil {
+		cio.ReadPassword = func() (string, error) {
+			if len(terminal) == 0 {
+				return "", errors.New("no more input")
+			}
+			p := terminal[0]
+			terminal = terminal[1:]
+			return p, nil
+		}
+	}
+	code := runAdminCommand(args, cio)
+	return code, out.String(), errOut.String(), audit
+}
+
+func newControlStoreFile(t *testing.T) (string, *control.Store) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "file4base_control.db")
+	store, err := control.NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	return path, store
+}
+
+// create-admin makes the first administrator once; reset-password then
+// recovers it, and the running server's store sees the new revision.
+func TestAdminCommands(t *testing.T) {
+	ctx := context.Background()
+	path, store := newControlStoreFile(t)
+
+	code, out, errOut, audit := adminRun(t, path, "", []string{"first-pass-1", "first-pass-1"}, "create-admin", "Boss")
+	if code != 0 || !strings.Contains(out, "created with administer_server") || len(audit) != 1 || !strings.Contains(audit[0], "by host") {
+		t.Fatalf("create-admin: code %d out %q err %q audit %v", code, out, errOut, audit)
+	}
+	if strings.Contains(audit[0], "first-pass-1") || strings.Contains(out, "first-pass-1") {
+		t.Fatalf("the password was written: %q %v", out, audit)
+	}
+	acc, err := store.AuthenticateServerAccount(ctx, "boss", "first-pass-1")
+	if err != nil {
+		t.Fatalf("the first administrator does not sign in: %v", err)
+	}
+
+	code, _, errOut, _ = adminRun(t, path, "", nil, "create-admin", "--generate", "Other")
+	if code == 0 || !strings.Contains(errOut, "already has an active administrator") {
+		t.Fatalf("second create-admin: code %d err %q", code, errOut)
+	}
+
+	// The account is disabled from the API meanwhile; recovery enables it.
+	if _, err := store.CreateServerAccount(ctx, control.NewServerAccount{Name: "Spare", Password: "spare-pass-1", Roles: []string{control.RoleAdministerServer}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpdateServerAccount(ctx, acc.ID, control.AnyRevision, control.ServerAccountChanges{Active: ptr(false)}); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut, audit = adminRun(t, path, "piped-pass-1\n", nil, "reset-password", "boss", "--password-stdin", "--enable")
+	if code != 0 || !strings.Contains(out, "enabled") || len(audit) != 1 {
+		t.Fatalf("reset-password: code %d out %q err %q audit %v", code, out, errOut, audit)
+	}
+	after, err := store.AuthenticateServerAccount(ctx, "boss", "piped-pass-1")
+	if err != nil {
+		t.Fatalf("the new password does not sign in: %v", err)
+	}
+	if after.Revision <= acc.Revision {
+		t.Errorf("revision %d after recovery, was %d: open sessions would survive", after.Revision, acc.Revision)
+	}
+
+	code, out, _, _ = adminRun(t, path, "", nil, "reset-password", "--generate", "spare")
+	if code != 0 || !strings.Contains(out, "Password: ") {
+		t.Fatalf("--generate: code %d out %q", code, out)
+	}
+	generated := strings.TrimSpace(strings.SplitN(strings.SplitN(out, "Password: ", 2)[1], "\n", 2)[0])
+	if len(generated) != 20 {
+		t.Fatalf("generated password %q, want 20 characters", generated)
+	}
+	if _, err := store.AuthenticateServerAccount(ctx, "spare", generated); err != nil {
+		t.Errorf("the generated password does not sign in: %v", err)
+	}
+}
+
+// The commands refuse what they cannot do safely: a missing store (never
+// created), a password as an argument or with no way to ask for it,
+// mismatched passwords, an unknown account.
+func TestAdminCommandRefusals(t *testing.T) {
+	path, _ := newControlStoreFile(t)
+	missing := filepath.Join(t.TempDir(), "nowhere", "file4base_control.db")
+	for _, tc := range []struct {
+		name, path, stdin, want string
+		terminal                []string
+		args                    []string
+	}{
+		{"missing store", missing, "", "no control store", nil, []string{"create-admin", "--generate", "Boss"}},
+		{"in-memory store", ":memory:", "", "must name the server's control store", nil, []string{"create-admin", "--generate", "Boss"}},
+		{"password as argument", path, "", "exactly one account name", nil, []string{"reset-password", "boss", "secret-pass"}},
+		{"no terminal", path, "", "no terminal", nil, []string{"reset-password", "boss"}},
+		{"passwords differ", path, "", "differ", []string{"one-pass-123", "two-pass-123"}, []string{"create-admin", "Boss"}},
+		{"empty stdin", path, "\n", "no password", nil, []string{"reset-password", "--password-stdin", "boss"}},
+		{"both sources", path, "", "not both", nil, []string{"reset-password", "--password-stdin", "--generate", "boss"}},
+		{"unknown account", path, "", "no server account named", nil, []string{"reset-password", "--generate", "nobody"}},
+		{"reset flags on create", path, "", "belong to reset-password", nil, []string{"create-admin", "--grant-admin", "--generate", "Boss"}},
+		{"unknown flag", path, "", "flag provided but not defined", nil, []string{"reset-password", "--force", "boss"}},
+	} {
+		code, out, errOut, audit := adminRun(t, tc.path, tc.stdin, tc.terminal, tc.args...)
+		if code == 0 || !strings.Contains(errOut, tc.want) || len(audit) != 0 || out != "" {
+			t.Errorf("%s: code %d out %q err %q audit %v, want a refusal saying %q", tc.name, code, out, errOut, audit, tc.want)
+		}
+	}
+	if _, err := filepath.Glob(missing); err == nil {
+		if m, _ := filepath.Glob(filepath.Dir(missing)); len(m) != 0 {
+			t.Errorf("a store directory was created at %s", filepath.Dir(missing))
+		}
+	}
+}
+
+func TestIsAdminCommand(t *testing.T) {
+	for args, want := range map[string]bool{"reset-password boss": true, "create-admin x": true, "": false, "serve": false} {
+		if got := isAdminCommand(strings.Fields(args)); got != want {
+			t.Errorf("isAdminCommand(%q) = %v", args, got)
+		}
+	}
+}
+
+func ptr[T any](v T) *T { return &v }

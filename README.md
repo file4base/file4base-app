@@ -140,6 +140,28 @@ After that, the owner creates the next solutions while signed in
 and a first-run administrator in the server console (#200) will replace this
 step.
 
+#### Server administrator recovery
+A server administrator (a server account with `administer_server`) who lost
+their password is recovered from the host, as `fmsadmin resetpw` does on
+FileMaker Server. Nothing of this is reachable from the network:
+
+```bash
+# Asks for the new password twice, ends the account's open sessions
+docker exec -it file4base-api /app/server reset-password <name>
+# Also reactivate it, and give it administer_server again
+docker exec -it file4base-api /app/server reset-password --enable --grant-admin <name>
+# Without a terminal: from standard input, or a generated one printed once
+printf '%s\n' "$NEW_PASSWORD" | docker exec -i file4base-api /app/server reset-password --password-stdin <name>
+docker exec file4base-api /app/server reset-password --generate <name>
+# A server with no administrator yet (unattended install)
+docker exec -it file4base-api /app/server create-admin <name>
+```
+
+The password is never an argument. The commands write the control store
+(`CONTROL_DB_PATH`) while the server runs, and each one writes a
+`server_access: ... by host` line to the server log (`docker logs file4base-api`).
+`create-admin` is refused once the server has an active administrator.
+
 #### Web Client and CORS
 The Web Client calls the API on the address it was opened from
 (`http://<host>:3000`, `https://<host>:3443`, or a reverse proxy in front of
