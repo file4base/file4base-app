@@ -1,7 +1,14 @@
 # Server access model: accounts, roles, grants
 
 Status: **design, for discussion** (refs #185, #189, #190, #200, #208). Nothing
-here is implemented yet unless the text says so. It replaces the
+here is implemented yet unless the text says so.
+
+**Implementation status.** Phase A accounts, roles and grants, their API
+(section 4) and server-account sign-in to a database (3.1) are implemented
+(#211). Console sign-in (3.1) and the first run (6.2, step 2) are implemented,
+with a first console at `/admin/` (#200, section 7). The legacy cutover
+(section 5) is not: `FILE4BASE_SUPER_OWNER`, `FILE4BASE_ADMIN_DATABASE` and
+stored super-owners still grant server administration. It replaces the
 `Role + AllDatabases + Databases[]` shape of the server accounts in #189/#190
 before that shape is released (no released version lets a server account sign
 in: #187 landed after 0.22.0).
@@ -245,6 +252,17 @@ administrator with no data grant, or the first one on an empty server, works;
 the cutover in section 5 requires that this path exists and that the new
 administrator has used it once.
 
+*Implemented (#200).* `POST /api/v1/server/auth/login` takes `{name, password}`
+and answers `403 no_server_role` for the right password of an account with no
+server role. It shares the server-account sign-in's throttle key and its `503`
+when the control store cannot be read. The console session is checked on every
+request like a client one: a changed stamp, a disabled or deleted account, or
+no server role left ends it. A change an administrator makes to their own
+account from the console keeps that one session (it is restamped); the
+account's other sessions end. The per-database server tools refuse a console
+session (`403 database_session_required`). Signing in to the console does not
+yet record anything for the cutover.
+
 ### 3.2 Every request
 
 Middleware: the session's stamp against the control store (2.5); then the
@@ -400,6 +418,7 @@ server account any more, and the migration log says so.
 
 1. While the cutover has not happened, all three keep working as today, and
    the first-run flow (#200) offers to create an `administer_server` account.
+   *Status: the first-run flow is implemented; the cutover below is not.*
 2. **Cutover** is a durable flag in the control store, set once an active
    `administer_server` account exists and has signed in to the console (3.1).
    From then on none of the three sources grants anything, at any sign-in path,
@@ -513,6 +532,19 @@ their session offers one.
      cutover).
    - Until the console ships, the #239 setup code plays the same role for the
      reserved bootstrap database names.
+
+   *Implemented (#200):* `GET`/`POST /api/v1/server/setup` and the console's
+   setup page. As built:
+   - The #239 code is reused rather than replaced: one code per process, printed
+     at start while no active administrator exists (and, as before, while a
+     reserved bootstrap database is missing), accepted by both. So, until the
+     cutover, it is still printed and accepted for a missing reserved database
+     after setup.
+   - Wrong codes are throttled per client address with the sign-in limits
+     (`FILE4BASE_LOGIN_*`, 10 in 15 minutes by default) and server-wide at five
+     times that. The random code changes after 10 wrong ones server-wide, and
+     the change applies to the reserved databases too.
+   - "Already set up" is answered before the throttle and the code are checked.
 3. **Day to day.** Administrators sign in to the console with their server
    account. Nobody signs in to a solution to administer the server.
 4. **Recovery.** If the only administrator loses their password or second
@@ -651,6 +683,15 @@ The overview mockup has 6 solutions, so it puts accounts as rows. With about
 - Reserved fields are disabled with "not enforced yet" (from
   `GET /access-model`); a non-`none` default says it reaches solutions
   created later.
+
+*First console (#200).* `/admin/` has the setup and sign-in pages, the
+account list, the account page (roles; the default row and the solution rows
+with level, client, export, import and design; reserved columns disabled) and
+the overview (solutions as rows, accounts as columns, sticky header and first
+column, inherited cells in italics, one cell at a time into a batch of pending
+changes saved by one `POST /grants/batch`). Not built yet: table and layout
+rows, the *show all solutions* toggle, the overview filters and grouping, and
+selecting several cells at once.
 
 ## 8. Open questions for Mario
 
