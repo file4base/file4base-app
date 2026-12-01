@@ -17,7 +17,6 @@ import (
 	"github.com/file4base/file4base-app/server/internal/api"
 	"github.com/file4base/file4base-app/server/internal/auth"
 	"github.com/file4base/file4base-app/server/internal/clientip"
-	"github.com/file4base/file4base-app/server/internal/control"
 	"github.com/file4base/file4base-app/server/internal/data"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/dbal/mariadb"
@@ -305,16 +304,15 @@ func main() {
 	if controlDBPath == "" {
 		controlDBPath = "./data/file4base_control.db"
 	}
-	controlStore, err := control.NewStore(controlDBPath)
-	controlPersistent := err == nil
+	controlStore, controlPersistent, err := openControlStore(controlDBPath)
 	if err != nil {
-		log.Printf("Warning: failed to open SQLite control store at %s (%v); falling back to in-memory control store", controlDBPath, err)
-		controlStore, err = control.NewStore(":memory:")
-		if err != nil {
-			log.Fatalf("Failed initializing fallback SQLite control store: %v", err)
-		}
-	} else {
+		log.Fatalf("Failed opening the control store at %s: %v. It holds the server's accounts, grants and schedules, "+
+			"so the server does not start without it; check the volume behind CONTROL_DB_PATH (CONTROL_DB_PATH=:memory: runs with a throwaway one, for tests)", controlDBPath, err)
+	}
+	if controlPersistent {
 		log.Printf("SQLite control store ready at %s", controlDBPath)
+	} else {
+		log.Printf("Warning: CONTROL_DB_PATH=:memory:: the control store is held in memory, and every server account, grant and schedule is lost when the server stops")
 	}
 	defer controlStore.Close()
 
