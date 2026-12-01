@@ -1,9 +1,14 @@
 package api
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+
+	"github.com/file4base/file4base-app/server/internal/auth"
 )
 
 func TestBootstrapReservation_SetupCode(t *testing.T) {
@@ -70,4 +75,58 @@ func TestSetupCode_RotatesAfterFailures(t *testing.T) {
 		env.failed()
 	}
 	assert.True(t, env.matches("ABCDEFGHIJKLMNOP"), "FILE4BASE_SETUP_CODE is kept")
+}
+
+func codeRequest(ip string) *http.Request {
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/server/setup", nil)
+	r.RemoteAddr = ip + ":40000"
+	return r
+}
+
+// A setup lockout that has ended starts a fresh count: one more wrong code
+// does not lock the address again, unlike the sign-in throttle.
+func TestSetupCode_LockoutExpiryStartsAFreshCount(t *testing.T) {
+	const lockout = 50 * time.Millisecond
+	const wrong = "AAAA-AAAA-AAAA-AAAA"
+	c := newSetupCode("abcd-efgh-ijkl-mnop")
+	c.limit(auth.NewLoginThrottle(2, time.Hour, lockout), nil)
+	r := codeRequest("198.51.100.1")
+
+	res, _ := c.check(r, wrong)
+	assert.Equal(t, setupCodeWrong, res)
+	res, retry := c.check(r, wrong)
+	assert.Equal(t, setupCodeWrong, res, "counted, and it locks the address")
+	assert.Positive(t, retry)
+	res, _ = c.check(r, "ABCD-EFGH-IJKL-MNOP")
+	assert.Equal(t, setupCodeLockedOut, res, "FILE4BASE_SETUP_CODE: refused while locked out")
+
+	time.Sleep(2 * lockout)
+	res, _ = c.check(r, wrong)
+	assert.Equal(t, setupCodeWrong, res, "a fresh count after the lockout")
+	res, _ = c.check(r, "ABCD-EFGH-IJKL-MNOP")
+	assert.Equal(t, setupCodeAccepted, res)
+}
+
+// A random code: accepted from a locked-out address; wrong codes from there
+// are refused without counting; an empty code counts for nothing.
+func TestSetupCode_RandomCodeIsNeverLockedOut(t *testing.T) {
+	c := newSetupCode("")
+	c.limit(auth.NewLoginThrottle(2, time.Hour, time.Hour), nil)
+	assert.Nil(t, c.all, "no server-wide throttle for a random code")
+	r := codeRequest("198.51.100.1")
+
+	res, _ := c.check(r, "")
+	assert.Equal(t, setupCodeWrong, res)
+	assert.Zero(t, c.failures, "an empty code is no guess")
+	c.check(r, "AAAA-AAAA-AAAA-AAAA")
+	res, retry := c.check(r, "AAAA-AAAA-AAAA-AAAA")
+	assert.Equal(t, setupCodeWrong, res)
+	assert.Positive(t, retry, "the second locks the address")
+	for i := 0; i < 3*maxSetupCodeFailures; i++ {
+		res, _ = c.check(r, "AAAA-AAAA-AAAA-AAAA")
+		assert.Equal(t, setupCodeLockedOut, res)
+	}
+	assert.Equal(t, 2, c.failures, "refused wrong codes are not counted")
+	res, _ = c.check(r, c.grouped())
+	assert.Equal(t, setupCodeAccepted, res)
 }

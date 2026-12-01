@@ -188,6 +188,7 @@ func Mount(r chi.Router, dbMgr *dbal.MultiDatabaseManager, sessions *auth.Store,
 	// One setup code for the console's first run (#200) and the reserved
 	// bootstrap databases (#236).
 	setup := newSetupCode(opts.SetupCode)
+	setup.limit(throttle, ipResolver)
 	solutionHandler.bootstrap = newBootstrapReservation(opts.AdminDatabase, opts.SuperOwnerSeed, setup)
 	solutionHandler.bootstrap.logStartup(dbMgr)
 	setup.logStartup(controlStore)

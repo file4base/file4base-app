@@ -310,6 +310,111 @@ func TestConsoleSetup_RandomCodeChangesAfterTenFailures(t *testing.T) {
 	assert.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 }
 
+// A random code is accepted even from a locked-out address: when Nginx
+// gives every browser one address (FILE4BASE_TRUSTED_PROXIES unset), an
+// attacker's wrong codes must not keep the administrator out. Locked-out
+// wrong codes do not count toward replacing the code, and the server has no
+// lockout of its own for a random code.
+func TestConsoleSetup_WrongCodesCannotLockOutARandomCode(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	codeRe := regexp.MustCompile(`setup code[^:]*: ([A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4})`)
+	printed := func() []string {
+		var codes []string
+		for _, m := range codeRe.FindAllStringSubmatch(logs.String(), -1) {
+			codes = append(codes, m[1])
+		}
+		return codes
+	}
+
+	h := newConsoleHarness(t, func(o *api.Options) {
+		o.SetupCode = "-" // too short: a random code
+		o.LoginThrottle = auth.NewLoginThrottle(3, time.Hour, time.Hour)
+	})
+	require.Len(t, printed(), 1, logs.String())
+	wrong := map[string]string{"setup_code": "AAAA-AAAA-AAAA-AAAA", "name": "c.dupont", "password": "admin-pass-1"}
+	const proxy = "198.51.100.1" // every browser behind an untrusted proxy
+
+	for i := 0; i < 2; i++ {
+		rec := h.doFrom(proxy, http.MethodPost, "/api/v1/server/setup", "", wrong)
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	}
+	rec := h.doFrom(proxy, http.MethodPost, "/api/v1/server/setup", "", wrong)
+	require.Equal(t, http.StatusTooManyRequests, rec.Code, "the third wrong code locks the address")
+	for i := 0; i < 20; i++ {
+		rec = h.doFrom(proxy, http.MethodPost, "/api/v1/server/setup", "", wrong)
+		require.Equal(t, http.StatusTooManyRequests, rec.Code)
+	}
+	assert.Len(t, printed(), 1, "wrong codes from a locked-out address do not replace the code")
+
+	// 15 more wrong codes from five other addresses: 18 counted, past the
+	// old server-wide limit; the code is replaced once, at the 10th.
+	for ip := 2; ip <= 6; ip++ {
+		for i := 0; i < 3; i++ {
+			h.doFrom(fmt.Sprintf("198.51.100.%d", ip), http.MethodPost, "/api/v1/server/setup", "", wrong)
+		}
+	}
+	codes := printed()
+	require.Len(t, codes, 2, logs.String())
+
+	good := map[string]string{"setup_code": codes[1], "name": "c.dupont", "password": "admin-pass-1"}
+	rec = h.doFrom(proxy, http.MethodPost, "/api/v1/server/setup", "", good)
+	assert.Equal(t, http.StatusCreated, rec.Code, "the right code from the locked-out address: %s", rec.Body.String())
+}
+
+// The reserved databases take the same code (#236): their wrong codes are
+// throttled with the setup page's, per address, and count toward replacing
+// a random code.
+func TestConsoleSetup_ReservedDatabaseCodesShareTheThrottle(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	codeRe := regexp.MustCompile(`setup code[^:]*: ([A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4})`)
+	// Both the setup page and the reservation print the code at startup.
+	codes := func() int {
+		seen := map[string]bool{}
+		for _, m := range codeRe.FindAllStringSubmatch(logs.String(), -1) {
+			seen[m[1]] = true
+		}
+		return len(seen)
+	}
+
+	reserved := uniqueDB("f4b_adm")
+	h := newConsoleHarness(t, func(o *api.Options) {
+		o.SetupCode = "-"
+		o.AdminDatabase = reserved
+		o.LoginThrottle = auth.NewLoginThrottle(3, time.Hour, time.Hour)
+	})
+	require.Equal(t, 1, codes(), logs.String())
+	create := map[string]string{"database": reserved, "user": "c.dupont", "password": "admin-pass-1", "setup_code": "AAAA-AAAA-AAAA-AAAA"}
+	setup := map[string]string{"setup_code": "AAAA-AAAA-AAAA-AAAA", "name": "c.dupont", "password": "admin-pass-1"}
+
+	for i := 0; i < 2; i++ {
+		var p codedReply
+		rec := h.doFrom("198.51.100.7", http.MethodPost, "/api/v1/databases", "", create)
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &p))
+		assert.Contains(t, p.Detail, "not valid")
+	}
+	rec := h.doFrom("198.51.100.7", http.MethodPost, "/api/v1/databases", "", create)
+	assert.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
+	assert.NotEmpty(t, rec.Header().Get("Retry-After"))
+	rec = h.doFrom("198.51.100.7", http.MethodPost, "/api/v1/server/setup", "", setup)
+	assert.Equal(t, http.StatusTooManyRequests, rec.Code, "one throttle for both")
+
+	// 3 counted so far; 7 more, on either path, replace the code.
+	for ip := 8; ip <= 9; ip++ {
+		for i := 0; i < 3; i++ {
+			h.doFrom(fmt.Sprintf("198.51.100.%d", ip), http.MethodPost, "/api/v1/databases", "", create)
+		}
+	}
+	require.Equal(t, 1, codes(), "not yet")
+	rec = h.doFrom("198.51.100.10", http.MethodPost, "/api/v1/server/setup", "", setup)
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	assert.Equal(t, 2, codes(), "a new code after 10 wrong ones: %s", logs.String())
+}
+
 // Spec 3.1, "Console sign-in": a server account with a server role signs in
 // without a database or grant; a session of kind console.
 func TestConsoleLogin_NeedsAServerRole(t *testing.T) {
@@ -404,6 +509,8 @@ func TestConsoleSession_OnlyOnServerRoutes(t *testing.T) {
 		{http.MethodGet, "/api/v1/server/backups"},
 		{http.MethodPost, "/api/v1/server/backups"},
 		{http.MethodGet, "/api/v1/server/maintenance"},
+		// Its snapshot is of the session's database: none to take here.
+		{http.MethodPost, "/api/v1/server/containers/update"},
 	} {
 		var p codedReply
 		rec := h.do(route.method, route.path, token, nil, &p)

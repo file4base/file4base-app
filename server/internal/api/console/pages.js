@@ -100,7 +100,7 @@ export function renderSetup(main, ctx) {
       }
     });
   });
-  page(main, 'Set up this server', form);
+  page(main, 'Set up this server', ctx.takeFlash(), form);
   code.focus();
 }
 
@@ -131,7 +131,7 @@ export function renderSignIn(main, ctx) {
       }
     });
   });
-  page(main, 'Sign in', form);
+  page(main, 'Sign in', ctx.takeFlash(), form);
   name.focus();
 }
 
@@ -532,7 +532,9 @@ async function chooseLevel(accountName, database, info, isDefaultRow) {
   });
 }
 
-export async function renderOverview(main, ctx, state = { page: 1, q: '' }) {
+// state.pending keeps the unsaved changes across pages and searches; only
+// Discard, a save or leaving the page drops them.
+export async function renderOverview(main, ctx, state = { page: 1, q: '', pending: new Map() }) {
   const msg = messages();
   const flash = ctx.takeFlash();
   page(main, 'Access overview', flash, msg.node, el('p', { class: 'hint', text: 'Loading...' }));
@@ -546,13 +548,14 @@ export async function renderOverview(main, ctx, state = { page: 1, q: '' }) {
     return;
   }
   const revisions = new Map(accounts.map((a) => [a.id, a.revision]));
-  const pending = new Map(); // `${id}\u0000${database}` -> change
+  const pending = state.pending; // `${id}\u0000${database}` -> { change, level, text }
   const rerender = (next = state) => renderOverview(main, ctx, next);
+  const fresh = () => rerender({ ...state, pending: new Map() });
 
   const saveBar = el('div', { class: 'savebar', hidden: true });
   const count = el('span');
   const save = el('button', { type: 'button', class: 'btn btn-primary', text: 'Save the changes' });
-  const discard = el('button', { type: 'button', class: 'btn', text: 'Discard', on: { click: () => rerender() } });
+  const discard = el('button', { type: 'button', class: 'btn', text: 'Discard', on: { click: fresh } });
   saveBar.append(count, discard, save);
   const updateBar = () => {
     saveBar.hidden = pending.size === 0;
@@ -561,13 +564,13 @@ export async function renderOverview(main, ctx, state = { page: 1, q: '' }) {
   save.addEventListener('click', () => busy(save, async () => {
     msg.clear();
     try {
-      await api.batchGrants([...pending.values()]);
+      await api.batchGrants([...pending.values()].map((p) => p.change));
       ctx.flash('success', `${pending.size} change${pending.size === 1 ? ' was' : 's were'} saved.`);
-      rerender();
+      fresh();
     } catch (err) {
       if (err.code === 'revision_mismatch') {
         ctx.flash('warning', `${err.message} The pending changes were discarded.`);
-        rerender();
+        fresh();
         return;
       }
       msg.error(err);
@@ -583,20 +586,25 @@ export async function renderOverview(main, ctx, state = { page: 1, q: '' }) {
       button.title = `${LEVEL_LABELS[level]} (${text})`;
       button.setAttribute('aria-label', `${account.name} on ${database === '*' ? 'all solutions (default)' : database}: ${LEVEL_LABELS[level]}, ${text}`);
     };
-    show(info.level, info.kind, info.text);
+    const key = `${account.id}\u0000${database}`;
+    const held = pending.get(key);
+    if (held) show(held.level, 'pending', held.text);
+    else show(info.level, info.kind, info.text);
     button.addEventListener('click', async () => {
       const choice = await chooseLevel(account.name, database, info, isDefaultRow);
       if (choice === null) return;
-      const key = `${account.id}\u0000${database}`;
       const change = { principal: { type: 'account', id: account.id }, database, revision: revisions.get(account.id) };
+      let level = choice;
+      let text = 'pending change';
       if (choice === 'inherit') {
         change.grant = null;
-        show(isDefaultRow ? 'none' : (matrix.defaults[account.id] || {}).level || 'none', 'pending', 'pending: remove the grant');
+        level = isDefaultRow ? 'none' : (matrix.defaults[account.id] || {}).level || 'none';
+        text = 'pending: remove the grant';
       } else {
         change.grant = grantFromCell(database, cell, choice);
-        show(choice, 'pending', 'pending change');
       }
-      pending.set(key, change);
+      show(level, 'pending', text);
+      pending.set(key, { change, level, text });
       updateBar();
       button.focus();
     });
@@ -619,7 +627,7 @@ export async function renderOverview(main, ctx, state = { page: 1, q: '' }) {
 
   const search = el('input', { type: 'search', value: state.q, placeholder: 'Find a solution', attrs: { 'aria-label': 'Find a solution' } });
   const searchForm = el('form', { class: 'inline' }, search, el('button', { type: 'submit', class: 'btn', text: 'Find' }));
-  searchForm.addEventListener('submit', (event) => { event.preventDefault(); rerender({ page: 1, q: search.value.trim() }); });
+  searchForm.addEventListener('submit', (event) => { event.preventDefault(); rerender({ ...state, page: 1, q: search.value.trim() }); });
   const pg = matrix.pagination;
   const prev = el('button', { type: 'button', class: 'btn btn-small', text: 'Previous', disabled: pg.page <= 1, on: { click: () => rerender({ ...state, page: pg.page - 1 }) } });
   const next = el('button', { type: 'button', class: 'btn btn-small', text: 'Next', disabled: pg.page >= pg.total_pages, on: { click: () => rerender({ ...state, page: pg.page + 1 }) } });
@@ -635,7 +643,7 @@ export async function renderOverview(main, ctx, state = { page: 1, q: '' }) {
   page(main, 'Access overview', flash, msg.node,
     el('div', { class: 'card' },
       el('div', { class: 'actions spread' }, searchForm, legend),
-      el('p', { class: 'hint', text: 'Solutions are rows and server accounts are columns. Select a cell to change its level; save to apply every pending change at once.' }),
+      el('p', { class: 'hint', text: 'Solutions are rows and server accounts are columns. Select a cell to change its level; save to apply every pending change at once, on every page.' }),
       tooMany,
       cols.length === 0 ? el('p', { text: 'No server account yet.' }) : el('div', { class: 'table-wrap matrix-wrap' },
         el('table', { class: 'table matrix' },
@@ -646,4 +654,5 @@ export async function renderOverview(main, ctx, state = { page: 1, q: '' }) {
         el('span', { class: 'hint', text: `Page ${pg.page} of ${Math.max(pg.total_pages, 1)}, ${pg.total_count} solution${pg.total_count === 1 ? '' : 's'}` }),
         el('div', { class: 'inline' }, prev, next))),
     saveBar);
+  updateBar();
 }

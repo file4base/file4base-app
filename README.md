@@ -157,7 +157,13 @@ the server accounts (create, enable or disable, delete, password, server roles),
 each account's access to the solutions, and an overview of every account's
 access to every solution. A code set in `FILE4BASE_SETUP_CODE` is used instead
 of the printed one and is never logged; a printed code changes after 10 wrong
-attempts. As for the first solution, work on the server itself, through an SSH
+attempts. Wrong codes are throttled per client address, but a printed code is
+still accepted from a throttled address, so wrong guesses cannot lock you out.
+A `FILE4BASE_SETUP_CODE` value never changes, so it is also locked server-wide
+after many wrong codes; `create-admin` (below) still works then. Through the
+Web Client, every browser has Nginx's address, and so shares one throttle,
+unless `FILE4BASE_TRUSTED_PROXIES` names the `file4base-net` subnet
+(`.env.example`). As for the first solution, work on the server itself, through an SSH
 tunnel, or over HTTPS: plain HTTP to another machine sends the code and the
 password in clear text. `create-admin` (below) does the same from the host.
 

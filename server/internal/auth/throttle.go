@@ -36,12 +36,16 @@ func ServerAccountThrottleKey(username, clientIP string) string {
 // store. Keys are swept once they are usable again, so the map cannot grow
 // without bound.
 type LoginThrottle struct {
-	max      int
-	window   time.Duration
-	lockout  time.Duration
-	nowFn    func() time.Time
-	mu       sync.Mutex
-	attempts map[string]*attemptRecord
+	max     int
+	window  time.Duration
+	lockout time.Duration
+	nowFn   func() time.Time
+	// freshAfterLockout makes the first failure after an expired lockout
+	// start a new count. The sign-in throttle keeps the count, so one more
+	// failure locks the key out again.
+	freshAfterLockout bool
+	mu                sync.Mutex
+	attempts          map[string]*attemptRecord
 }
 
 type attemptRecord struct {
@@ -65,7 +69,9 @@ func NewLoginThrottle(max int, window, lockout time.Duration) *LoginThrottle {
 
 // Like returns an empty throttle with the limits of t, its number of failures
 // multiplied by factor, for another kind of attempt that must count apart
-// (the setup code, #200). A nil or disabled t gives a disabled one.
+// (the setup code, #200). Once its lockout has expired, a key starts a new
+// count, so a single failure cannot lock it out again. A nil or disabled t
+// gives a disabled one.
 func (t *LoginThrottle) Like(factor int) *LoginThrottle {
 	if t == nil || t.max <= 0 {
 		return NewLoginThrottle(0, 0, 0)
@@ -73,7 +79,10 @@ func (t *LoginThrottle) Like(factor int) *LoginThrottle {
 	if factor < 1 {
 		factor = 1
 	}
-	return NewLoginThrottle(t.max*factor, t.window, t.lockout)
+	like := NewLoginThrottle(t.max*factor, t.window, t.lockout)
+	like.nowFn = t.nowFn
+	like.freshAfterLockout = true
+	return like
 }
 
 // Allow reports whether an attempt on key may proceed, and for how long it is
@@ -109,7 +118,8 @@ func (t *LoginThrottle) Fail(key string) (locked bool, retryAfter time.Duration)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	rec := t.attempts[key]
-	if rec == nil || (rec.lockedUntil.IsZero() && now.Sub(rec.firstFailed) >= t.window) {
+	if rec == nil || (rec.lockedUntil.IsZero() && now.Sub(rec.firstFailed) >= t.window) ||
+		(t.freshAfterLockout && !rec.lockedUntil.IsZero() && !now.Before(rec.lockedUntil)) {
 		rec = &attemptRecord{firstFailed: now}
 		t.attempts[key] = rec
 	}

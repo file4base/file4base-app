@@ -19,13 +19,6 @@ import (
 // 3.1 "Console sign-in" and 6.2). The setup page and the sign-in are the
 // console's only routes that need no session.
 
-// setupThrottleFactor is how many more failed setup codes the whole server
-// takes than one client address before it locks the setup page.
-const setupThrottleFactor = 5
-
-// setupThrottleAllKey is the setup throttle's key for every client at once.
-const setupThrottleAllKey = "*"
-
 // Codes of the setup and console sign-in problems.
 const (
 	codeAlreadySetUp    = "already_set_up"
@@ -36,27 +29,16 @@ const (
 
 // consoleAuth is what the setup page and the console sign-in need.
 type consoleAuth struct {
+	// code is the setup code, with its own throttle (setupCode.limit).
 	code     *setupCode
 	throttle *auth.LoginThrottle
-	// setupByClient and setupAll count failed setup codes per client
-	// address and for the whole server. They are apart from the sign-in
-	// throttle, with its limits (spec 6.2: "counts failed codes like
-	// sign-in does").
-	setupByClient *auth.LoginThrottle
-	setupAll      *auth.LoginThrottle
-	clientIP      *clientip.Resolver
+	clientIP *clientip.Resolver
 }
 
 // configureConsole sets the setup code, and the sign-in throttle the
 // console shares with the other sign-in paths.
 func (h *ServerAdminHandler) configureConsole(code *setupCode, throttle *auth.LoginThrottle, resolver *clientip.Resolver) {
-	h.console = consoleAuth{
-		code:          code,
-		throttle:      throttle,
-		setupByClient: throttle.Like(1),
-		setupAll:      throttle.Like(setupThrottleFactor),
-		clientIP:      resolver,
-	}
+	h.console = consoleAuth{code: code, throttle: throttle, clientIP: resolver}
 }
 
 func (h *ServerAdminHandler) registerConsolePublicRoutes(r chi.Router) {
@@ -112,22 +94,14 @@ func (h *ServerAdminHandler) PostSetup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ip, _, _ := extractClientSessionMeta(r, h.console.clientIP)
-	for _, t := range []struct {
-		throttle *auth.LoginThrottle
-		key      string
-	}{{h.console.setupByClient, ip}, {h.console.setupAll, setupThrottleAllKey}} {
-		if ok, retryAfter := t.throttle.Allow(t.key); !ok {
-			writeLockedOut(w, r, retryAfter)
-			return
-		}
-	}
-	if !h.console.code.matches(req.SetupCode) {
-		h.console.code.failed()
+	switch result, retryAfter := h.console.code.check(r, req.SetupCode); result {
+	case setupCodeLockedOut:
+		writeLockedOut(w, r, retryAfter)
+		return
+	case setupCodeWrong:
 		h.auditSetup("anonymous", "refused", map[string]any{"error": codeInvalidSetup, "client_ip": ip})
-		lockedClient, retryClient := h.console.setupByClient.Fail(ip)
-		lockedAll, retryAll := h.console.setupAll.Fail(setupThrottleAllKey)
-		if lockedClient || lockedAll {
-			writeLockedOut(w, r, max(retryClient, retryAll))
+		if retryAfter > 0 { // this wrong code locked the client out
+			writeLockedOut(w, r, retryAfter)
 			return
 		}
 		writeCodedProblem(w, r, http.StatusForbidden, "Invalid Setup Code",
@@ -135,7 +109,6 @@ func (h *ServerAdminHandler) PostSetup(w http.ResponseWriter, r *http.Request) {
 			codeInvalidSetup)
 		return
 	}
-	h.console.setupByClient.Succeed(ip)
 
 	acc, err := h.controlStore.CreateFirstAdministrator(r.Context(), req.Name, req.Password)
 	switch {
