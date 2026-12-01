@@ -33,28 +33,24 @@ func newNameCollision(database, name string) nameCollision {
 }
 
 // serverAccountCollisions lists the databases a server account reaches where
-// a database account has its name. Only PostgreSQL databases count, the only
-// ones server accounts sign in to. A database that cannot be read is left
+// a database account has its name. A database that cannot be read is left
 // out: the sign-in still refuses the collision there.
 func serverAccountCollisions(ctx context.Context, mgr *dbal.MultiDatabaseManager, store *control.Store, acc *control.ServerAccount) []nameCollision {
-	if mgr == nil || acc == nil {
+	if mgr == nil || store == nil || acc == nil {
 		return nil
 	}
-	databases := acc.Databases
-	if acc.AllDatabases && store != nil {
-		projects, err := store.ListProjects(ctx)
-		if err != nil {
-			return nil
-		}
-		databases = make([]string, 0, len(projects))
-		for _, p := range projects {
-			databases = append(databases, p.Database)
-		}
+	projects, err := store.ListProjects(ctx)
+	if err != nil {
+		return nil
 	}
 	var out []nameCollision
-	for _, db := range databases {
-		driver, err := mgr.DriverFor(ctx, db)
-		if err != nil || driver.Dialect().Engine() != dbal.EnginePostgres {
+	for _, p := range projects {
+		access, _, err := store.EffectiveAccess(ctx, acc.ID, p.Database)
+		if err != nil || control.LevelRank(access.Level) == 0 {
+			continue
+		}
+		driver, err := mgr.DriverFor(ctx, p.Database)
+		if err != nil {
 			continue
 		}
 		svc := schema.NewService(driver)
@@ -62,7 +58,7 @@ func serverAccountCollisions(ctx context.Context, mgr *dbal.MultiDatabaseManager
 			continue
 		}
 		if taken, err := svc.HasDatabaseAccountNamed(ctx, acc.Name); err == nil && taken {
-			out = append(out, newNameCollision(db, acc.Name))
+			out = append(out, newNameCollision(p.Database, acc.Name))
 		}
 	}
 	return out
@@ -73,7 +69,7 @@ func serverAccountCollisions(ctx context.Context, mgr *dbal.MultiDatabaseManager
 // warning. An unreadable control store gives no warning: the sign-in fails
 // closed there anyway.
 func databaseAccountCollision(ctx context.Context, store *control.Store, driver dbal.DatabaseDriver, database, name string) *nameCollision {
-	if store == nil || driver == nil || driver.Dialect().Engine() != dbal.EnginePostgres || strings.Contains(name, "@") {
+	if store == nil || driver == nil || strings.Contains(name, "@") {
 		return nil
 	}
 	reaches, err := store.ServerAccountReaches(ctx, strings.TrimSpace(name), database)

@@ -24,6 +24,9 @@ type Account struct {
 	// Name is the account name the destination's auto-enter options stamp
 	// a record with, as the account importing by hand would.
 	Name string
+	// Grant is set for a server-account session: its capabilities come from
+	// the grant, never from the privilege set of the role it maps to.
+	Grant *auth.ServerGrant
 }
 
 // CheckEnd verifies that an account may do one end's work: it holds the
@@ -40,8 +43,11 @@ func CheckEnd(
 ) error {
 	svc := schema.NewService(driver)
 
-	allowed, err := svc.RoleAllows(ctx, account.Role, capability)
-	if err != nil {
+	var allowed bool
+	var err error
+	if account.Grant != nil {
+		allowed = schema.ServerGrantAllows(account.Grant.Export, account.Grant.Import, capability)
+	} else if allowed, err = svc.RoleAllows(ctx, account.Role, capability); err != nil {
 		return err
 	}
 	if !allowed {

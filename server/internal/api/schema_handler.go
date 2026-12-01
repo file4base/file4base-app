@@ -158,7 +158,8 @@ func (h *SchemaHandler) RegisterRoutes(r chi.Router) {
 	// registering one names a machine the server will connect to, so only an
 	// owner may add, change or remove one.
 	r.Route("/api/v1/data-sources", func(r chi.Router) {
-		r.Use(RequireSession)
+		// A server account needs a full grant for data sources (spec 3.2).
+		r.Use(RequireSession, RequireFullAccess)
 		r.With(RequireAdmin).Get("/", h.ListDataSources)
 		r.With(RequireOwner, RequireDesignUnlocked).Post("/", h.CreateDataSource)
 		r.With(RequireAdmin).Get("/{id}", h.GetDataSource)
@@ -722,6 +723,12 @@ func (h *SchemaHandler) UpdateLayout(w http.ResponseWriter, r *http.Request) {
 
 	svc := schemaService(r)
 	if sess := currentSession(r); !sess.IsAdmin() {
+		// A server account changes a layout through a design grant only,
+		// whatever its access to the layout (spec 3.2).
+		if sess.ServerAccount != "" {
+			writeForbidden(w, r, "changing a layout needs a design grant")
+			return
+		}
 		level, err := svc.LayoutAccess(r.Context(), sess.UserID, id)
 		if err != nil {
 			telemetry.WriteInternalError(w, r, err)

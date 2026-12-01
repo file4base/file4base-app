@@ -19,9 +19,6 @@ import (
 // (spec 3.4): that row is an identity, and it stays active after the server
 // account is disabled, deleted or no longer reaches the database.
 func TestResolveAccount_RefusesAServerAccountRow(t *testing.T) {
-	if testdb.Engine() != dbal.EnginePostgres {
-		t.Skip("server accounts sign in to PostgreSQL databases only")
-	}
 	driver, err := dbal.Connect(dbal.DriverConfig{EngineType: testdb.Engine(), DSN: testdb.DevDSN()})
 	if err != nil {
 		testdb.Unavailable(t, "the test database is not available:", err)

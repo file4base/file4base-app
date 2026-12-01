@@ -47,7 +47,6 @@ func (s *serverToolsHarness) forgeMirrorPassword(database, id, password string) 
 // solution, nor the credentials that authorize dropping the database, nor the
 // database-account sign-in once the server account is gone.
 func TestServerAccountMirror_DatabaseOwnerCannotBecomeSuperOwner(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "root3", "password": "root3-pass-1", "super_owner": true, "all_databases": true,
@@ -90,7 +89,7 @@ func TestServerAccountMirror_DatabaseOwnerCannotBecomeSuperOwner(t *testing.T) {
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "root4", "password": "root4-pass-1", "super_owner": true, "all_databases": true,
 	})
-	rec = s.do(http.MethodDelete, "/api/v1/server/accounts/root3", s.adminToken, nil, nil)
+	rec = s.do(http.MethodDelete, accountPath(t, s, "root3"), s.adminToken, nil, nil)
 	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 	code, _ = signIn(t, s, s.aliceDB, "root3", "forged-pass-1")
 	assert.Equal(t, http.StatusUnauthorized, code)
@@ -101,7 +100,6 @@ func TestServerAccountMirror_DatabaseOwnerCannotBecomeSuperOwner(t *testing.T) {
 // the database. The account cannot set itself a password the control store
 // knows nothing of, so deleting it leaves nothing that signs in.
 func TestServerAccountMirror_SecurityChangesAreRefused(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "clerk", "password": "clerk-pass-1", "databases": []string{s.aliceDB},
@@ -152,7 +150,7 @@ func TestServerAccountMirror_SecurityChangesAreRefused(t *testing.T) {
 
 	// Deleted, the account leaves a row that takes no password, the old one
 	// or the one it tried to set.
-	rec = s.do(http.MethodDelete, "/api/v1/server/accounts/clerk", s.adminToken, nil, nil)
+	rec = s.do(http.MethodDelete, accountPath(t, s, "clerk"), s.adminToken, nil, nil)
 	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 	for _, password := range []string{"clerk-pass-1", "self-pass-1", "owner-pass-1"} {
 		code, _ = signIn(t, s, s.aliceDB, "clerk", password)
@@ -164,7 +162,6 @@ func TestServerAccountMirror_SecurityChangesAreRefused(t *testing.T) {
 // is another account in each database: another row, so none of the old
 // row's per-database objects.
 func TestServerAccountMirror_RecreatedAccountIsAnotherIdentity(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	body := map[string]interface{}{"name": "clerk", "password": "clerk-pass-1", "databases": []string{s.aliceDB}}
 	createServerAccount(t, s, body)
@@ -172,7 +169,7 @@ func TestServerAccountMirror_RecreatedAccountIsAnotherIdentity(t *testing.T) {
 	require.NotEmpty(t, first.Token)
 	old := s.mirrorOf(s.aliceDB, "clerk").ID
 
-	rec := s.do(http.MethodDelete, "/api/v1/server/accounts/clerk", s.adminToken, nil, nil)
+	rec := s.do(http.MethodDelete, accountPath(t, s, "clerk"), s.adminToken, nil, nil)
 	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 	createServerAccount(t, s, body)
 	_, second := signIn(t, s, s.aliceDB, "clerk", "clerk-pass-1")

@@ -12,7 +12,6 @@ import (
 // database's own path, so that the reply does not tell which names are
 // server accounts reaching the database.
 func TestServerAccountLogin_RefusalReadsAsTheDatabaseOne(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "clerk", "password": "clerk-pass-1", "databases": []string{s.aliceDB},

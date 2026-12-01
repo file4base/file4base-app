@@ -6,8 +6,6 @@ import (
 	"errors"
 	"strings"
 	"time"
-
-	"github.com/file4base/file4base-app/server/internal/dbal"
 )
 
 // ErrServerAccountNameTaken is returned when a database account of this
@@ -53,8 +51,7 @@ const mirrorRole = "user"
 // written to it since. A row left by another server account of the same name
 // (deleted, then created again) is retired rather than taken over: it keeps
 // what it owns, under its id as its name. A database account of the name
-// answers ErrServerAccountNameTaken. It works on PostgreSQL databases only,
-// which is the only engine server accounts sign in to.
+// answers ErrServerAccountNameTaken.
 func (s *Service) EnsureServerAccountMirror(ctx context.Context, accountID, name string) (string, error) {
 	if accountID == "" {
 		return "", errors.New("a server account without an id has no row")
@@ -62,12 +59,13 @@ func (s *Service) EnsureServerAccountMirror(ctx context.Context, accountID, name
 	id := ServerAccountUserID(accountID)
 	db := s.driver.DB()
 	now := time.Now().UTC()
+	p := s.driver.Dialect().Placeholder
 
 	// A database account of the name, in any letter case, comes first:
 	// it is the one that takes the name.
 	var holder string
 	err := db.QueryRowContext(ctx,
-		`SELECT id FROM sys_users WHERE lower(username) = lower($1)
+		`SELECT id FROM sys_users WHERE lower(username) = lower(`+p(1)+`)
 			ORDER BY (id LIKE 'srv-%'), id LIMIT 1`, name).Scan(&holder)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -79,18 +77,18 @@ func (s *Service) EnsureServerAccountMirror(ctx context.Context, accountID, name
 	default:
 		// The row of an earlier account of this name: never inherited.
 		if _, err := db.ExecContext(ctx, `
-			UPDATE sys_users SET username = id, password_hash = $1, role = $2, is_active = FALSE,
-				mfa_enabled = FALSE, mfa_secret = '', super_owner = FALSE, password_pending = FALSE, updated_at = $3
-			WHERE id = $4`,
+			UPDATE sys_users SET username = id, password_hash = `+p(1)+`, role = `+p(2)+`, is_active = FALSE,
+				mfa_enabled = FALSE, mfa_secret = '', super_owner = FALSE, password_pending = FALSE, updated_at = `+p(3)+`
+			WHERE id = `+p(4),
 			serverAccountPasswordMarker, mirrorRole, now, holder); err != nil {
 			return "", err
 		}
 	}
 
 	res, err := db.ExecContext(ctx, `
-		UPDATE sys_users SET username = $1, password_hash = $2, role = $3, is_active = TRUE, mfa_enabled = FALSE,
-			mfa_secret = '', super_owner = FALSE, password_pending = FALSE, updated_at = $4
-		WHERE id = $5`,
+		UPDATE sys_users SET username = `+p(1)+`, password_hash = `+p(2)+`, role = `+p(3)+`, is_active = TRUE, mfa_enabled = FALSE,
+			mfa_secret = '', super_owner = FALSE, password_pending = FALSE, updated_at = `+p(4)+`
+		WHERE id = `+p(5),
 		name, serverAccountPasswordMarker, mirrorRole, now, id)
 	if err != nil {
 		return "", err
@@ -100,8 +98,8 @@ func (s *Service) EnsureServerAccountMirror(ctx context.Context, accountID, name
 	}
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO sys_users (id, username, password_hash, role, is_active, mfa_enabled, mfa_secret, super_owner, password_pending, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, TRUE, FALSE, '', FALSE, FALSE, $5, $5)`,
-		id, name, serverAccountPasswordMarker, mirrorRole, now)
+		VALUES (`+p(1)+`, `+p(2)+`, `+p(3)+`, `+p(4)+`, TRUE, FALSE, '', FALSE, FALSE, `+p(5)+`, `+p(6)+`)`,
+		id, name, serverAccountPasswordMarker, mirrorRole, now, now)
 	if err != nil {
 		return "", err
 	}
@@ -111,10 +109,7 @@ func (s *Service) EnsureServerAccountMirror(ctx context.Context, accountID, name
 // HasDatabaseAccountNamed reports whether a database account (not a server
 // account's row) of this database has the name, ignoring case.
 func (s *Service) HasDatabaseAccountNamed(ctx context.Context, name string) (bool, error) {
-	q := `SELECT id FROM sys_users WHERE LOWER(username) = LOWER($1)`
-	if s.driver.Dialect().Engine() != dbal.EnginePostgres {
-		q = `SELECT id FROM sys_users WHERE LOWER(username) = LOWER(?)`
-	}
+	q := `SELECT id FROM sys_users WHERE LOWER(username) = LOWER(` + s.driver.Dialect().Placeholder(1) + `)`
 	var id string
 	err := s.driver.DB().QueryRowContext(ctx, q, strings.TrimSpace(name)).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {

@@ -10,19 +10,7 @@ import (
 
 	"github.com/file4base/file4base-app/server/internal/api"
 	"github.com/file4base/file4base-app/server/internal/auth"
-	"github.com/file4base/file4base-app/server/internal/dbal"
-	"github.com/file4base/file4base-app/server/internal/testdb"
 )
-
-// requireServerAccountSignIn skips a test of the server-account sign-in on an
-// engine it does not support yet: server accounts sign in to PostgreSQL
-// databases only, and CI runs the whole suite on MariaDB too (#217).
-func requireServerAccountSignIn(t *testing.T) {
-	t.Helper()
-	if testdb.Engine() != dbal.EnginePostgres {
-		t.Skip("server accounts sign in to PostgreSQL databases only")
-	}
-}
 
 type signInReply struct {
 	Token    string `json:"token"`
@@ -44,14 +32,7 @@ func signIn(t *testing.T, s *serverToolsHarness, database, username, password st
 	return rec.Code, reply
 }
 
-func createServerAccount(t *testing.T, s *serverToolsHarness, body map[string]interface{}) {
-	t.Helper()
-	rec := s.do(http.MethodPost, "/api/v1/server/accounts", s.adminToken, body, nil)
-	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-}
-
 func TestServerAccountLogin_SignsInToReachedDatabasesOnly(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "Clerk", "password": "clerk-pass-1", "databases": []string{s.aliceDB},
@@ -78,7 +59,6 @@ func TestServerAccountLogin_SignsInToReachedDatabasesOnly(t *testing.T) {
 }
 
 func TestServerAccountLogin_LeftoverRowNeverTakesThePassword(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "clerk", "password": "clerk-pass-1", "databases": []string{s.aliceDB},
@@ -88,7 +68,7 @@ func TestServerAccountLogin_LeftoverRowNeverTakesThePassword(t *testing.T) {
 
 	// Deleting the account leaves its row in the database. That row must not
 	// accept the old password through the database's own check.
-	rec := s.do(http.MethodDelete, "/api/v1/server/accounts/clerk", s.adminToken, nil, nil)
+	rec := s.do(http.MethodDelete, accountPath(t, s, "clerk"), s.adminToken, nil, nil)
 	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 
 	code, _ = signIn(t, s, s.aliceDB, "clerk", "clerk-pass-1")
@@ -96,7 +76,6 @@ func TestServerAccountLogin_LeftoverRowNeverTakesThePassword(t *testing.T) {
 }
 
 func TestServerAccountLogin_SessionEndsWithAccountChanges(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "clerk", "password": "clerk-pass-1", "databases": []string{s.aliceDB},
@@ -109,40 +88,38 @@ func TestServerAccountLogin_SessionEndsWithAccountChanges(t *testing.T) {
 	require.Equal(t, http.StatusOK, access(reply.Token))
 
 	// Disabling the account ends its session on the next request.
-	rec := s.do(http.MethodPut, "/api/v1/server/accounts/clerk/active", s.adminToken, map[string]bool{"active": false}, nil)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	setActive(t, s, "clerk", false)
 	assert.Equal(t, http.StatusUnauthorized, access(reply.Token))
 	codeDisabled, _ := signIn(t, s, s.aliceDB, "clerk", "clerk-pass-1")
 	assert.Equal(t, http.StatusUnauthorized, codeDisabled)
 
-	rec = s.do(http.MethodPut, "/api/v1/server/accounts/clerk/active", s.adminToken, map[string]bool{"active": true}, nil)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	setActive(t, s, "clerk", true)
 	_, again := signIn(t, s, s.aliceDB, "clerk", "clerk-pass-1")
 	require.NotEmpty(t, again.Token)
 	require.Equal(t, http.StatusOK, access(again.Token))
 
 	// A new password ends the session opened with the old one.
-	rec = s.do(http.MethodPut, "/api/v1/server/accounts/clerk/password", s.adminToken, map[string]string{"password": "clerk-pass-2"}, nil)
-	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	clerk := accountPath(t, s, "clerk")
+	rec := s.do(http.MethodPut, clerk+"/password", s.adminToken, map[string]string{"password": "clerk-pass-2"}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, http.StatusUnauthorized, access(again.Token))
 
-	// A new role takes effect at the next sign-in, and ends the session before it.
+	// A grant change ends the session, and the new grant applies at the next sign-in.
 	_, third := signIn(t, s, s.aliceDB, "clerk", "clerk-pass-2")
 	require.NotEmpty(t, third.Token)
-	rec = s.do(http.MethodPut, "/api/v1/server/accounts/clerk/role", s.adminToken, map[string]string{"role": "admin"}, nil)
+	rec = s.do(http.MethodPut, clerk+"/grants/"+s.aliceDB, s.adminToken, legacyGrant("admin", s.aliceDB), nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, http.StatusUnauthorized, access(third.Token))
 	_, fourth := signIn(t, s, s.aliceDB, "clerk", "clerk-pass-2")
 	assert.Equal(t, "admin", fourth.User.Role)
 
 	// Deleting the account ends every session it has.
-	rec = s.do(http.MethodDelete, "/api/v1/server/accounts/clerk", s.adminToken, nil, nil)
+	rec = s.do(http.MethodDelete, clerk, s.adminToken, nil, nil)
 	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 	assert.Equal(t, http.StatusUnauthorized, access(fourth.Token))
 }
 
 func TestServerAccountLogin_NameUsedByDatabaseAccountIsRefused(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	// bob is a database account of bobDB, so a server account of that name
 	// cannot be signed in there without merging the two.
@@ -154,7 +131,6 @@ func TestServerAccountLogin_NameUsedByDatabaseAccountIsRefused(t *testing.T) {
 }
 
 func TestServerAccountLogin_SuperOwnerAccountReachesServerTools(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "root3", "password": "root3-pass-1", "super_owner": true, "all_databases": true,
@@ -171,7 +147,6 @@ func TestServerAccountLogin_SuperOwnerAccountReachesServerTools(t *testing.T) {
 // change is undone, and removing a database from the account's scope ends
 // the session there at once.
 func TestServerAccountLogin_UndoneChangesDoNotReviveTokens(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "clerk", "password": "clerk-pass-1", "databases": []string{s.aliceDB},
@@ -179,17 +154,21 @@ func TestServerAccountLogin_UndoneChangesDoNotReviveTokens(t *testing.T) {
 	session := func(token string) int {
 		return s.do(http.MethodGet, "/api/v1/auth/session", token, nil, nil).Code
 	}
-	put := func(path string, body interface{}) {
+	put := func(path string, body map[string]interface{}) {
 		t.Helper()
-		rec := s.do(http.MethodPut, "/api/v1/server/accounts/clerk/"+path, s.adminToken, body, nil)
+		if path == "active" {
+			setActive(t, s, "clerk", body["active"].(bool))
+			return
+		}
+		rec := setScope(t, s, "clerk", body)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	}
 
 	// Disabled then enabled again, with no request in between.
 	_, first := signIn(t, s, s.aliceDB, "clerk", "clerk-pass-1")
 	require.NotEmpty(t, first.Token)
-	put("active", map[string]bool{"active": false})
-	put("active", map[string]bool{"active": true})
+	put("active", map[string]interface{}{"active": false})
+	put("active", map[string]interface{}{"active": true})
 	assert.Equal(t, http.StatusUnauthorized, session(first.Token))
 
 	// Removed from the scope: the live session ends on its next request...
@@ -210,7 +189,6 @@ func TestServerAccountLogin_UndoneChangesDoNotReviveTokens(t *testing.T) {
 // #190, finding 3: a database dropped and created again under its name is
 // not reached by the old database's server accounts.
 func TestServerAccountLogin_RecreatedDatabaseIsNotReached(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "clerk", "password": "clerk-pass-1", "role": "owner", "databases": []string{s.aliceDB, s.bobDB},
@@ -236,7 +214,6 @@ func TestServerAccountLogin_RecreatedDatabaseIsNotReached(t *testing.T) {
 // database. A server account bob scoped to aliceDB leaves the database
 // account bob of bobDB as it was.
 func TestServerAccountLogin_ScopedNameDoesNotLockOutOtherDatabases(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarness(t, true)
 	createServerAccount(t, s, map[string]interface{}{
 		"name": "bob", "password": "server-bob-1", "databases": []string{s.aliceDB},
@@ -253,27 +230,9 @@ func TestServerAccountLogin_ScopedNameDoesNotLockOutOtherDatabases(t *testing.T)
 	assert.True(t, reply.User.ServerAccount, "where it reaches, the name is the server account")
 }
 
-// On an engine server accounts do not sign in to yet, a server account
-// reaching every database leaves the database accounts of its name alone.
-func TestServerAccountLogin_OtherEnginesKeepTheirAccounts(t *testing.T) {
-	if testdb.Engine() == dbal.EnginePostgres {
-		t.Skip("server accounts sign in to PostgreSQL databases")
-	}
-	s := newServerToolsHarness(t, true)
-	createServerAccount(t, s, map[string]interface{}{
-		"name": "alice", "password": "server-alice-1", "all_databases": true,
-	})
-	code, reply := signIn(t, s, s.aliceDB, "alice", "alice-pass-1")
-	require.Equal(t, http.StatusOK, code)
-	assert.False(t, reply.User.ServerAccount)
-	code, _ = signIn(t, s, s.aliceDB, "alice", "server-alice-1")
-	assert.Equal(t, http.StatusUnauthorized, code)
-}
-
 // #190, point 4: a server account's failed sign-ins count once for the whole
 // server, by name and client address, not once per database it reaches.
 func TestServerAccountLogin_ThrottleIsServerWide(t *testing.T) {
-	requireServerAccountSignIn(t)
 	s := newServerToolsHarnessWith(t, true, func(o *api.Options) {
 		o.LoginThrottle = auth.NewLoginThrottle(3, time.Hour, time.Hour)
 	})

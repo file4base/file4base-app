@@ -337,8 +337,9 @@ func (m *MultiDatabaseManager) CreateDatabase(ctx context.Context, dbName string
 	return nil
 }
 
-// DropDatabase terminates existing connections and drops a database on the server
-func (m *MultiDatabaseManager) DropDatabase(ctx context.Context, dbName string) error {
+// CheckDroppable answers the error DropDatabase would refuse dbName with
+// before touching the server, so a caller can stop before its own cleanup.
+func (m *MultiDatabaseManager) CheckDroppable(dbName string) error {
 	dbName = strings.ToLower(strings.TrimSpace(dbName))
 	if !validDatabaseName.MatchString(dbName) {
 		return fmt.Errorf("invalid database name '%s'", dbName)
@@ -352,6 +353,15 @@ func (m *MultiDatabaseManager) DropDatabase(ctx context.Context, dbName string) 
 	if strings.EqualFold(dbName, m.defaultDBName) {
 		return fmt.Errorf("cannot drop '%s': it is the server's administrative database", dbName)
 	}
+	return nil
+}
+
+// DropDatabase terminates existing connections and drops a database on the server
+func (m *MultiDatabaseManager) DropDatabase(ctx context.Context, dbName string) error {
+	if err := m.CheckDroppable(dbName); err != nil {
+		return err
+	}
+	dbName = strings.ToLower(strings.TrimSpace(dbName))
 
 	// Close driver connection to target db if open in pool
 	m.mu.Lock()

@@ -259,6 +259,12 @@ func envBytes(name string, def int64) int64 {
 }
 
 func main() {
+	// The host's recovery commands (reset-password, create-admin) run and
+	// exit without starting the server.
+	if isAdminCommand(os.Args[1:]) {
+		mainAdminCommand(os.Args[1:])
+	}
+
 	engineStr := os.Getenv("DB_ENGINE")
 	if engineStr == "" {
 		engineStr = "postgres"

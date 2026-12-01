@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/file4base/file4base-app/server/internal/auth"
 	"github.com/file4base/file4base-app/server/internal/control"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/schema"
@@ -15,27 +16,28 @@ import (
 )
 
 // takesServerAccountPath reports whether a sign-in to database goes through
-// the server accounts: only when a server account of the name reaches it, on
-// an engine server accounts sign in to. Anywhere else the name is a database
+// the server accounts: only when a server account of the name reaches it,
+// on any engine. Anywhere else the name is a database
 // account name like any other, so a server account bob scoped to one
 // database does not lock out the database account bob of another. A name
 // with "@" is a directory account and never one of these. A failed read of
 // the control store is an error, never "not a server account": the caller
 // refuses the sign-in rather than check the name against the database's own
 // accounts.
-func (h *SecurityHandler) takesServerAccountPath(ctx context.Context, username, database string, driver dbal.DatabaseDriver) (bool, error) {
-	return takesServerAccountPath(ctx, h.controlStore, username, database, driver)
+func (h *SecurityHandler) takesServerAccountPath(ctx context.Context, username, database string) (bool, error) {
+	return takesServerAccountPath(ctx, h.controlStore, username, database)
 }
 
-func takesServerAccountPath(ctx context.Context, store *control.Store, username, database string, driver dbal.DatabaseDriver) (bool, error) {
+func takesServerAccountPath(ctx context.Context, store *control.Store, username, database string) (bool, error) {
 	if store == nil || strings.Contains(username, "@") {
-		return false, nil
-	}
-	if driver.Dialect().Engine() != dbal.EnginePostgres {
 		return false, nil
 	}
 	return store.ServerAccountReaches(ctx, username, database)
 }
+
+// codeAccessPathDenied is a sign-in with the right password through a path
+// the account's grant does not open (spec 3.1, step 4).
+const codeAccessPathDenied = "access_path_denied"
 
 var (
 	// errServerAccountsUnavailable is a sign-in refused because the control
@@ -51,21 +53,6 @@ var (
 func writeServerAccountsUnavailable(w http.ResponseWriter, r *http.Request) {
 	telemetry.WriteProblem(w, r, http.StatusServiceUnavailable, "Accounts Unavailable",
 		errServerAccountsUnavailable.Error())
-}
-
-// serverAccountReaches reports whether a server account may sign in to a
-// database. Names are compared exactly, as the control store compares them
-// when it checks the session: two databases may differ in case only.
-func serverAccountReaches(acc *control.ServerAccount, database string) bool {
-	if acc.AllDatabases {
-		return true
-	}
-	for _, db := range acc.Databases {
-		if db == database {
-			return true
-		}
-	}
-	return false
 }
 
 // signInServerAccount signs a server account in to one database. The account
@@ -88,10 +75,20 @@ func (h *SecurityHandler) signInServerAccount(w http.ResponseWriter, r *http.Req
 	}
 	acc, err := h.controlStore.AuthenticateServerAccount(ctx, username, password)
 	if err != nil && !errors.Is(err, control.ErrInvalidCredentials) {
-		telemetry.WriteInternalError(w, r, errors.New("failed checking the server account"))
+		writeServerAccountsUnavailable(w, r)
 		return
 	}
-	if err != nil || !serverAccountReaches(acc, dbName) {
+	var access control.Access
+	if err == nil {
+		access, _, err = h.controlStore.EffectiveAccess(ctx, acc.ID, dbName)
+		if err != nil && !errors.Is(err, control.ErrServerAccountNotFound) {
+			writeServerAccountsUnavailable(w, r)
+			return
+		}
+	}
+	// No access there (a grant removed since the lookup) reads as a wrong
+	// password: it tells nothing of the account's other databases.
+	if err != nil || control.LevelRank(access.Level) == 0 {
 		if locked, retryAfter := h.throttle.Fail(throttleKey); locked {
 			writeLockedOut(w, r, retryAfter)
 			return
@@ -99,15 +96,17 @@ func (h *SecurityHandler) signInServerAccount(w http.ResponseWriter, r *http.Req
 		telemetry.WriteProblem(w, r, http.StatusUnauthorized, "Authentication Failed", schema.ErrInvalidCredentials.Error())
 		return
 	}
-
-	if driver.Dialect().Engine() != dbal.EnginePostgres {
-		telemetry.WriteProblem(w, r, http.StatusUnprocessableEntity, "Validation Failed",
-			"server accounts sign in to PostgreSQL databases only")
+	// The password was right: the access path is revealed to its holder only.
+	if !access.Paths.Client {
+		h.throttle.Succeed(throttleKey)
+		writeCodedProblem(w, r, http.StatusForbidden, "Access Path Denied",
+			"this server account's grant on the database does not include the File4Base client", codeAccessPathDenied)
 		return
 	}
 
 	h.throttle.Succeed(throttleKey)
 	h.syncProjectSecurity(ctx, dbName, svc)
+	access = capAdminDatabase(access, dbName, h.adminDatabase, acc.HasRole(control.RoleAdministerServer))
 
 	userID, err := svc.EnsureServerAccountMirror(ctx, acc.ID, acc.Name)
 	if errors.Is(err, schema.ErrServerAccountNameTaken) {
@@ -123,7 +122,9 @@ func (h *SecurityHandler) signInServerAccount(w http.ResponseWriter, r *http.Req
 
 	// The stamp of the state the password was checked against, not a later
 	// read: a change in between ends the session on its first request.
-	token, sess, err := h.sessions.CreateForServerAccount(userID, acc.Name, acc.Role, dbName, acc.SessionStamp(), acc.SuperOwner, acc.ID)
+	role := sessionRoleForGrant(access)
+	administer := acc.HasRole(control.RoleAdministerServer)
+	token, sess, err := h.sessions.CreateForServerAccount(userID, acc.Name, role, dbName, acc.SessionStamp(), administer, acc.ID)
 	if err != nil {
 		telemetry.WriteInternalError(w, r, errors.New("failed creating session"))
 		return
@@ -131,25 +132,22 @@ func (h *SecurityHandler) signInServerAccount(w http.ResponseWriter, r *http.Req
 	clientIP, webContainer, userAgent := extractClientSessionMeta(r, h.clientIP)
 	h.sessions.TouchMeta(token, clientIP, webContainer, userAgent)
 
-	capabilities, err := svc.CapabilitiesOf(ctx, acc.Role)
-	if err != nil {
-		telemetry.WriteInternalError(w, r, errors.New("failed reading role privileges"))
-		return
-	}
-
+	grant := auth.ServerGrant{Level: access.Level, Client: access.Paths.Client,
+		Export: access.Export, Import: access.Import, Design: access.Design}
 	resp := map[string]interface{}{
 		"status":   "ok",
 		"database": dbName,
 		"user": map[string]interface{}{
 			"id":             userID,
 			"username":       acc.Name,
-			"role":           acc.Role,
-			"super_owner":    acc.SuperOwner,
+			"role":           role,
+			"super_owner":    administer,
 			"server_account": true,
 		},
 		"token":        token,
 		"token_type":   "Bearer",
-		"capabilities": capabilities,
+		"capabilities": serverGrantCapabilities(grant),
+		"access":       access,
 		"expires_at":   sess.ExpiresAt.UTC().Format(time.RFC3339),
 	}
 	h.addSignInProjectFields(ctx, dbName, resp)

@@ -20,7 +20,6 @@ import (
 // sign-in refuse the name too, rather than sign in the database account of
 // that name in its place. Elsewhere the database account signs in as before.
 func TestServerAccountName_OtherSignInsRefuseTheDatabaseAccount(t *testing.T) {
-	requireServerAccountSignIn(t)
 	shop := uniqueDB("shop")
 	s := newServerToolsHarnessWith(t, true, func(o *api.Options) {
 		o.DataAPI = &fmdapi.Config{Databases: []fmdapi.DatabaseAlias{{Name: shop, Database: shop}}}
@@ -68,8 +67,7 @@ func TestServerAccountName_OtherSignInsRefuseTheDatabaseAccount(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, dataAPISignIn())
 
 	// Out of the server account's scope, the database account is back.
-	rec = s.do(http.MethodPut, "/api/v1/server/accounts/carol/scope", s.adminToken,
-		map[string]interface{}{"databases": []string{s.bobDB}}, nil)
+	rec = setScope(t, s, "carol", map[string]interface{}{"databases": []string{s.bobDB}})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, http.StatusOK, dataAPISignIn())
 }
