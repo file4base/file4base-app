@@ -24,7 +24,6 @@ const (
 	codeAlreadySetUp    = "already_set_up"
 	codeInvalidSetup    = "invalid_setup_code"
 	codeNoServerRole    = "no_server_role"
-	codeNoChangeNeeded  = "password_change_not_required"
 	maxSetupRequestSize = 1 << 12
 )
 
@@ -229,9 +228,10 @@ type consoleChangePasswordRequest struct {
 	NewPassword string `json:"new_password"`
 }
 
-// ConsoleChangePassword lets the holder of an account whose password must be
-// changed choose a new one, with the current password and no session, as a
-// sign-in refused with password_change_required cannot open one. It shares
+// ConsoleChangePassword lets the holder of a server account choose a new
+// password, with the current one and no session: at any time, and when the
+// password must be changed, since a sign-in refused with
+// password_change_required cannot open one. It shares
 // the sign-in throttle, answers a wrong password as the sign-in does, and
 // 503 when the control store cannot be read. Success is 204: the account's
 // revision rose, so the console signs in again with the new password.
@@ -264,11 +264,6 @@ func (h *ServerAdminHandler) ConsoleChangePassword(w http.ResponseWriter, r *htt
 		// right password.
 		telemetry.WriteValidationProblem(w, r, err.Error(),
 			[]telemetry.InvalidParam{{Name: "new_password", Reason: strings.TrimPrefix(err.Error(), control.ErrInvalidServerAccount.Error()+": ")}})
-		return
-	case errors.Is(err, control.ErrPasswordChangeNotRequired):
-		h.console.throttle.Succeed(throttleKey)
-		writeCodedProblem(w, r, http.StatusConflict, "No Password Change Required",
-			"this server account's password is not set to be changed; an administrator changes it from the console", codeNoChangeNeeded)
 		return
 	case errors.Is(err, control.ErrRevisionMismatch), errors.Is(err, control.ErrServerAccountNotFound):
 		// The account changed, or was deleted, after its password was checked.

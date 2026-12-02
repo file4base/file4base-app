@@ -185,14 +185,18 @@ docker exec -it file4base-api /app/server reset-password --enable --grant-admin 
 # which must be changed at the next sign-in
 printf '%s\n' "$NEW_PASSWORD" | docker exec -i file4base-api /app/server reset-password --password-stdin <name>
 docker exec file4base-api /app/server reset-password --generate <name>
-# A server with no administrator yet (unattended install)
+# A server with no administrator yet (unattended install); --generate works
+# here too, and that password must also be changed at the first sign-in
 docker exec -it file4base-api /app/server create-admin <name>
 ```
 
 The password is never an argument. The commands write the control store
-(`CONTROL_DB_PATH`) while the server runs, and each one writes a
-`server_access: ... by host` line to the server log (`docker logs file4base-api`).
-`create-admin` is refused once the server has an active administrator.
+(`CONTROL_DB_PATH`) while the server runs. Each one is audited there, in the
+same transaction as the change, and shows in the console's audit trail as
+`Host reset-password` or `Host create-admin` by `host`, kept even when the
+trail is cleared; it also writes a `server_access: ... by host` line to the
+server log (`docker logs file4base-api`). `create-admin` is refused once the
+server has an active administrator.
 
 An administrator who sets someone's password in the console can tick *Must be
 changed at the next sign-in* (`must_change_password`). Until its holder

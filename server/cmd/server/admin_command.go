@@ -122,26 +122,25 @@ func runAdminCommand(args []string, cio adminCommandIO) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	// A generated password was printed, so it is changed at the first
+	// sign-in; one the person at the host chose is not. What changed is
+	// audited in the control store with the change itself (host events).
 	var acc *control.ServerAccount
 	var done []string
 	switch cmd {
 	case "create-admin":
-		acc, err = store.CreateFirstAdministrator(ctx, name, password)
+		done = []string{"created with administer_server"}
+		if generated {
+			done = append(done, "to be changed at the first sign-in")
+		}
+		acc, err = store.CreateFirstAdministratorFromHost(ctx, name, password, generated, done)
 		switch {
 		case errors.Is(err, control.ErrAlreadySetUp):
 			return fail("this server already has an active administrator; use reset-password %s --grant-admin to recover an account", name)
 		case errors.Is(err, control.ErrServerAccountExists):
 			return fail("a server account named %q exists; use reset-password %s --enable --grant-admin", name, name)
 		}
-		done = []string{"created with administer_server"}
 	default:
-		// A generated password was printed, so it is changed at the first
-		// sign-in; one the person at the host chose is not.
-		acc, err = store.RecoverServerAccount(ctx, name, control.ServerAccountRecovery{
-			Password: password, MustChangePassword: generated, Enable: *enable, GrantAdmin: *grantAdmin})
-		if errors.Is(err, control.ErrServerAccountNotFound) {
-			return fail("no server account named %q", name)
-		}
 		done = []string{"password set", "open sessions ended"}
 		if generated {
 			done = append(done, "to be changed at the next sign-in")
@@ -151,6 +150,11 @@ func runAdminCommand(args []string, cio adminCommandIO) int {
 		}
 		if *grantAdmin {
 			done = append(done, "holds administer_server")
+		}
+		acc, err = store.RecoverServerAccount(ctx, name, control.ServerAccountRecovery{
+			Password: password, MustChangePassword: generated, Enable: *enable, GrantAdmin: *grantAdmin, HostDetails: done})
+		if errors.Is(err, control.ErrServerAccountNotFound) {
+			return fail("no server account named %q", name)
 		}
 	}
 	if err != nil {

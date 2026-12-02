@@ -1,11 +1,13 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/file4base/file4base-app/server/internal/control"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -67,9 +69,10 @@ func TestConsolePasswordChange_RequiredAtNextSignIn(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, code)
 	h.consoleToken("s.bernard", "second-pass-1")
 
+	// With nothing required, the holder changes it again.
 	code, p = h.changeOwnPassword("s.bernard", "second-pass-1", "third-pass-1")
-	assert.Equal(t, http.StatusConflict, code)
-	assert.Equal(t, "password_change_not_required", p.Code)
+	require.Equal(t, http.StatusNoContent, code, "%+v", p)
+	h.consoleToken("s.bernard", "third-pass-1")
 
 	// Without must_change_password, a reset is as before.
 	rec = h.do(http.MethodPut, "/api/v1/server/accounts/"+acc.ID+"/password", admin,
@@ -108,4 +111,47 @@ func TestConsolePasswordChange_ThrottledAndFailsClosed(t *testing.T) {
 	require.NoError(t, closed.store.Close())
 	code, _ = closed.changeOwnPassword("c.dupont", "admin-pass-1", "second-pass-1")
 	assert.Equal(t, http.StatusServiceUnavailable, code)
+}
+
+// A recovery from the host is in the server's audit trail, as the host
+// command wrote it in the control store (#254), and clearing the trail keeps
+// it.
+func TestAuditLogs_ListHostRecoveryAndKeepItOnClear(t *testing.T) {
+	h := newConsoleHarness(t, nil)
+	admin := h.firstAdmin("c.dupont", "admin-pass-1")
+	_, err := h.store.RecoverServerAccount(context.Background(), "c.dupont", control.ServerAccountRecovery{
+		Enable: true, HostDetails: []string{"open sessions ended", "enabled"}})
+	require.NoError(t, err)
+	// The recovery raised the revision, so the console signs in again.
+	admin = h.consoleToken("c.dupont", "admin-pass-1")
+
+	type trail struct {
+		Events []struct {
+			Category, Action, Actor, Target, Details string
+		} `json:"events"`
+	}
+	hostEvents := func() (n int, details string) {
+		t.Helper()
+		var got trail
+		rec := h.do(http.MethodGet, "/api/v1/server/audit-logs", admin, nil, &got)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		for _, ev := range got.Events {
+			if ev.Actor == "host" {
+				n++
+				details = ev.Details
+				assert.Equal(t, "server_access", ev.Category)
+				assert.Equal(t, "Host reset-password", ev.Action)
+				assert.Equal(t, "c.dupont", ev.Target)
+			}
+		}
+		return n, details
+	}
+	n, details := hostEvents()
+	require.Equal(t, 1, n)
+	assert.Contains(t, details, "enabled")
+
+	rec := h.do(http.MethodDelete, "/api/v1/server/audit-logs", admin, nil, nil)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	n, _ = hostEvents()
+	assert.Equal(t, 1, n, "clearing the trail keeps the host's recoveries")
 }

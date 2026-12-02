@@ -35,7 +35,6 @@ const MESSAGES = {
   invalid_setup_code: 'This setup code is not the right one.',
   no_server_role: 'This account has no server role, so it cannot use the console.',
   password_change_required: 'The password of this account must be changed before signing in.',
-  password_change_not_required: 'The password of this account is not set to be changed. Ask an administrator to change it.',
   reserved: 'This setting is not available yet.',
 };
 

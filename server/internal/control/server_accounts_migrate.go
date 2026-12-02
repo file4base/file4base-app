@@ -33,6 +33,8 @@ var serverAccessSchema = []string{
 		PRIMARY KEY (principal_type, principal_id, database_name)
 	);`,
 	`CREATE INDEX IF NOT EXISTS server_grants_database ON server_grants(database_name);`,
+	// The audit of the host's recovery commands (host_events.go).
+	hostEventsTable,
 }
 
 // serverAccountsTable is the current shape of server_accounts: the random id

@@ -1638,12 +1638,53 @@ func (h *ServerAdminHandler) ListAuditLogs(w http.ResponseWriter, r *http.Reques
 	logs := make([]AuditEvent, len(h.auditLogs))
 	copy(logs, h.auditLogs)
 	h.mu.RUnlock()
+	// The host's recovery commands audit in the control store (#254): their
+	// events are listed with the server's own, newest first. A store that
+	// cannot be read answers 503 rather than a trail that hides them.
+	if h.controlStore != nil {
+		hostEvents, err := h.controlStore.ListHostEvents(r.Context())
+		if err != nil {
+			writeServerAccountsUnavailable(w, r)
+			return
+		}
+		for _, ev := range hostEvents {
+			logs = append(logs, hostAuditEvent(ev))
+		}
+		sort.SliceStable(logs, func(i, j int) bool { return auditTime(logs[i]).After(auditTime(logs[j])) })
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{"events": logs})
 }
 
-// ClearAuditLogs clears the in-memory audit trail and records the clear event.
+// hostAuditEvent shows a host event as an audit event: category
+// server_access, actor "host".
+func hostAuditEvent(ev control.HostEvent) AuditEvent {
+	at := ev.At
+	if t, err := time.Parse(time.RFC3339Nano, ev.At); err == nil {
+		at = t.UTC().Format(time.RFC3339)
+	}
+	details, _ := json.Marshal(map[string]string{"account_id": ev.AccountID, "changes": ev.Details})
+	return AuditEvent{
+		ID:        fmt.Sprintf("host-%d", ev.ID),
+		Timestamp: at,
+		Category:  "server_access",
+		Action:    "Host " + ev.Action,
+		Actor:     "host",
+		Target:    ev.AccountName,
+		Status:    "success",
+		Details:   string(details),
+	}
+}
+
+func auditTime(ev AuditEvent) time.Time {
+	t, _ := time.Parse(time.RFC3339, ev.Timestamp)
+	return t
+}
+
+// ClearAuditLogs clears the in-memory audit trail and records the clear
+// event. The host events stay: they are the trace of a recovery from the
+// host, which an administrator recovered that way must not be able to erase.
 func (h *ServerAdminHandler) ClearAuditLogs(w http.ResponseWriter, r *http.Request) {
 	sess := currentSession(r)
 	h.mu.Lock()

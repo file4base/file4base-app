@@ -115,12 +115,19 @@ export function renderSignIn(main, ctx) {
   const name = el('input', { type: 'text', autocomplete: 'username', required: true, maxLength: 64 });
   const password = el('input', { type: 'password', autocomplete: 'current-password', required: true });
   const submit = el('button', { type: 'submit', class: 'btn btn-primary', text: 'Sign in' });
+  // Any server account changes its own password with the current one.
+  const change = el('button', { type: 'button', class: 'btn', text: 'Change my password', on: { click: () => {
+    if (!form.reportValidity()) return;
+    const current = password.value;
+    password.value = '';
+    renderChangePassword(main, ctx, name.value.trim(), current, false);
+  } } });
   const form = el('form', { class: 'card narrow' },
     el('p', { text: 'Sign in with a server account that has the administer_server role.' }),
     msg.node,
     field('Username', name),
     field('Password', password),
-    el('div', { class: 'actions' }, submit));
+    el('div', { class: 'actions' }, change, submit));
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (!form.reportValidity()) return;
@@ -134,7 +141,7 @@ export function renderSignIn(main, ctx) {
         ctx.navigate('#/accounts');
       } catch (err) {
         if (err.code === 'password_change_required') {
-          renderChangePassword(main, ctx, name.value.trim(), current);
+          renderChangePassword(main, ctx, name.value.trim(), current, true);
           return;
         }
         msg.show('error', err.status === 401 ? 'The username or the password is not right.' : err.message);
@@ -145,16 +152,19 @@ export function renderSignIn(main, ctx) {
   name.focus();
 }
 
-// renderChangePassword asks for a new password after a sign-in was refused
-// with password_change_required. The current password stays in this page's
-// closure only, and is dropped once the change is sent.
-function renderChangePassword(main, ctx, name, current) {
+// renderChangePassword asks for a new password, after a sign-in was refused
+// with password_change_required (required) or at the holder's request. The
+// current password stays in this page's closure only, and is dropped once
+// the change is sent.
+function renderChangePassword(main, ctx, name, current, required) {
   const msg = messages();
   const pw = passwordInputs('New password');
   const submit = el('button', { type: 'submit', class: 'btn btn-primary', text: 'Change the password' });
   const cancel = el('button', { type: 'button', class: 'btn', text: 'Cancel', on: { click: () => { current = ''; renderSignIn(main, ctx); } } });
   const form = el('form', { class: 'card narrow' },
-    el('p', { text: `An administrator set the password of ${name} to be changed. Choose a new one to sign in.` }),
+    el('p', { text: required
+      ? `An administrator set the password of ${name} to be changed. Choose a new one to sign in.`
+      : `Choose a new password for ${name}. Its other sessions end when it changes.` }),
     msg.node,
     ...pw.fields,
     el('div', { class: 'actions' }, cancel, submit));

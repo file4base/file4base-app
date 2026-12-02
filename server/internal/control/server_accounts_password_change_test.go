@@ -10,16 +10,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A password set to be changed is changed by its holder with the current
-// one; the change clears the requirement and raises the revision.
+// A holder changes their own password with the current one, at any time; a
+// change clears a requirement an administrator set and raises the revision.
 func TestServerAccount_PasswordChangeAtNextSignIn(t *testing.T) {
 	ctx := context.Background()
 	store := newServerAccountStore(t)
 	acc := mustCreateAccount(t, store, "s.bernard", "first-pass-1")
 	assert.False(t, acc.MustChangePassword, "a new account has nothing to change")
 
-	_, err := store.ChangeServerAccountPassword(ctx, "s.bernard", "first-pass-1", "second-pass-1")
-	assert.ErrorIs(t, err, ErrPasswordChangeNotRequired)
+	own, err := store.ChangeServerAccountPassword(ctx, "s.bernard", "first-pass-1", "chosen-pass-1")
+	require.NoError(t, err, "a holder changes their password with no requirement")
+	assert.False(t, own.MustChangePassword)
+	assert.Greater(t, own.Revision, acc.Revision, "the change ends the account's sessions")
+	acc = own
 
 	reset, err := store.SetServerAccountPassword(ctx, acc.ID, AnyRevision, "temporary-pass-1", true)
 	require.NoError(t, err)
@@ -42,8 +45,9 @@ func TestServerAccount_PasswordChangeAtNextSignIn(t *testing.T) {
 	assert.Greater(t, changed.Revision, reset.Revision, "the change ends the account's sessions")
 	_, err = store.AuthenticateServerAccount(ctx, "s.bernard", "temporary-pass-1")
 	assert.ErrorIs(t, err, ErrInvalidCredentials)
-	_, err = store.ChangeServerAccountPassword(ctx, "s.bernard", "second-pass-1", "third-pass-1")
-	assert.ErrorIs(t, err, ErrPasswordChangeNotRequired, "only once")
+	again, err := store.ChangeServerAccountPassword(ctx, "s.bernard", "second-pass-1", "third-pass-1")
+	require.NoError(t, err, "and again, with nothing required")
+	assert.False(t, again.MustChangePassword)
 
 	// A disabled account cannot change it either: it reads as a wrong password.
 	_, err = store.SetServerAccountPassword(ctx, acc.ID, AnyRevision, "temporary-pass-2", true)

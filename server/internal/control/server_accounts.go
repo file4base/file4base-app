@@ -42,10 +42,6 @@ var ErrInvalidServerAccount = errors.New("invalid server account")
 // account (If-Match) that is not the current one: someone else changed it.
 var ErrRevisionMismatch = errors.New("the server account changed since that revision was read")
 
-// ErrPasswordChangeNotRequired is returned when an account changes its own
-// password without signing in, but no administrator asked it to.
-var ErrPasswordChangeNotRequired = errors.New("this server account is not required to change its password")
-
 func invalidServerAccount(reason string) error {
 	return fmt.Errorf("%w: %s", ErrInvalidServerAccount, reason)
 }
@@ -575,14 +571,13 @@ func (s *Store) AuthenticateServerAccount(ctx context.Context, name, password st
 	return acc, nil
 }
 
-// ChangeServerAccountPassword lets the holder of an account an administrator
-// gave a password to be changed (MustChangePassword) choose a new one, with
-// the current password instead of a session. It fails as
-// AuthenticateServerAccount does, with ErrPasswordChangeNotRequired for an
-// account that has nothing to change, and with ErrRevisionMismatch when the
-// account changed after its password was checked. The new password replaces
-// the old one, clears the requirement and raises the revision, in one
-// transaction.
+// ChangeServerAccountPassword lets the holder of an account choose a new
+// password, with the current one instead of a session: at any time, and
+// before any session opens when an administrator set it to be changed
+// (MustChangePassword). It fails as AuthenticateServerAccount does, and with
+// ErrRevisionMismatch when the account changed after its password was
+// checked. The new password replaces the old one, clears any requirement and
+// raises the revision, in one transaction.
 func (s *Store) ChangeServerAccountPassword(ctx context.Context, name, current, newPassword string) (*ServerAccount, error) {
 	if err := validateServerAccountPassword(newPassword); err != nil {
 		return nil, err
@@ -590,9 +585,6 @@ func (s *Store) ChangeServerAccountPassword(ctx context.Context, name, current, 
 	acc, err := s.AuthenticateServerAccount(ctx, name, current)
 	if err != nil {
 		return nil, err
-	}
-	if !acc.MustChangePassword {
-		return nil, ErrPasswordChangeNotRequired
 	}
 	if newPassword == current {
 		return nil, invalidServerAccount("the new password must differ from the current one")

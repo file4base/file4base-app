@@ -276,7 +276,8 @@ password still answers `401`. No session opens, so the stamp check needs no
 new case: the reset raised the revision and ended the account's sessions,
 including the console session of an administrator who sets it on their own
 account. The holder changes it with `POST /api/v1/server/auth/change-password`
-(`{name, password, new_password}`, no session), which shares the sign-in's
+(`{name, password, new_password}`, no session), which any server account may
+use at any time, required to change its password or not, and which shares the sign-in's
 throttle and `503`, requires a new password different from the current one,
 and in one transaction sets it, clears the requirement and raises the
 revision, conditional on the revision read with the checked password. It
@@ -602,13 +603,21 @@ their session offers one.
      while the server runs, which reads the change on the account's next
      request. It never creates a store: one missing where `CONTROL_DB_PATH`
      points is not the server's.
-   - **It is logged** as a `server_access: ... by host` line in the server's
-     log (`docker logs`), never with the password. The API's `server_access`
-     audit events are kept in the server process's memory and do not include
-     it; the password change the holder then makes in the console is
-     audited (`Change Own Password`).
+   - **It is audited** in the control store, in the transaction of the change
+     (table `host_events`: time, command, account, what changed in words,
+     never the password; the newest 200 are kept), and logged as a
+     `server_access: ... by host` line in the server's log (`docker logs`).
+     The server's own audit events are kept in its memory; `GET
+     /api/v1/server/audit-logs` lists both, newest first, a host event as
+     category `server_access`, action `Host reset-password` or
+     `Host create-admin`, actor `host`, and answers `503` when the store
+     cannot be read rather than hide them. Clearing the trail keeps the host
+     events: an administrator recovered from the host must not be able to
+     erase the trace of it. The password change the holder then makes in
+     the console is audited (`Change Own Password`).
    - `create-admin <name>` creates an `administer_server` account the same way,
-     for unattended installs that set up without the page. It is refused once
+     for unattended installs that set up without the page; with `--generate`,
+     the password must be changed at the first sign-in. It is refused once
      an administrator exists; use `reset-password --grant-admin` then.
 
 ### 6.3 Creating a solution
