@@ -104,22 +104,52 @@ func TestBootstrap_ReservedDatabasesNeedSuperOwnerOrSetupCode(t *testing.T) {
 	assert.Equal(t, http.StatusCreated, code)
 }
 
-// Without public database creation, nobody can sign in on a fresh server, so
-// the setup code alone lets the operator create the admin database (#236).
+// Without public database creation (the default, #202), nobody can sign in on
+// a fresh server, so the setup code alone lets the operator create a reserved
+// database (#236): this is the README's First solution, with no setting to
+// toggle and no restart.
 func TestBootstrap_SetupCodeWithoutPublicCreation(t *testing.T) {
-	adminDB := uniqueDB("f4b_adm")
-	h := newAPIHarness(t, api.Options{AllowPublicDatabaseCreation: false, AdminDatabase: adminDB})
-	body := map[string]string{"database": adminDB, "user": "admin", "password": "admin-secret-pw"}
-	assert.Equal(t, http.StatusUnauthorized, h.do(http.MethodPost, "/api/v1/databases", "", body, nil).Code)
-	assert.Equal(t, http.StatusUnauthorized, h.do(http.MethodPost, "/api/v1/databases", "",
-		map[string]string{"database": uniqueDB("f4b_free"), "user": "eve", "password": "eve-secret-pw", "setup_code": testSetupCode}, nil).Code,
-		"the code opens only the reserved names")
+	adminDB, mainDB := uniqueDB("f4b_adm"), uniqueDB("f4b_main")
+	h := newAPIHarness(t, api.Options{AllowPublicDatabaseCreation: false, AdminDatabase: adminDB, SuperOwnerSeed: []string{mainDB + ":admin"}})
+	body := map[string]string{"database": mainDB, "user": "admin", "password": "admin-secret-pw"}
+
+	// Without the code, a reserved name answers 403 setup_code_required, so
+	// that the New Database dialog asks for the code.
+	var p reservedProblem
+	rec := h.do(http.MethodPost, "/api/v1/databases", "", body, &p)
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	assert.True(t, p.SetupCodeRequired)
+	assert.Equal(t, mainDB, p.ReservedDatabase)
+	body["setup_code"] = "WRONG-CODE-0000-0000"
+	rec = h.do(http.MethodPost, "/api/v1/databases", "", body, &p)
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	assert.Contains(t, p.Detail, "not valid")
+	free := uniqueDB("f4b_free")
+	rec = h.do(http.MethodPost, "/api/v1/databases", "",
+		map[string]string{"database": free, "user": "eve", "password": "eve-secret-pw", "setup_code": testSetupCode}, nil)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code, "the code opens only the reserved names")
+	assert.Contains(t, rec.Body.String(), "setup code")
 
 	body["setup_code"] = testSetupCode
-	rec := h.do(http.MethodPost, "/api/v1/databases", "", body, nil)
+	rec = h.do(http.MethodPost, "/api/v1/databases", "", body, nil)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	t.Cleanup(func() { _ = h.mgr.DropDatabase(context.Background(), mainDB) })
+	admin := h.login(mainDB, "admin", "admin-secret-pw")
+	var access accessView
+	h.do(http.MethodGet, "/api/v1/server/access", admin, nil, &access)
+	assert.True(t, access.SuperOwner, "the seeded first owner is a super-owner")
+
+	// The deprecated admin database works the same way.
+	rec = h.do(http.MethodPost, "/api/v1/databases", "",
+		map[string]string{"database": adminDB, "user": "root", "password": "root-secret-pw", "setup_code": testSetupCode}, nil)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	t.Cleanup(func() { _ = h.mgr.DropDatabase(context.Background(), adminDB) })
-	var access accessView
-	h.do(http.MethodGet, "/api/v1/server/access", h.login(adminDB, "admin", "admin-secret-pw"), nil, &access)
+	access = accessView{}
+	h.do(http.MethodGet, "/api/v1/server/access", h.login(adminDB, "root", "root-secret-pw"), nil, &access)
 	assert.True(t, access.ServerAdmin)
+
+	// The next solutions come from the signed-in owner.
+	rec = h.do(http.MethodPost, "/api/v1/databases", admin, map[string]string{"database": free, "user": "eve", "password": "eve-secret-pw"}, nil)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	t.Cleanup(func() { _ = h.mgr.DropDatabase(context.Background(), free) })
 }

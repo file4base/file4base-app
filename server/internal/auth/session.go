@@ -81,6 +81,15 @@ type Session struct {
 	// session of its own account in its own solution; revoking the sign-in
 	// that started the group revokes all of them.
 	Group string
+	// ServerAccount is the id of the server account the session was opened
+	// with, or empty for a session of a database account. Such a session is
+	// checked against the server account's state in the control store, never
+	// against its row in the database.
+	ServerAccount string
+	// Grant is, for a server-account session, the grant of its database as
+	// the control store resolved it for this request (the middleware sets it
+	// on every request, with Role and SuperOwner). Empty otherwise.
+	Grant ServerGrant
 	// Linked marks a session opened in a solution of another session's
 	// group, rather than by a sign-in of its own.
 	Linked bool
@@ -91,6 +100,17 @@ type Session struct {
 	// sign-in, then only accepts the token on requests that name the
 	// database the same way.
 	DataAPIName string
+}
+
+// ServerGrant is the resolved grant of a server-account session in its
+// database (docs/specs/server_access_model.md 2.3). Level is none,
+// read_only, read_write or full.
+type ServerGrant struct {
+	Level  string `json:"level"`
+	Client bool   `json:"client"`
+	Export bool   `json:"export"`
+	Import bool   `json:"import"`
+	Design bool   `json:"design"`
 }
 
 // IsOwner reports whether the session belongs to a database owner.
@@ -192,6 +212,24 @@ func (s *Store) Create(userID, username, role, database, stamp string, superOwne
 	sess.Group = digest(token)
 	s.sessions[digest(token)] = sess
 	return token, *sess, nil
+}
+
+// CreateForServerAccount registers a session opened by a server account. The
+// session carries the account's id, so each request checks the account
+// itself: a disabled account, a changed password or role, or one that no
+// longer reaches the database ends the session.
+func (s *Store) CreateForServerAccount(userID, username, role, database, stamp string, superOwner bool, account string) (string, Session, error) {
+	token, sess, err := s.Create(userID, username, role, database, stamp, superOwner)
+	if err != nil {
+		return "", Session{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if stored, ok := s.sessions[digest(token)]; ok {
+		stored.ServerAccount = account
+	}
+	sess.ServerAccount = account
+	return token, sess, nil
 }
 
 // CreateDataAPI registers a FileMaker Data API session (#208) for an

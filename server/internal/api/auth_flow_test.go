@@ -60,6 +60,12 @@ func newAPIHarness(t *testing.T, opts api.Options) *apiHarness {
 // do performs a request and decodes a JSON object/array response into out (when non-nil).
 func (h *apiHarness) do(method, target, token string, body interface{}, out interface{}) *httptest.ResponseRecorder {
 	h.t.Helper()
+	return h.doWithHeaders(method, target, token, body, nil, out)
+}
+
+// doWithHeaders is do with extra request headers, such as If-Match.
+func (h *apiHarness) doWithHeaders(method, target, token string, body interface{}, headers map[string]string, out interface{}) *httptest.ResponseRecorder {
+	h.t.Helper()
 	var reader *bytes.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -74,6 +80,9 @@ func (h *apiHarness) do(method, target, token string, body interface{}, out inte
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	rec := httptest.NewRecorder()
 	h.router.ServeHTTP(rec, req)
@@ -239,6 +248,58 @@ func TestAPI_PublicDatabaseCreationCanBeDisabled(t *testing.T) {
 	rec = locked.do(http.MethodPost, "/api/v1/databases", ownerToken, map[string]string{"database": other, "user": "x", "password": "x-owner-secret"}, nil)
 	assert.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	t.Cleanup(func() { _ = locked.mgr.DropDatabase(context.Background(), other) })
+}
+
+// With public creation off (the server default since #202), a caller without
+// a session creates nothing, whichever endpoint it uses, and the refusal tells
+// the operator how a new server gets its first solution. Only an owner
+// session creates databases.
+func TestAPI_PublicCreationOffRefusesAnonymousAndNonOwners(t *testing.T) {
+	open := newAPIHarness(t, api.Options{AllowPublicDatabaseCreation: true})
+	db := uniqueDB("f4b_seed_off")
+	open.createDatabase(db, "alice", "alice-secret")
+
+	locked := newAPIHarness(t, api.Options{})
+	target := uniqueDB("f4b_anon_off")
+	t.Cleanup(func() { _ = locked.mgr.DropDatabase(context.Background(), target) })
+	exists := func() bool {
+		names, err := locked.mgr.ListDatabases(context.Background())
+		require.NoError(t, err)
+		for _, n := range names {
+			if n == target {
+				return true
+			}
+		}
+		return false
+	}
+
+	anonymous := []struct {
+		path string
+		body map[string]string
+	}{
+		{"/api/v1/databases", map[string]string{"database": target, "user": "mallory", "password": "mallory-secret"}},
+		{"/api/v1/solutions/migrate/apply", map[string]string{"target_database": target, "owner_user": "mallory", "owner_password": "mallory-secret"}},
+		{"/api/v1/solutions/migrate/preflight", map[string]string{"target_database": target}},
+	}
+	for _, c := range anonymous {
+		rec := locked.do(http.MethodPost, c.path, "", c.body, nil)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, c.path)
+		assert.Contains(t, rec.Body.String(), "FILE4BASE_SUPER_OWNER", "%s: the refusal says how the first solution is created", c.path)
+		assert.Contains(t, rec.Body.String(), "setup code", c.path)
+	}
+	assert.False(t, exists(), "no anonymous request created the database")
+
+	owner := locked.login(db, "alice", "alice-secret")
+	rec := locked.do(http.MethodPost, "/api/v1/security/users", owner, map[string]string{"username": "bob", "password": "bob-user-secret", "role": "user"}, nil)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	user := locked.login(db, "bob", "bob-user-secret")
+
+	rec = locked.do(http.MethodPost, "/api/v1/databases", user, map[string]string{"database": target, "user": "bob", "password": "bob-owner-secret"}, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	assert.False(t, exists(), "a user-role session created nothing")
+
+	rec = locked.do(http.MethodPost, "/api/v1/databases", owner, map[string]string{"database": target, "user": "carol", "password": "carol-owner-secret"}, nil)
+	assert.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 }
 
 func TestAPI_SessionsAreIsolatedPerDatabase(t *testing.T) {

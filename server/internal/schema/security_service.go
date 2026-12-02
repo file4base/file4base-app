@@ -105,6 +105,9 @@ const (
 // The message is deliberately identical for unknown users and wrong passwords.
 var ErrInvalidCredentials = errors.New("invalid username or password")
 
+// ErrPasswordRequired is a sign-in without a password.
+var ErrPasswordRequired = errors.New("password is required")
+
 var (
 	dummyHashOnce sync.Once
 	dummyHash     []byte
@@ -112,6 +115,10 @@ var (
 
 // burnPasswordCheck spends the same time as a real bcrypt comparison so that
 // response timing does not reveal whether a username exists.
+// BurnPasswordCheck takes as long as a wrong password, for a sign-in
+// refused before any password is compared.
+func BurnPasswordCheck(password string) { burnPasswordCheck(password) }
+
 func burnPasswordCheck(password string) {
 	dummyHashOnce.Do(func() {
 		dummyHash, _ = bcrypt.GenerateFromPassword([]byte("file4base-timing-equalizer"), bcrypt.DefaultCost)
@@ -133,7 +140,7 @@ func isValidAccessLevel(level string) bool {
 // also be supplied in totpCode.
 func (s *Service) Authenticate(ctx context.Context, username, password string, totpCode ...string) (*AuthUser, error) {
 	if strings.TrimSpace(password) == "" {
-		return nil, errors.New("password is required")
+		return nil, ErrPasswordRequired
 	}
 	cleanUser := strings.ToLower(strings.TrimSpace(username))
 	if cleanUser == "" {
@@ -146,20 +153,29 @@ func (s *Service) Authenticate(ctx context.Context, username, password string, t
 	var id, uName, hash, role, mfaSecret string
 	var isActive, mfaEnabled, superOwner bool
 
-	q := `SELECT id, username, password_hash, role, COALESCE(is_active, TRUE), COALESCE(mfa_enabled, FALSE), COALESCE(mfa_secret, ''), COALESCE(super_owner, FALSE) FROM sys_users WHERE LOWER(username) = LOWER($1) LIMIT 1`
+	q := `SELECT id, username, password_hash, role, COALESCE(is_active, TRUE), COALESCE(mfa_enabled, FALSE), COALESCE(mfa_secret, ''), COALESCE(super_owner, FALSE) FROM sys_users WHERE LOWER(username) = LOWER($1) AND id NOT LIKE 'srv-%' LIMIT 1`
 	if dialect.Engine() != dbal.EnginePostgres {
-		q = `SELECT id, username, password_hash, role, COALESCE(is_active, TRUE), COALESCE(mfa_enabled, FALSE), COALESCE(mfa_secret, ''), COALESCE(super_owner, FALSE) FROM sys_users WHERE LOWER(username) = LOWER(?) LIMIT 1`
+		q = `SELECT id, username, password_hash, role, COALESCE(is_active, TRUE), COALESCE(mfa_enabled, FALSE), COALESCE(mfa_secret, ''), COALESCE(super_owner, FALSE) FROM sys_users WHERE LOWER(username) = LOWER(?) AND id NOT LIKE 'srv-%' LIMIT 1`
 	}
 	if err := db.QueryRowContext(ctx, q, cleanUser).Scan(&id, &uName, &hash, &role, &isActive, &mfaEnabled, &mfaSecret, &superOwner); err != nil {
 		// Fallback for older unmigrated catalog tables in tests
-		qLegacy := `SELECT id, username, password_hash, role, COALESCE(is_active, TRUE) FROM sys_users WHERE LOWER(username) = LOWER($1) LIMIT 1`
+		qLegacy := `SELECT id, username, password_hash, role, COALESCE(is_active, TRUE) FROM sys_users WHERE LOWER(username) = LOWER($1) AND id NOT LIKE 'srv-%' LIMIT 1`
 		if dialect.Engine() != dbal.EnginePostgres {
-			qLegacy = `SELECT id, username, password_hash, role, COALESCE(is_active, TRUE) FROM sys_users WHERE LOWER(username) = LOWER(?) LIMIT 1`
+			qLegacy = `SELECT id, username, password_hash, role, COALESCE(is_active, TRUE) FROM sys_users WHERE LOWER(username) = LOWER(?) AND id NOT LIKE 'srv-%' LIMIT 1`
 		}
 		if errLegacy := db.QueryRowContext(ctx, qLegacy, cleanUser).Scan(&id, &uName, &hash, &role, &isActive); errLegacy != nil {
 			burnPasswordCheck(password)
 			return nil, ErrInvalidCredentials
 		}
+	}
+
+	// The row of a server account is an identity, never a credential: the
+	// server account signs in through the control store only. Whatever hash
+	// such a row holds, it is not compared, and it takes as long as a wrong
+	// password.
+	if IsServerAccountMirror(id) {
+		burnPasswordCheck(password)
+		return nil, ErrInvalidCredentials
 	}
 
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)); err != nil {
@@ -224,6 +240,11 @@ func (s *Service) StoredSuperOwner(ctx context.Context, id string) (bool, error)
 // match or the account does not exist, and spends a bcrypt comparison either
 // way.
 func (s *Service) VerifyUserPassword(ctx context.Context, id, password string) error {
+	// A server account's row holds no password (see Authenticate).
+	if IsServerAccountMirror(id) {
+		burnPasswordCheck(password)
+		return ErrInvalidCredentials
+	}
 	q := `SELECT password_hash FROM sys_users WHERE id = $1`
 	if s.driver.Dialect().Engine() != dbal.EnginePostgres {
 		q = `SELECT password_hash FROM sys_users WHERE id = ?`
@@ -318,6 +339,9 @@ func (s *Service) countActiveOwners(ctx context.Context) int {
 // LayoutAccess returns the access level a user holds on a layout.
 // A layout without an explicit permission row defaults to read_write.
 func (s *Service) LayoutAccess(ctx context.Context, userID, layoutID string) (string, error) {
+	if IsServerAccountMirror(userID) {
+		return mirrorAccess(ctx, userID), nil
+	}
 	q := `SELECT access_level FROM sys_user_permissions WHERE user_id = $1 AND layout_id = $2`
 	if s.driver.Dialect().Engine() != dbal.EnginePostgres {
 		q = `SELECT access_level FROM sys_user_permissions WHERE user_id = ? AND layout_id = ?`
@@ -339,6 +363,10 @@ func (s *Service) LayoutAccess(ctx context.Context, userID, layoutID string) (st
 // TablePermissionFor returns the explicit table permission row for userID on
 // tableName, or (nil, nil) if no explicit per-table rule has been set.
 func (s *Service) TablePermissionFor(ctx context.Context, userID, tableName string) (*UserTablePermission, error) {
+	if IsServerAccountMirror(userID) {
+		// A server account's access is its grant's level: no explicit row.
+		return nil, nil
+	}
 	q := `SELECT id, user_id, table_name, access_level, can_create, can_edit, can_delete, can_modify_schema
 	      FROM sys_table_permissions
 	      WHERE user_id = $1 AND LOWER(table_name) = LOWER($2)`
@@ -370,6 +398,9 @@ func (s *Service) TablePermissionFor(ctx context.Context, userID, tableName stri
 // it takes precedence; otherwise access is derived from the most permissive
 // layout built on the table (defaulting to read_write).
 func (s *Service) TableAccess(ctx context.Context, userID, tableName string) (string, error) {
+	if IsServerAccountMirror(userID) {
+		return mirrorAccess(ctx, userID), nil
+	}
 	tp, err := s.TablePermissionFor(ctx, userID, tableName)
 	if err != nil {
 		return AccessNone, err

@@ -17,10 +17,12 @@ import (
 // registerScheduleRoutes serves the transfer schedules of the solution the
 // caller is signed in to (#108). Everything about a schedule is an
 // administrator's: it runs with nobody signed in, as accounts an
-// administrator named.
+// administrator named. Naming a database account to run as is the database
+// accounts' business, so a server account needs a full grant
+// (docs/specs/server_access_model.md 3.2).
 func (h *TransferHandler) registerScheduleRoutes(r chi.Router) {
 	r.Route("/api/v1/transfer-schedules", func(r chi.Router) {
-		r.Use(RequireSession, RequireAdmin)
+		r.Use(RequireSession, RequireAdmin, RequireFullAccess)
 		r.Get("/", h.ListSchedules)
 		r.With(RequireDesignUnlocked).Post("/", h.CreateSchedule)
 		r.Get("/{id}", h.GetSchedule)

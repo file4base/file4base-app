@@ -20,13 +20,13 @@ var ErrProjectNotFound = errors.New("project not found in control store")
 // ProjectRecord links a logical File4Base project/solution name to its physical
 // database, engine, design lock state, and project-level options.
 type ProjectRecord struct {
-	Database    string                 `json:"database"`
-	Name        string                 `json:"name"`
-	Engine      string                 `json:"engine"`
-	DesignLocked bool                  `json:"design_locked"`
-	FileOptions map[string]interface{} `json:"file_options,omitempty"`
-	PageSetup   map[string]interface{} `json:"page_setup,omitempty"`
-	UpdatedAt   time.Time              `json:"updated_at"`
+	Database     string                 `json:"database"`
+	Name         string                 `json:"name"`
+	Engine       string                 `json:"engine"`
+	DesignLocked bool                   `json:"design_locked"`
+	FileOptions  map[string]interface{} `json:"file_options,omitempty"`
+	PageSetup    map[string]interface{} `json:"page_setup,omitempty"`
+	UpdatedAt    time.Time              `json:"updated_at"`
 }
 
 // UserRecord mirrors an account registered for a project database in the API control store.
@@ -164,26 +164,22 @@ func (s *Store) initSchema(ctx context.Context) error {
 			granted_by TEXT NOT NULL DEFAULT '',
 			granted_at TEXT NOT NULL
 		);`,
-		// Server accounts (#server-accounts): identities kept at server level,
-		// unique across the server and compared without case. The name_key is the
-		// lowercase name. The password is only a bcrypt hash.
-		`CREATE TABLE IF NOT EXISTS server_accounts (
-			name_key TEXT PRIMARY KEY,
-			name TEXT NOT NULL,
-			password_hash TEXT NOT NULL,
-			is_active INTEGER NOT NULL DEFAULT 1,
-			super_owner INTEGER NOT NULL DEFAULT 0,
-			all_databases INTEGER NOT NULL DEFAULT 0,
-			updated_at TEXT NOT NULL
-		);`,
-		// The databases a server account reaches, when it does not reach all of them.
-		`CREATE TABLE IF NOT EXISTS server_account_databases (
-			name_key TEXT NOT NULL REFERENCES server_accounts(name_key) ON DELETE CASCADE,
-			database_name TEXT NOT NULL,
-			PRIMARY KEY (name_key, database_name)
-		);`,
+		// Server accounts: identities kept at server level, unique across the
+		// server and compared without case. The name_key is the lowercase
+		// name. The password is only a bcrypt hash.
+		`CREATE TABLE IF NOT EXISTS server_accounts ` + serverAccountsTable + `;`,
 	}
 	for _, stmt := range stmts {
+		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("failed initializing control store schema: %w", err)
+		}
+	}
+	// Stores written by the unreleased #187/#189/#190 versions are moved to
+	// roles and grants in place, then the access tables are made.
+	if err := s.migrateLegacyServerAccounts(ctx); err != nil {
+		return err
+	}
+	for _, stmt := range serverAccessSchema {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("failed initializing control store schema: %w", err)
 		}
@@ -346,6 +342,9 @@ func (s *Store) DeleteProject(ctx context.Context, databaseName string) error {
 	}
 	defer tx.Rollback()
 
+	if err := removeDatabaseGrants(ctx, tx, dbName); err != nil {
+		return err
+	}
 	for _, q := range []string{
 		`DELETE FROM project_table_permissions WHERE database_name = ?`,
 		`DELETE FROM project_layout_permissions WHERE database_name = ?`,

@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'package:file4base_client/core/api/api_client.dart';
+import 'package:file4base_client/core/api/default_server_url.dart';
 import 'package:file4base_client/core/models/solution_models.dart';
+import 'package:file4base_client/core/platform/app_platform.dart';
+import 'package:file4base_client/core/providers/server_hosts_provider.dart';
 import 'package:file4base_client/core/services/solution_storage.dart';
 import 'package:file4base_client/features/about/about_dialog.dart';
 import 'package:file4base_client/features/solution_manager/new_database_dialog.dart';
@@ -11,11 +14,20 @@ class DatabaseLoginDialog extends StatefulWidget {
   const DatabaseLoginDialog({
     required this.apiClient, super.key,
     this.onServerUrlChanged,
+    this.savedServers = const [],
+    this.onForgetServer,
     this.linkDatabase,
     this.usedBy = '',
   });
   final ApiClient apiClient;
   final ValueChanged<String>? onServerUrlChanged;
+
+  /// The servers signed in to before, most recent first, offered to pick
+  /// from as FileMaker Go's Hosts list.
+  final List<ServerHost> savedServers;
+
+  /// Removes a server from [savedServers].
+  final ValueChanged<String>? onForgetServer;
 
   /// The solution to sign in to for the session [apiClient] holds, when the
   /// dialog opens a solution that one reads through its external
@@ -44,12 +56,16 @@ class DatabaseLoginDialog extends StatefulWidget {
     BuildContext context,
     ApiClient apiClient, {
     ValueChanged<String>? onServerUrlChanged,
+    List<ServerHost> savedServers = const [],
+    ValueChanged<String>? onForgetServer,
   }) {
     return showDialog<AuthResult>(
       context: context,
       builder: (ctx) => DatabaseLoginDialog(
         apiClient: apiClient,
         onServerUrlChanged: onServerUrlChanged,
+        savedServers: savedServers,
+        onForgetServer: onForgetServer,
       ),
     );
   }
@@ -65,6 +81,12 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
   final _passwordController = TextEditingController();
   final _totpController = TextEditingController();
   List<String> _databases = [];
+
+  /// The saved servers, less those forgotten while the dialog is open.
+  late List<ServerHost> _savedServers = widget.savedServers;
+
+  /// The database last opened on the server picked from the saved ones.
+  String? _preferredDatabase;
   Map<String, String> _projectNamesByDatabase = {};
   String? _selectedDatabase;
   bool _isLoadingDatabases = true;
@@ -87,7 +109,7 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
     }
     final initialUrl = widget.apiClient.baseUrl.trim().isNotEmpty
         ? widget.apiClient.baseUrl.trim()
-        : 'http://127.0.0.1:8080';
+        : defaultServerUrl();
     _apiUrlController = TextEditingController(text: initialUrl);
     unawaited(_loadDatabases());
   }
@@ -103,12 +125,68 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
 
   void _applyApiUrlIfChanged() {
     final raw = _apiUrlController.text.trim();
-    final normalized = (raw.isEmpty ? 'http://127.0.0.1:8080' : raw)
+    final normalized = (raw.isEmpty ? defaultServerUrl() : raw)
         .replaceAll(RegExp(r'/+$'), '');
     if (normalized != widget.apiClient.baseUrl) {
       widget.apiClient.updateBaseUrl(normalized);
       widget.onServerUrlChanged?.call(normalized);
     }
+  }
+
+  String? _savedDatabaseFor(String url) {
+    final key = ServerHostsNotifier.normalize(url);
+    for (final h in _savedServers) {
+      if (ServerHostsNotifier.normalize(h.url) == key && h.database.isNotEmpty) return h.database;
+    }
+    return null;
+  }
+
+  /// The servers signed in to before: picking one fills in its address and
+  /// lists its databases, the one opened there last selected.
+  Widget _savedServersMenu() {
+    return PopupMenuButton<ServerHost>(
+      key: const Key('login_saved_servers_button'),
+      tooltip: 'Saved servers',
+      icon: const Icon(Icons.history, size: 20),
+      onSelected: (host) {
+        _apiUrlController.text = host.url;
+        _preferredDatabase = host.database.isEmpty ? null : host.database;
+        unawaited(_loadDatabases());
+      },
+      itemBuilder: (context) => [
+        for (final host in _savedServers)
+          PopupMenuItem<ServerHost>(
+            value: host,
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(host.url, overflow: TextOverflow.ellipsis),
+                      if (host.database.isNotEmpty)
+                        Text(host.database, style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Forget this server',
+                  icon: const Icon(Icons.close, size: 16),
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    widget.onForgetServer?.call(host.url);
+                    setState(() => _savedServers = [
+                          for (final h in _savedServers)
+                            if (h.url != host.url) h,
+                        ]);
+                  },
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
   }
 
   Future<void> _loadDatabases() async {
@@ -143,8 +221,11 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
         setState(() {
           _databases = dbs;
           _projectNamesByDatabase = projectMap;
+          final preferred = _preferredDatabase ?? _savedDatabaseFor(widget.apiClient.baseUrl);
           if (active != null && dbs.contains(active)) {
             _selectedDatabase = active;
+          } else if (preferred != null && dbs.contains(preferred)) {
+            _selectedDatabase = preferred;
           } else if (dbs.isNotEmpty) {
             _selectedDatabase = dbs.first;
           } else {
@@ -161,6 +242,7 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
         });
       }
     } catch (e) {
+      debugPrint('Listing the databases of ${widget.apiClient.baseUrl} failed: $e');
       if (mounted) {
         setState(() {
           _databases = [];
@@ -365,7 +447,9 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
                         Text(
                           _linking
                               ? 'Sign in with an account of ${widget.linkDatabase}'
-                              : 'Select Database or Load Solution from Disk',
+                              : isMobileApp
+                                  ? 'Select a database on a File4Base server'
+                                  : 'Select Database or Load Solution from Disk',
                           style: const TextStyle(fontSize: 11, color: Colors.grey),
                         ),
                       ],
@@ -394,266 +478,280 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
               ),
             ),
 
-            // Form Body
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
-              child: Form(
-                key: _formKey,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (_errorMessage != null)
-                      Container(
-                        margin: const EdgeInsets.only(bottom: 16),
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: Colors.red.shade900.withValues(alpha: 0.2),
-                          border: Border.all(color: Colors.red.shade400),
-                          borderRadius: BorderRadius.circular(6),
+            // Form Body: scrolls when the on-screen keyboard of a phone or
+            // tablet leaves it too little room.
+            Flexible(
+              child: SingleChildScrollView(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
+                  child: Form(
+                    key: _formKey,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (_errorMessage != null)
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 16),
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: Colors.red.shade900.withValues(alpha: 0.2),
+                              border: Border.all(color: Colors.red.shade400),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.error_outline, color: Colors.red, size: 20),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    _errorMessage!,
+                                    style: const TextStyle(color: Colors.red, fontSize: 13),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+
+                        if (!_linking) ...[
+                        // API Server Selector
+                        const Text(
+                          'API SERVER CONNECTION',
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey, letterSpacing: 0.5),
                         ),
-                        child: Row(
+                        const SizedBox(height: 6),
+                        Row(
                           children: [
-                            const Icon(Icons.error_outline, color: Colors.red, size: 20),
-                            const SizedBox(width: 8),
                             Expanded(
-                              child: Text(
-                                _errorMessage!,
-                                style: const TextStyle(color: Colors.red, fontSize: 13),
+                              child: TextFormField(
+                                key: const Key('login_api_url_field'),
+                                controller: _apiUrlController,
+                                decoration: InputDecoration(
+                                  labelText: 'API Server URL',
+                                  // On a phone or tablet the server is never this device.
+                                  hintText: isMobileApp ? 'https://files.example.com' : 'http://127.0.0.1:8080',
+                                  border: const OutlineInputBorder(),
+                                  isDense: true,
+                                  prefixIcon: const Icon(Icons.dns_outlined, size: 20),
+                                ),
+                                onFieldSubmitted: (_) => _loadDatabases(),
                               ),
+                            ),
+                            if (_savedServers.isNotEmpty) ...[
+                              const SizedBox(width: 8),
+                              _savedServersMenu(),
+                            ],
+                            const SizedBox(width: 8),
+                            IconButton.outlined(
+                              key: const Key('login_api_connect_button'),
+                              tooltip: 'Connect to API Server & Refresh Projects',
+                              onPressed: _isLoadingDatabases ? null : _loadDatabases,
+                              icon: const Icon(Icons.sync, size: 20),
                             ),
                           ],
                         ),
-                      ),
 
-                    if (!_linking) ...[
-                    // API Server Selector
-                    const Text(
-                      'API SERVER CONNECTION',
-                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey, letterSpacing: 0.5),
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextFormField(
-                            key: const Key('login_api_url_field'),
-                            controller: _apiUrlController,
+                        const SizedBox(height: 16),
+
+                        // Database Selector
+                        const Text(
+                          'PROJECT / DATABASE',
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey, letterSpacing: 0.5),
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _isLoadingDatabases
+                                  ? const LinearProgressIndicator()
+                                  : DropdownButtonFormField<String>(
+                                      initialValue: _selectedDatabase,
+                                      isExpanded: true,
+                                      decoration: InputDecoration(
+                                        border: const OutlineInputBorder(),
+                                        isDense: true,
+                                        prefixIcon: const Icon(Icons.dataset_outlined, size: 20),
+                                        hintText: _databases.isEmpty ? 'No databases available' : 'Select a database',
+                                      ),
+                                      items: _databases.map((db) {
+                                        final projectName = _projectNamesByDatabase[db];
+                                        final label = (projectName != null && projectName.isNotEmpty && projectName != db)
+                                            ? '$projectName ($db)'
+                                            : db;
+                                        return DropdownMenuItem<String>(
+                                          value: db,
+                                          child: Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                        );
+                                      }).toList(),
+                                      onChanged: (val) {
+                                        if (val != null) {
+                                          setState(() {
+                                            _selectedDatabase = val;
+                                            // Reset password on database change — always require entering password
+                                            _passwordController.clear();
+                                          });
+                                        }
+                                      },
+                                    ),
+                            ),
+                            // File4Base Mobile does not create databases.
+                            if (!isMobileApp) ...[
+                              const SizedBox(width: 8),
+                              IconButton.outlined(
+                                tooltip: 'Create New Database in PostgreSQL',
+                                onPressed: _handleNewDatabase,
+                                icon: const Icon(Icons.add, size: 20),
+                              ),
+                            ],
+                          ],
+                        ),
+
+                        const SizedBox(height: 16),
+                        ],
+                        const Text(
+                          'USER CREDENTIALS',
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey, letterSpacing: 0.5),
+                        ),
+                        const SizedBox(height: 6),
+                        TextFormField(
+                          controller: _usernameController,
+                          decoration: const InputDecoration(
+                            labelText: 'Username',
+                            hintText: 'admin',
+                            helperText: 'Account username (e.g. admin or database owner)',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                            prefixIcon: Icon(Icons.person_outline, size: 20),
+                          ),
+                          validator: (v) => (v == null || v.trim().isEmpty) ? 'Username required' : null,
+                        ),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          controller: _passwordController,
+                          obscureText: _obscurePassword,
+                          decoration: InputDecoration(
+                            labelText: 'Password',
+                            hintText: 'Enter access password',
+                            helperText: 'Database password required for authentication',
+                            border: const OutlineInputBorder(),
+                            isDense: true,
+                            prefixIcon: const Icon(Icons.lock_outline, size: 20),
+                            suffixIcon: IconButton(
+                              icon: Icon(
+                                _obscurePassword ? Icons.visibility_off : Icons.visibility,
+                                size: 20,
+                              ),
+                              onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
+                              tooltip: _obscurePassword ? 'Show password' : 'Hide password',
+                            ),
+                          ),
+                          validator: (v) => (v == null || v.trim().isEmpty) ? 'Password is required' : null,
+                          onFieldSubmitted: (_) => _handleLogin(),
+                        ),
+                        if (_mfaRequired) ...[
+                          const SizedBox(height: 12),
+                          TextFormField(
+                            key: const Key('login_totp_code_field'),
+                            controller: _totpController,
+                            autofocus: true,
+                            keyboardType: TextInputType.number,
+                            maxLength: 6,
                             decoration: const InputDecoration(
-                              labelText: 'API Server URL',
-                              hintText: 'http://127.0.0.1:8080',
+                              labelText: 'Google Authenticator Code (6 digits)',
+                              hintText: '123456',
+                              counterText: '',
+                              helperText: 'Enter the 6-digit verification code from your authenticator app',
                               border: OutlineInputBorder(),
                               isDense: true,
-                              prefixIcon: Icon(Icons.dns_outlined, size: 20),
+                              prefixIcon: Icon(Icons.phonelink_lock_outlined, size: 20, color: Colors.tealAccent),
                             ),
-                            onFieldSubmitted: (_) => _loadDatabases(),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        IconButton.outlined(
-                          key: const Key('login_api_connect_button'),
-                          tooltip: 'Connect to API Server & Refresh Projects',
-                          onPressed: _isLoadingDatabases ? null : _loadDatabases,
-                          icon: const Icon(Icons.sync, size: 20),
-                        ),
-                      ],
-                    ),
-
-                    const SizedBox(height: 16),
-
-                    // Database Selector
-                    const Text(
-                      'PROJECT / DATABASE',
-                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey, letterSpacing: 0.5),
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _isLoadingDatabases
-                              ? const LinearProgressIndicator()
-                              : DropdownButtonFormField<String>(
-                                  initialValue: _selectedDatabase,
-                                  isExpanded: true,
-                                  decoration: InputDecoration(
-                                    border: const OutlineInputBorder(),
-                                    isDense: true,
-                                    prefixIcon: const Icon(Icons.dataset_outlined, size: 20),
-                                    hintText: _databases.isEmpty ? 'No databases available' : 'Select a database',
-                                  ),
-                                  items: _databases.map((db) {
-                                    final projectName = _projectNamesByDatabase[db];
-                                    final label = (projectName != null && projectName.isNotEmpty && projectName != db)
-                                        ? '$projectName ($db)'
-                                        : db;
-                                    return DropdownMenuItem<String>(
-                                      value: db,
-                                      child: Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
-                                    );
-                                  }).toList(),
-                                  onChanged: (val) {
-                                    if (val != null) {
-                                      setState(() {
-                                        _selectedDatabase = val;
-                                        // Reset password on database change — always require entering password
-                                        _passwordController.clear();
-                                      });
-                                    }
-                                  },
-                                ),
-                        ),
-                        const SizedBox(width: 8),
-                        IconButton.outlined(
-                          tooltip: 'Create New Database in PostgreSQL',
-                          onPressed: _handleNewDatabase,
-                          icon: const Icon(Icons.add, size: 20),
-                        ),
-                      ],
-                    ),
-
-                    const SizedBox(height: 16),
-                    ],
-                    const Text(
-                      'USER CREDENTIALS',
-                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey, letterSpacing: 0.5),
-                    ),
-                    const SizedBox(height: 6),
-                    TextFormField(
-                      controller: _usernameController,
-                      decoration: const InputDecoration(
-                        labelText: 'Username',
-                        hintText: 'admin',
-                        helperText: 'Account username (e.g. admin or database owner)',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                        prefixIcon: Icon(Icons.person_outline, size: 20),
-                      ),
-                      validator: (v) => (v == null || v.trim().isEmpty) ? 'Username required' : null,
-                    ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: _passwordController,
-                      obscureText: _obscurePassword,
-                      decoration: InputDecoration(
-                        labelText: 'Password',
-                        hintText: 'Enter access password',
-                        helperText: 'Database password required for authentication',
-                        border: const OutlineInputBorder(),
-                        isDense: true,
-                        prefixIcon: const Icon(Icons.lock_outline, size: 20),
-                        suffixIcon: IconButton(
-                          icon: Icon(
-                            _obscurePassword ? Icons.visibility_off : Icons.visibility,
-                            size: 20,
-                          ),
-                          onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
-                          tooltip: _obscurePassword ? 'Show password' : 'Hide password',
-                        ),
-                      ),
-                      validator: (v) => (v == null || v.trim().isEmpty) ? 'Password is required' : null,
-                      onFieldSubmitted: (_) => _handleLogin(),
-                    ),
-                    if (_mfaRequired) ...[
-                      const SizedBox(height: 12),
-                      TextFormField(
-                        key: const Key('login_totp_code_field'),
-                        controller: _totpController,
-                        autofocus: true,
-                        keyboardType: TextInputType.number,
-                        maxLength: 6,
-                        decoration: const InputDecoration(
-                          labelText: 'Google Authenticator Code (6 digits)',
-                          hintText: '123456',
-                          counterText: '',
-                          helperText: 'Enter the 6-digit verification code from your authenticator app',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                          prefixIcon: Icon(Icons.phonelink_lock_outlined, size: 20, color: Colors.tealAccent),
-                        ),
-                        validator: (v) => (_mfaRequired && (v == null || v.trim().length != 6))
-                            ? '6-digit MFA code required'
-                            : null,
-                        onFieldSubmitted: (_) => _handleLogin(),
-                      ),
-                    ],
-
-                    const SizedBox(height: 12),
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: Colors.blue.withValues(alpha: 0.08),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.info_outline, size: 16, color: Color(0xFF1E88E5)),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              _linking
-                                  ? '${widget.usedBy} shows records of ${widget.linkDatabase}. '
-                                      'They are read with this account and its privileges there.'
-                                  : 'Use the database password to sign in if there are no other users. A password is always required.',
-                              style: const TextStyle(fontSize: 11, color: Colors.grey),
-                            ),
+                            validator: (v) => (_mfaRequired && (v == null || v.trim().length != 6))
+                                ? '6-digit MFA code required'
+                                : null,
+                            onFieldSubmitted: (_) => _handleLogin(),
                           ),
                         ],
-                      ),
-                    ),
 
-                    const SizedBox(height: 20),
-
-                    // Primary Action: Connect & Log In
-                    SizedBox(
-                      width: double.infinity,
-                      height: 42,
-                      child: ElevatedButton.icon(
-                        onPressed: _isLoggingIn ? null : _handleLogin,
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF1E88E5),
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        const SizedBox(height: 12),
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: Colors.blue.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.info_outline, size: 16, color: Color(0xFF1E88E5)),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  _linking
+                                      ? '${widget.usedBy} shows records of ${widget.linkDatabase}. '
+                                          'They are read with this account and its privileges there.'
+                                      : 'Use the database password to sign in if there are no other users. A password is always required.',
+                                  style: const TextStyle(fontSize: 11, color: Colors.grey),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                        icon: _isLoggingIn
-                            ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                            : const Icon(Icons.login, size: 20),
-                        label: Text(
-                          _isLoggingIn ? 'Authenticating...' : (_linking ? 'Sign In' : 'Connect & Sign In'),
-                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                        ),
-                      ),
-                    ),
 
-                    const SizedBox(height: 10),
+                        const SizedBox(height: 20),
 
-                    // Secondary Actions: Load from disk + Cancel
-                    Row(
-                      children: [
-                        if (_linking) const Spacer() else Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: _isLoggingIn ? null : _handleLoadFromDisk,
-                            style: OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(vertical: 10),
+                        // Primary Action: Connect & Log In
+                        SizedBox(
+                          width: double.infinity,
+                          height: 42,
+                          child: ElevatedButton.icon(
+                            onPressed: _isLoggingIn ? null : _handleLogin,
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF1E88E5),
+                              foregroundColor: Colors.white,
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                             ),
-                            icon: const Icon(Icons.folder_open, size: 18),
-                            label: const Text(
-                              'Load from disk...',
-                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                            icon: _isLoggingIn
+                                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                                : const Icon(Icons.login, size: 20),
+                            label: Text(
+                              _isLoggingIn ? 'Authenticating...' : (_linking ? 'Sign In' : 'Connect & Sign In'),
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                             ),
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        TextButton(
-                          onPressed: () => Navigator.of(context).pop(),
-                          style: TextButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                          ),
-                          child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
+
+                        const SizedBox(height: 10),
+
+                        // Secondary Actions: Load from disk + Cancel
+                        Row(
+                          children: [
+                            // File4Base Mobile opens solutions on a server only.
+                            if (_linking || isMobileApp) const Spacer() else Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _isLoggingIn ? null : _handleLoadFromDisk,
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(vertical: 10),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                ),
+                                icon: const Icon(Icons.folder_open, size: 18),
+                                label: const Text(
+                                  'Load from disk...',
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            TextButton(
+                              onPressed: () => Navigator.of(context).pop(),
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                              ),
+                              child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
+                            ),
+                          ],
                         ),
                       ],
                     ),
-                  ],
+                  ),
                 ),
               ),
             ),

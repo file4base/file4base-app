@@ -102,7 +102,8 @@ so the server can refuse it. It restricts that API, not the client: an account
 without `fmrest` still signs in to `/api/v1` with the same credentials, as a
 FileMaker account without `fmrest` still opens the file with FileMaker Pro.
 FileMaker grants it per privilege set; File4Base per role, which is coarser
-([#213](https://github.com/file4base/file4base-app/issues/213)).
+([#213](https://github.com/file4base/file4base-app/issues/213)); privilege sets
+as objects of their own are designed in [privilege_sets.md](privilege_sets.md).
 
 ## Account state and sessions
 
@@ -169,14 +170,17 @@ privilege never crosses from one solution to another.
 Server-wide administration is an *account* privilege, not a database role. An
 account with `sys_users.super_owner` set reaches every Server Tool of every
 database (see [server_tools_and_mfa.md](server_tools_and_mfa.md)); a database
-role alone never does, since by default anyone may create a database and become
-its owner.
+role alone never does, since while `ALLOW_PUBLIC_DATABASE_CREATION` is on anyone
+may create a database and become its owner. It is off by default (#202): only a
+signed-in owner creates databases, and a new server gets its first solution
+with the setup code of a reserved database (below), not with that setting.
 
 - **Bootstrap.** `FILE4BASE_SUPER_OWNER=database:username` (comma-separated for
   several) marks accounts as super-owners at sign-in even before any flag is
   stored, so the first one can exist without another to grant it. The effective
-  value at sign-in is `super_owner (stored) OR seeded`, and it is carried in the
-  session (`auth.Session.SuperOwner`).
+  value at sign-in is `super_owner (stored) OR seeded OR owner of
+  FILE4BASE_ADMIN_DATABASE`, and it is carried in the session
+  (`auth.Session.SuperOwner`).
 - **Reserved bootstrap databases (#236).** Because the owners of the admin
   database and the seeded accounts are super-owners, those databases' names are
   reserved: while one does not exist, only a super-owner session, or a caller
@@ -187,17 +191,24 @@ its owner.
   `FILE4BASE_SETUP_CODE` (at least 16 characters, never logged); it is compared
   in constant time and never stored. Reading the server log is the operator's
   proof, so a fresh install bootstraps without a restart, even with public
-  database creation disabled. A seeded database created with the code must get
-  a seeded account as first owner, so that the super-owner account can exist.
+  database creation disabled (the default): there, a caller without a session
+  gets `403` `setup_code_required` for a reserved name, so that the client asks
+  for the code, and `401` for any other name, which the code does not open. A
+  seeded database created with the code must get a seeded account as first
+  owner, so that the super-owner account can exist.
 - **Delegation.** A super-owner grants or revokes the privilege on other
   **owner** accounts with `PUT /api/v1/security/users/{id}/super-owner`
   (`RequireSuperOwner`). The target must be an owner, and a super-owner cannot
   strip their own privilege (so the population cannot lock itself out by
   accident).
-- **Compatibility.** An owner of `FILE4BASE_ADMIN_DATABASE` remains a server
-  administrator even without the flag, so existing admin-database setups keep
-  working. That legacy path grants the server-wide *tools* but not the right to
-  manage the super-owner flag.
+- **Compatibility.** An owner of `FILE4BASE_ADMIN_DATABASE` is an effective
+  super-owner at sign-in even without the stored flag, so existing
+  admin-database setups keep working: it reaches the server-wide tools and can
+  grant or revoke the super-owner flag on other owners. The setting is
+  deprecated (the server logs it at startup): server accounts (#185) will
+  replace it. Removing the setting ends only this implicit privilege; flags it
+  granted to other accounts stay stored, so review them when
+  you retire it.
 - The super-owner flag is part of the account stamp, so granting or revoking it
   ends the target's existing sessions at once (see above).
 

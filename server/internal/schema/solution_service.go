@@ -602,6 +602,12 @@ func (s *Service) buildSolutionBundle(ctx context.Context, opts ExportOptions) (
 		})
 	}
 	for _, u := range users {
+		// A server account belongs to the server, not to the solution: its
+		// row is not exported, or importing the file would make a database
+		// account of its name.
+		if IsServerAccountMirror(u.ID) {
+			continue
+		}
 		perms, err := s.GetUserPermissions(ctx, u.ID)
 		if err != nil {
 			return nil, fmt.Errorf("failed reading permissions of %s: %w", u.Username, err)
@@ -1328,6 +1334,15 @@ func (s *Service) ImportSolution(ctx context.Context, data []byte) (*ImportRepor
 	}
 	for _, a := range b.Users {
 		if existingID := plan.userIDs[strings.ToLower(strings.TrimSpace(a.Username))]; existingID != "" {
+			// A server account's row is managed by the control store: the
+			// file's account of that name is neither merged into it nor
+			// created, and the name is reported (#190, name collisions).
+			if IsServerAccountMirror(existingID) {
+				report.Warnings = append(report.Warnings, fmt.Sprintf(
+					"The account %q was not imported: a server account of that name signs in to this database. Rename one of them, then import again.",
+					strings.TrimSpace(a.Username)))
+				continue
+			}
 			if err := restoreAccountPermissions(existingID, a.Username, a, true); err != nil {
 				return nil, rollback(err)
 			}

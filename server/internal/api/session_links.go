@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/file4base/file4base-app/server/internal/auth"
+	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/schema"
 	"github.com/file4base/file4base-app/server/internal/telemetry"
 	"github.com/go-chi/chi/v5"
@@ -69,35 +70,43 @@ type linkAttempt struct {
 // openSolution resolves a solution by name and prepares its catalog as a
 // sign-in does. It returns the canonical name, or a link status saying why
 // it cannot be signed in to.
-func (h *SecurityHandler) openSolution(ctx context.Context, name string) (string, *schema.Service, string) {
+func (h *SecurityHandler) openSolution(ctx context.Context, name string) (string, dbal.DatabaseDriver, *schema.Service, string) {
 	// The name is matched exactly, as the file reference has it: another
 	// database that only differs in case is another solution.
 	canonical, exists, err := h.dbMgr.LookupDatabase(ctx, strings.TrimSpace(name))
 	if err != nil || !exists || canonical != strings.TrimSpace(name) {
-		return name, nil, linkMissing
+		return name, nil, nil, linkMissing
 	}
 	driver, err := h.dbMgr.DriverFor(ctx, canonical)
 	if err != nil {
-		return canonical, nil, linkMissing
+		return canonical, nil, nil, linkMissing
 	}
 	svc := schema.NewService(driver)
 	if !svc.HasSystemCatalog(ctx) || svc.EnsureSystemTables(ctx) != nil {
-		return canonical, nil, linkMissing
+		return canonical, nil, nil, linkMissing
 	}
-	return canonical, svc, ""
+	return canonical, driver, svc, ""
 }
 
 // link signs in to a solution for a group with the credentials given, under
 // that account's own lockout, and links the session on success.
 func (h *SecurityHandler) link(r *http.Request, group, database, username, password, totp string) linkAttempt {
 	ctx := r.Context()
-	database, svc, status := h.openSolution(ctx, database)
+	database, _, svc, status := h.openSolution(ctx, database)
 	if status != "" {
 		return linkAttempt{status: status}
 	}
 	key := loginThrottleKey(database, username, r, h.clientIP)
 	if ok, retryAfter := h.throttle.Allow(key); !ok {
 		return linkAttempt{status: linkThrottled, retryAfter: retryAfter}
+	}
+	// Server accounts cannot link yet. Where a server account of the name
+	// reaches the solution, the name is the server account's there: the
+	// database account of that name is not signed in instead.
+	if isServer, err := h.takesServerAccountPath(ctx, username, database); err != nil {
+		return linkAttempt{status: linkRefused, err: errServerAccountsUnavailable}
+	} else if isServer {
+		return linkAttempt{status: linkRefused, err: errServerAccountCannotLink}
 	}
 	user, err := svc.Authenticate(ctx, username, password, totp)
 	if errors.Is(err, schema.ErrMFARequired) {
@@ -255,6 +264,14 @@ func (h *SecurityHandler) Link(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	case linkRefused:
+		if errors.Is(attempt.err, errServerAccountsUnavailable) {
+			writeServerAccountsUnavailable(w, r)
+			return
+		}
+		if errors.Is(attempt.err, errServerAccountCannotLink) {
+			writeCodedProblem(w, r, http.StatusConflict, "Name Already Used", attempt.err.Error(), codeNameCollision)
+			return
+		}
 		if errors.Is(attempt.err, auth.ErrGroupClosed) || errors.Is(attempt.err, auth.ErrLinkToRoot) {
 			telemetry.WriteProblem(w, r, http.StatusConflict, "Cannot Link", attempt.err.Error())
 			return

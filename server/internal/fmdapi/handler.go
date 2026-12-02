@@ -26,6 +26,16 @@ type Deps struct {
 	// ClientIP resolves the caller's address, trusting forwarding headers
 	// only from trusted proxies.
 	ClientIP func(*http.Request) string
+	// ServerAccounts tells whether a server account of a name reaches a
+	// database. Where one does, the name is the server account's there, and
+	// the Data API, which does not take server accounts yet, refuses it
+	// rather than sign in the database account of that name.
+	ServerAccounts ServerAccounts
+}
+
+// ServerAccounts is the part of the control store the sign-in reads.
+type ServerAccounts interface {
+	ServerAccountReaches(ctx context.Context, name, database string) (bool, error)
 }
 
 // Handler serves /fmi/data.

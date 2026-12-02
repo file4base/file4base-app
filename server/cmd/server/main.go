@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -15,7 +17,6 @@ import (
 	"github.com/file4base/file4base-app/server/internal/api"
 	"github.com/file4base/file4base-app/server/internal/auth"
 	"github.com/file4base/file4base-app/server/internal/clientip"
-	"github.com/file4base/file4base-app/server/internal/control"
 	"github.com/file4base/file4base-app/server/internal/data"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/dbal/mariadb"
@@ -41,19 +42,26 @@ func init() {
 // origins. Sessions travel in the Authorization header (never in cookies), so
 // a browser cannot attach a user's credentials to a cross-site request on its
 // own; the allow-list still limits which web origins may call the API at all.
-// allowed == ["*"] accepts any origin.
+// An empty list (the default) sends no CORS header, so only same-origin pages
+// (the bundled Web Client, which reaches the API through its own Nginx) can
+// read responses; an entry that is exactly "*" accepts any origin. main
+// passes the list through parseCORSOrigins first.
 func corsMiddleware(allowed []string) func(http.Handler) http.Handler {
 	allowAny := false
 	origins := make(map[string]struct{}, len(allowed))
 	for _, o := range allowed {
-		o = strings.TrimRight(strings.TrimSpace(o), "/")
+		o = strings.TrimSpace(o)
 		if o == "*" {
 			allowAny = true
+			continue
 		}
-		if o != "" {
+		if o = strings.TrimRight(o, "/"); o != "" {
 			origins[strings.ToLower(o)] = struct{}{}
 		}
 	}
+	// With a specific list the answer depends on Origin, so every response
+	// says so; a cache then never serves one origin's answer to another.
+	varyOrigin := !allowAny && len(origins) > 0
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -66,12 +74,14 @@ func corsMiddleware(allowed []string) func(http.Handler) http.Handler {
 			origin := r.Header.Get("Origin")
 			_, listed := origins[strings.ToLower(strings.TrimRight(origin, "/"))]
 
+			if varyOrigin {
+				w.Header().Add("Vary", "Origin")
+			}
 			switch {
 			case allowAny:
 				w.Header().Set("Access-Control-Allow-Origin", "*")
-			case origin != "" && listed:
+			case listed:
 				w.Header().Set("Access-Control-Allow-Origin", origin)
-				w.Header().Add("Vary", "Origin")
 			}
 
 			if allowAny || listed {
@@ -89,6 +99,70 @@ func corsMiddleware(allowed []string) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// publicDatabaseCreation reads ALLOW_PUBLIC_DATABASE_CREATION. It is off
+// unless set: anyone who can reach the server would otherwise be able to
+// create a database and become its owner (#202).
+func publicDatabaseCreation() bool {
+	return envBool("ALLOW_PUBLIC_DATABASE_CREATION", false)
+}
+
+// publicCreationNotice is the startup line that says who can create
+// databases, and how a new server gets its first solution.
+func publicCreationNotice(allow bool) string {
+	if allow {
+		return "Warning: ALLOW_PUBLIC_DATABASE_CREATION=true: anyone who can reach this server can create a database and become its owner. A new server does not need it for its first solution (README, \"First solution\"): remove the setting unless that is intended."
+	}
+	return "Database creation requires an owner session (ALLOW_PUBLIC_DATABASE_CREATION is off). A new server gets its first solution with the setup code of the database FILE4BASE_SUPER_OWNER names; see README, \"First solution\"."
+}
+
+// parseCORSOrigins reads a CORS_ALLOWED_ORIGINS value. It keeps an exact
+// "*" and the web origins, drops every other entry, and returns the startup
+// lines that describe the result (a warning for "*" and for each dropped
+// entry). Empty means no cross-origin browser access (#202).
+func parseCORSOrigins(raw string) (allowed []string, notices []string) {
+	for _, o := range splitList(raw) {
+		switch {
+		case o == "*":
+			notices = append(notices, "Warning: CORS_ALLOWED_ORIGINS contains *: every web site may call this API from a browser. List the origins that need it instead (scheme://host:port).")
+			allowed = append(allowed, o)
+		case webOrigin(o) != "":
+			allowed = append(allowed, webOrigin(o))
+		default:
+			notices = append(notices, fmt.Sprintf("Warning: ignoring CORS_ALLOWED_ORIGINS entry %q: it is not a web origin (scheme://host[:port], no path).", o))
+		}
+	}
+	if len(allowed) == 0 {
+		return nil, append(notices, "CORS: no cross-origin browser access (CORS_ALLOWED_ORIGINS lists no origin). The bundled Web Client calls the API on its own origin and needs none.")
+	}
+	return allowed, append(notices, fmt.Sprintf("CORS: cross-origin browser access allowed for %s", strings.Join(allowed, ", ")))
+}
+
+// webOrigin returns s as a browser writes it in an Origin header
+// (scheme://host[:port], lower case, no default port), or "" when s is not
+// a web origin: http or https, a host, a valid port, and at most a single
+// trailing "/".
+func webOrigin(s string) string {
+	if strings.ContainsAny(s, "?#*") {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
+		u.User != nil || (u.Path != "" && u.Path != "/") {
+		return ""
+	}
+	host := strings.ToLower(u.Host)
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return ""
+		}
+		if (u.Scheme == "http" && n == 80) || (u.Scheme == "https" && n == 443) {
+			host = strings.TrimSuffix(host, ":"+port)
+		}
+	}
+	return u.Scheme + "://" + host
 }
 
 // dataAPIConfig reads the FileMaker Data API settings. The Data API is off
@@ -190,6 +264,12 @@ func main() {
 	if runSQLiteTool(os.Args[1:]) {
 		return
 	}
+	// The host's recovery commands (reset-password, create-admin) run and
+	// exit without starting the server.
+	if isAdminCommand(os.Args[1:]) {
+		mainAdminCommand(os.Args[1:])
+	}
+
 	engineStr := os.Getenv("DB_ENGINE")
 	if engineStr == "" {
 		engineStr = string(dbal.DefaultEngine)
@@ -200,7 +280,8 @@ func main() {
 		log.Fatalf("Invalid DB_ENGINE: %v", err)
 	}
 
-	dsn := os.Getenv("DATABASE_URL")
+	// There is no built-in DSN: it would carry a known password (#202).
+	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	if engineType == dbal.EngineSQLite {
 		// DATABASE_URL is the data directory, one file per solution database.
 		if dsn == "" {
@@ -221,12 +302,10 @@ func main() {
 		}
 		log.Printf("SQLite solution databases in %s (writer wait %s, busy timeout %s)", dir, dbal.SQLiteWriterWait(), dbal.SQLiteBusyTimeout())
 	} else if dsn == "" {
-		log.Println("Warning: DATABASE_URL is not set; falling back to the local development DSN with the default password. Set DATABASE_URL for any non-development deployment.")
 		if engineType == dbal.EnginePostgres {
-			dsn = "postgres://file4base:dev_password@localhost:5432/postgres?sslmode=disable"
-		} else {
-			dsn = "file4base:dev_password@tcp(localhost:3306)/mysql?parseTime=true"
+			log.Fatal("DATABASE_URL is not set. Set it to the engine's administrative database, e.g. postgres://file4base:<password>@localhost:5432/postgres?sslmode=disable (docker compose sets it from POSTGRES_PASSWORD in .env).")
 		}
+		log.Fatal("DATABASE_URL is not set. Set it to the engine's administrative database, e.g. file4base:<password>@tcp(localhost:3306)/mysql (docker compose sets it from MARIADB_PASSWORD in .env).")
 	}
 
 	port := os.Getenv("SERVER_PORT")
@@ -249,16 +328,15 @@ func main() {
 	if controlDBPath == "" {
 		controlDBPath = "./data/file4base_control.db"
 	}
-	controlStore, err := control.NewStore(controlDBPath)
-	controlPersistent := err == nil
+	controlStore, controlPersistent, err := openControlStore(controlDBPath)
 	if err != nil {
-		log.Printf("Warning: failed to open SQLite control store at %s (%v); falling back to in-memory control store", controlDBPath, err)
-		controlStore, err = control.NewStore(":memory:")
-		if err != nil {
-			log.Fatalf("Failed initializing fallback SQLite control store: %v", err)
-		}
-	} else {
+		log.Fatalf("Failed opening the control store at %s: %v. It holds the server's accounts, grants and schedules, "+
+			"so the server does not start without it; check the volume behind CONTROL_DB_PATH (CONTROL_DB_PATH=:memory: runs with a throwaway one, for tests)", controlDBPath, err)
+	}
+	if controlPersistent {
 		log.Printf("SQLite control store ready at %s", controlDBPath)
+	} else {
+		log.Printf("Warning: CONTROL_DB_PATH=:memory:: the control store is held in memory, and every server account, grant and schedule is lost when the server stops")
 	}
 	defer controlStore.Close()
 
@@ -276,13 +354,16 @@ func main() {
 		Bytes:    int(envBytes("FILE4BASE_UNSTORED_FIND_MAX_BYTES", int64(data.DefaultUnstoredFindLimits.Bytes))),
 	})
 
-	corsOrigins := []string{"*"}
-	if raw := strings.TrimSpace(os.Getenv("CORS_ALLOWED_ORIGINS")); raw != "" {
-		corsOrigins = strings.Split(raw, ",")
+	// Secure defaults (#202): no cross-origin browser access unless origins
+	// are listed, and no database creation without an owner session.
+	corsOrigins, corsLines := parseCORSOrigins(os.Getenv("CORS_ALLOWED_ORIGINS"))
+	for _, line := range corsLines {
+		log.Println(line)
 	}
-	allowPublicCreate := envBool("ALLOW_PUBLIC_DATABASE_CREATION", true)
-	if allowPublicCreate {
-		log.Println("Notice: anyone who can reach this server may create new databases (ALLOW_PUBLIC_DATABASE_CREATION=true). Set it to false on shared or internet-facing servers.")
+	allowPublicCreate := publicDatabaseCreation()
+	log.Println(publicCreationNotice(allowPublicCreate))
+	if adminDB := strings.TrimSpace(os.Getenv("FILE4BASE_ADMIN_DATABASE")); adminDB != "" {
+		log.Printf("Deprecated: FILE4BASE_ADMIN_DATABASE=%s makes the owners of one solution's database the server administrators. It keeps working for now; it will be replaced by server accounts (#185) and removed then.", adminDB)
 	}
 
 	// FileMaker migrations upload a native database copy of up to several

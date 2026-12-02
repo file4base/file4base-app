@@ -1205,7 +1205,7 @@
           "Solutions & Backup"
         ],
         "summary": "Create a database and its first owner account",
-        "description": "Public while ALLOW_PUBLIC_DATABASE_CREATION=true (default); otherwise requires an owner session. Never modifies an existing database. FILE4BASE_ADMIN_DATABASE and the databases of FILE4BASE_SUPER_OWNER are reserved (#236): only a super-owner session, or a request with the server's setup_code, can create them; the code also lifts the owner-session requirement for them, and a seeded database created with it must get one of its seeded usernames as user.",
+        "description": "Requires an owner session by default: without a session the answer is 401 and its detail says how the operator creates the first solution of a new server; a signed-in user who is not an owner gets 403. Public only while ALLOW_PUBLIC_DATABASE_CREATION=true (default false). Never modifies an existing database. FILE4BASE_ADMIN_DATABASE and the databases of FILE4BASE_SUPER_OWNER are reserved (#236): only a super-owner session, or a request with the server's setup_code, can create them; the code also lifts the owner-session requirement for them (a request without a session for a reserved name answers 403 with setup_code_required, not 401), and a seeded database created with it must get one of its seeded usernames as user. This is how a new server creates its first solution.",
         "security": [
           {},
           {

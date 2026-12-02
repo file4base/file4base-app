@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -123,8 +124,10 @@ func (h *SolutionHandler) RegisterRoutes(r chi.Router) {
 		r.Get("/meta", h.GetSolutionMeta)
 		r.Get("/options", h.GetSolutionOptions)
 		r.With(RequireAdmin).Put("/options", h.UpdateSolutionOptions)
-		r.With(RequireAdmin).Get("/export", h.ExportSolution)
-		r.With(RequireAdmin).Post("/export", h.ExportSolution)
+		// Whole-database operations need a full grant from a server
+		// account: they cover every table (docs/specs/server_access_model.md 2.3).
+		r.With(RequireAdmin, RequireFullAccess).Get("/export", h.ExportSolution)
+		r.With(RequireAdmin, RequireFullAccess).Post("/export", h.ExportSolution)
 		r.With(RequireOwner, RequireDesignUnlocked).Post("/import", h.ImportSolution)
 		r.With(RequireOwner).Post("/clone", h.CloneSolution)
 		r.With(RequireOwner, RequireDesignUnlocked).Post("/rename", h.RenameSolution)
@@ -138,8 +141,8 @@ func (h *SolutionHandler) RegisterRoutes(r chi.Router) {
 		r.With(RequireAdmin).Get("/design-report", h.DesignReport)
 		// The data file carries every record, so it needs the same bulk
 		// capability as a record export or import (#39).
-		r.With(RequireAdmin, RequireCapability(schema.CapabilityBulkExport)).Get("/export-data", h.ExportDatabaseData)
-		r.With(RequireAdmin, RequireCapability(schema.CapabilityBulkImport)).Post("/import-data", h.ImportDatabaseData)
+		r.With(RequireAdmin, RequireFullAccess, RequireCapability(schema.CapabilityBulkExport)).Get("/export-data", h.ExportDatabaseData)
+		r.With(RequireAdmin, RequireFullAccess, RequireCapability(schema.CapabilityBulkImport)).Post("/import-data", h.ImportDatabaseData)
 	})
 }
 
@@ -229,12 +232,20 @@ func (h *SolutionHandler) CreateDatabase(w http.ResponseWriter, r *http.Request)
 	}
 	dbName := strings.ToLower(strings.TrimSpace(req.Database))
 
-	// The setup code also lets the operator create a reserved database on a
-	// server without public creation, which has no account yet (#236).
+	// Without public creation (the default, #202), a signed-in owner may
+	// create databases, and so may the operator who gives the setup code for
+	// a reserved name: that is how a server with no account yet gets its
+	// first solution (#236).
+	sess, signedIn := auth.FromContext(r.Context())
 	if !h.opts.AllowPublicDatabaseCreation && !(h.bootstrap.reserved(dbName) && h.bootstrap.codeMatches(req.SetupCode)) {
-		sess, ok := auth.FromContext(r.Context())
-		if !ok {
-			writeUnauthorized(w, r, "creating databases requires a signed-in owner on this server")
+		if !signedIn && h.bootstrap.reserved(dbName) {
+			// Answer 403 setup_code_required rather than 401, so that the
+			// client asks for the code.
+			h.bootstrap.allow(w, r, dbName, req.User, "user", req.SetupCode, true)
+			return
+		}
+		if !signedIn {
+			writeUnauthorized(w, r, publicCreationOffDetail)
 			return
 		}
 		if !sess.IsOwner() {
@@ -309,6 +320,10 @@ func (h *SolutionHandler) CreateDatabase(w http.ResponseWriter, r *http.Request)
 		})
 	}
 
+	if !signedIn && h.opts.AllowPublicDatabaseCreation {
+		noteAnonymousCreation(dbName)
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -318,6 +333,24 @@ func (h *SolutionHandler) CreateDatabase(w http.ResponseWriter, r *http.Request)
 		"active":        sessionDatabase(r),
 		"owner_user":    ownerUser,
 	})
+}
+
+// publicCreationOffDetail answers a caller without a session that tries to
+// create a database while ALLOW_PUBLIC_DATABASE_CREATION is off (the default,
+// #202). Until server accounts exist (#185) a new server has no account to
+// sign in with, so it says how the operator creates the first solution: with
+// the setup code of a reserved database (#236).
+const publicCreationOffDetail = "Creating a database requires signing in as an owner of a database on this server. " +
+	"On a new server with no account yet, the server operator names the first database and its owner with " +
+	"FILE4BASE_SUPER_OWNER=database:owner (in .env next to docker-compose.yml, then docker compose up -d), " +
+	"and creates that database with the setup code printed in the server log (docker logs file4base-api). " +
+	"See README, First solution."
+
+// noteAnonymousCreation logs a database created without a session while
+// ALLOW_PUBLIC_DATABASE_CREATION is on, so an operator who left it on is
+// reminded of it.
+func noteAnonymousCreation(dbName string) {
+	log.Printf("Notice: database %q was created without signing in (ALLOW_PUBLIC_DATABASE_CREATION=true). Remove that setting unless anyone who can reach this server may create databases.", dbName)
 }
 
 // MinOwnerPasswordLength is the shortest password accepted for the first
@@ -409,7 +442,9 @@ func (h *SolutionHandler) DeleteDatabase(w http.ResponseWriter, r *http.Request)
 	}
 
 	sess := currentSession(r)
-	authorized := sess.IsOwner() && sess.Database == name
+	// A full grant is not the drop: a server account drops a database as a
+	// server administrator only (docs/specs/server_access_model.md 2.3).
+	authorized := sess.IsOwner() && sess.Database == name && (sess.ServerAccount == "" || sess.SuperOwner)
 	if !authorized {
 		var creds DeleteDatabaseRequest
 		if r.Body != nil {
@@ -423,7 +458,15 @@ func (h *SolutionHandler) DeleteDatabase(w http.ResponseWriter, r *http.Request)
 			}
 			if driver, err := h.dbMgr.DriverFor(r.Context(), name); err == nil {
 				svc := schema.NewService(driver)
-				if svc.HasSystemCatalog(r.Context()) {
+				// The name of a server account that reaches the database is
+				// the server account's there: the database account of that
+				// name does not authorise the drop.
+				isServer, lookupErr := takesServerAccountPath(r.Context(), h.opts.ControlStore, creds.Username, name)
+				if lookupErr != nil {
+					writeServerAccountsUnavailable(w, r)
+					return
+				}
+				if !isServer && svc.HasSystemCatalog(r.Context()) {
 					if user, err := svc.Authenticate(r.Context(), creds.Username, creds.Password); err == nil && user.Role == auth.RoleOwner {
 						authorized = true
 						h.throttle.Succeed(key)
@@ -443,6 +486,18 @@ func (h *SolutionHandler) DeleteDatabase(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// Grants naming the database go before it is dropped: if that
+	// fails, the database stays, rather than its grants staying behind
+	// for a database created later under it. A drop that would be refused
+	// is refused first, so it removes no grant.
+	if err := h.dbMgr.CheckDroppable(name); err != nil {
+		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Database Deletion Error", err.Error())
+		return
+	}
+	if err := h.opts.ControlStore.RemoveDatabaseGrants(r.Context(), name); err != nil {
+		writeServerAccountsUnavailable(w, r)
+		return
+	}
 	if err := h.dbMgr.DropDatabase(r.Context(), name); err != nil {
 		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Database Deletion Error", err.Error())
 		return
@@ -584,6 +639,7 @@ func (h *SolutionHandler) ImportSolution(w http.ResponseWriter, r *http.Request)
 	}
 
 	dbName := sessionDatabase(r)
+	warnImportedServerAccountNames(r.Context(), h.dbMgr, h.opts.ControlStore, dbName, report)
 	if strings.TrimSpace(report.SolutionName) != "" {
 		if prev, err := svc.GetSolutionMeta(r.Context(), dbName); err == nil && !prev.DesignLocked {
 			_, _ = svc.RenameSolution(r.Context(), prev.SolutionName, report.SolutionName)
@@ -1105,7 +1161,7 @@ func (h *SolutionHandler) MigratePreflight(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	} else if !h.opts.AllowPublicDatabaseCreation {
-		writeUnauthorized(w, r, "authentication is required")
+		writeUnauthorized(w, r, publicCreationOffDetail)
 		return
 	}
 
@@ -1146,7 +1202,7 @@ func (h *SolutionHandler) MigrateApply(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if !h.opts.AllowPublicDatabaseCreation {
-		writeUnauthorized(w, r, "authentication is required")
+		writeUnauthorized(w, r, publicCreationOffDetail)
 		return
 	}
 
@@ -1231,6 +1287,9 @@ func (h *SolutionHandler) MigrateApply(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		createdNewDB = true
+		if !hasSession {
+			noteAnonymousCreation(targetDB)
+		}
 		driver, err := h.dbMgr.DriverFor(r.Context(), targetDB)
 		if err != nil {
 			_ = h.dbMgr.DropDatabase(r.Context(), targetDB)
@@ -1309,6 +1368,7 @@ func (h *SolutionHandler) MigrateApply(w http.ResponseWriter, r *http.Request) {
 		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Migration Schema Import Error", err.Error()+rollbackNote)
 		return
 	}
+	warnImportedServerAccountNames(r.Context(), h.dbMgr, h.opts.ControlStore, targetDB, importReport)
 	// What the file granted its privilege sets is granted to the roles they
 	// map to (fmrest, #213), unless the role already held accounts here
 	// before the migration: those the file knows nothing of, so the owner

@@ -943,6 +943,9 @@ func analyzeAndConvertHTMLDDR(req MigrationRequest) (*ConvertedSolution, error) 
 	for _, it := range fmrestUnknownItems(setsByRole) {
 		addReportItem(report, it)
 	}
+	for _, it := range recordPrivilegesUnknownItems(setsByRole) {
+		addReportItem(report, it)
+	}
 
 	// 7. Parse optional FMPXMLRESULT data files and/or binary .fmp12 records
 	tableRows := make(map[string][]map[string]interface{})

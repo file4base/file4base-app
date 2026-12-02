@@ -182,6 +182,11 @@ func (h *ServerAdminHandler) isServerAdmin(sess auth.Session) bool {
 	if sess.SuperOwner {
 		return true
 	}
+	// A server account's role and super-owner flag are the control store's:
+	// its owner role in the administration database is not server authority.
+	if sess.ServerAccount != "" {
+		return false
+	}
 	return h.adminDatabase != "" && sess.Role == auth.RoleOwner && strings.EqualFold(sess.Database, h.adminDatabase)
 }
 
@@ -469,7 +474,9 @@ func (h *ServerAdminHandler) RegisterRoutes(r chi.Router) {
 		// Tools of one database: its owners and admins, for their own
 		// database only (a server administrator may name any database).
 		r.Group(func(r chi.Router) {
-			r.Use(RequireAdmin)
+			// A backup holds every table: a server account needs a full
+			// grant (spec 2.2 and 2.3).
+			r.Use(RequireAdmin, RequireFullAccess)
 			r.Get("/backups", h.ListBackups)
 			r.Post("/backups", h.CreateBackup)
 			r.Post("/backups/upload", h.UploadBackup)
@@ -486,6 +493,8 @@ func (h *ServerAdminHandler) RegisterRoutes(r chi.Router) {
 			r.Use(h.RequireServerAdmin)
 			h.registerServerWideRoutes(r)
 		})
+
+		h.registerServerAccountRoutes(r)
 	})
 	h.registerMailRoutes(r)
 }

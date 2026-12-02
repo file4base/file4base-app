@@ -142,6 +142,10 @@ func Mount(r chi.Router, dbMgr *dbal.MultiDatabaseManager, sessions *auth.Store,
 
 	authMW := NewAuthMiddleware(sessions, dbMgr)
 	authMW.clientIP = ipResolver
+	authMW.adminDatabase = opts.AdminDatabase
+	if controlStore != nil {
+		authMW.serverAccounts = controlStore
+	}
 
 	throttle := opts.LoginThrottle
 	if throttle == nil {
@@ -151,12 +155,16 @@ func Mount(r chi.Router, dbMgr *dbal.MultiDatabaseManager, sessions *auth.Store,
 	// The Data API, when it serves a database.
 	var dataAPI *fmdapi.Handler
 	if opts.DataAPI != nil && len(opts.DataAPI.Databases) > 0 {
-		dataAPI = fmdapi.New(*opts.DataAPI, fmdapi.Deps{
+		deps := fmdapi.Deps{
 			Databases: dbMgr,
 			Sessions:  sessions,
 			Throttle:  throttle,
 			ClientIP:  ipResolver.ClientIP,
-		})
+		}
+		if controlStore != nil {
+			deps.ServerAccounts = controlStore
+		}
+		dataAPI = fmdapi.New(*opts.DataAPI, deps)
 	}
 
 	schemaHandler := NewSchemaHandler()
