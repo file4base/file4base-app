@@ -369,7 +369,6 @@ on SQLite:
 
 | Test | Reason |
 | --- | --- |
-| `TestCreationOrder_ColumnAddedElsewhereIsNoticed`, `TestCreationOrder_ExistingTableIsUpgraded` | Blocked: upgrade of a table without creation order. |
 | `TestExternalCascade_KeepsWhatMovedSinceThePlan` | The test holds a write transaction while another solution's connection writes to the same file; a single writer per database waits for it. |
 | `TestReadFromAnotherDatabase`, `TestAPI_ImportFromAnExternalSource` | Use the test engine as an external SQL server. |
 | `TestScriptService_*RollsBackOnFailingStep` (already skipped on MariaDB) | Rely on `VARCHAR` length enforcement. |

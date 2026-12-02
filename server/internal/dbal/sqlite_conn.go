@@ -128,6 +128,10 @@ func sqliteDSN(path string) string {
 	// PostgreSQL and MariaDB, not a text value: a query on a column a table
 	// lacks must fail, which the record identity checks rely on.
 	q.Set("_dqs", "0")
+	// LIKE is case-sensitive, as on PostgreSQL and MariaDB: SQLite's default
+	// folds ASCII case, so 'Lovelace' LIKE 'l%' would be true. Folding is
+	// asked for with LOWER, which is not affected.
+	q.Add("_pragma", "case_sensitive_like(1)")
 	// Times are written as "2006-01-02 15:04:05.999999999-07:00" in UTC, so
 	// the text of two instants sorts in time order.
 	q.Set("_time_format", "sqlite")
@@ -153,24 +157,67 @@ func SQLitePath(dsn string) (string, error) {
 	return filepath.Clean(path), nil
 }
 
+// checkSQLiteFile refuses a database file that is missing, is not of exactly
+// its name, or is on a storage that cannot keep it. The file's own filesystem
+// is checked, not only its directory's: a file can be mounted on its own,
+// from a filesystem the directory is not on. The -wal and -shm files are made
+// in the file's directory, so the directory is checked too.
+func checkSQLiteFile(path string) error {
+	if _, err := os.Stat(path); err != nil {
+		return fmt.Errorf("sqlite database %s: %w", path, err)
+	}
+	if err := checkSQLiteFileName(path); err != nil {
+		return err
+	}
+	for _, p := range []string{path, filepath.Dir(path)} {
+		if err := CheckSQLiteStorage(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sqliteTextEncoding reads the text encoding of the file a connection has open.
+func sqliteTextEncoding(ctx context.Context, conn driver.Conn) (string, error) {
+	q, ok := conn.(driver.QueryerContext)
+	if !ok {
+		return "", errors.New("the SQLite connection cannot query")
+	}
+	rows, err := q.QueryContext(ctx, "PRAGMA encoding", nil)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	cells := make([]driver.Value, 1)
+	if err := rows.Next(cells); err != nil {
+		return "", err
+	}
+	text, _ := cells[0].(string)
+	return text, nil
+}
+
+// sqliteQueryOnly makes a connection refuse every write. A read-only
+// transaction alone does not stop a write on SQLite, so a snapshot sets this
+// on its connection.
+func sqliteQueryOnly(ctx context.Context, conn driver.Conn) error {
+	c, ok := conn.(*sqliteConn)
+	if !ok {
+		return errors.New("not a SQLite connection")
+	}
+	ex, ok := c.inner.(driver.ExecerContext)
+	if !ok {
+		return errors.New("the SQLite driver cannot run a pragma")
+	}
+	_, err := ex.ExecContext(ctx, "PRAGMA query_only = 1", nil)
+	return err
+}
+
 // openSQLite opens the pool of a database file that exists, and checks that
 // it is in WAL mode, converting a database that is not (a copy taken with
 // VACUUM INTO is in rollback-journal mode until it is converted).
-//
-// The file's own filesystem is checked, not only its directory's: a file
-// can be mounted on its own, from a filesystem the directory is not on.
 func openSQLite(ctx context.Context, path string) (*sql.DB, error) {
-	if _, err := os.Stat(path); err != nil {
-		return nil, fmt.Errorf("sqlite database %s: %w", path, err)
-	}
-	if err := checkSQLiteFileName(path); err != nil {
+	if err := checkSQLiteFile(path); err != nil {
 		return nil, err
-	}
-	// The -wal and -shm files are made in the file's directory.
-	for _, p := range []string{path, filepath.Dir(path)} {
-		if err := CheckSQLiteStorage(p); err != nil {
-			return nil, err
-		}
 	}
 	db := sql.OpenDB(newSQLiteConnector(path))
 	if err := ensureWAL(ctx, db); err != nil {

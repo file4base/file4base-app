@@ -1134,7 +1134,12 @@ func (t *translator) call(c *Call, how int) (string, error) {
 			return "", err
 		}
 	}
-	return t.collateKind(fn.sql+"("+strings.Join(args, ", ")+")", kind, how), nil
+	name := fn.sql
+	if t.sqlite && name == "CHAR_LENGTH" {
+		// SQLite counts characters with LENGTH and has no CHAR_LENGTH.
+		name = "LENGTH"
+	}
+	return t.collateKind(name+"("+strings.Join(args, ", ")+")", kind, how), nil
 }
 
 // collateKind is collate for an expression of kind k.

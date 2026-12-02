@@ -548,6 +548,20 @@ func TestSQLite_ColumnChanges(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// LIKE is case-sensitive, as on PostgreSQL and MariaDB; a query that wants
+// folding asks LOWER for it.
+func TestSQLite_LikeIsCaseSensitive(t *testing.T) {
+	db, _ := newSQLiteDB(t)
+	ctx := context.Background()
+	var lower, upper, folded int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT 'Lovelace' LIKE 'l%'`).Scan(&lower))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT 'Lovelace' LIKE 'L%'`).Scan(&upper))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT LOWER('Lovelace') LIKE LOWER('l%')`).Scan(&folded))
+	assert.Equal(t, 0, lower)
+	assert.Equal(t, 1, upper)
+	assert.Equal(t, 1, folded)
+}
+
 // A table named like one of the table-valued functions the connection and
 // the queries call does not hide the function.
 func TestSQLite_TablesNamedLikeFunctions(t *testing.T) {

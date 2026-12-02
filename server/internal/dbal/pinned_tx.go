@@ -119,7 +119,9 @@ func (m *MultiDatabaseManager) openTx(ctx context.Context, dbName string, opts d
 // does not hold the writer; a read-write one takes the writer lock first
 // (sqliteConn), as every SQLite write does.
 func (m *MultiDatabaseManager) openSQLiteTx(ctx context.Context, dbName string, opts driver.TxOptions, dialect Dialect) (*TxDriver, error) {
-	dbName = strings.TrimSpace(dbName)
+	// The name as GetDriver spells it: the file's name is lower case and must
+	// match exactly.
+	dbName = strings.ToLower(strings.TrimSpace(dbName))
 	if !validDatabaseName.MatchString(dbName) || IsProtectedDatabase(dbName) {
 		return nil, fmt.Errorf("invalid database name: %s", dbName)
 	}
@@ -127,11 +129,32 @@ func (m *MultiDatabaseManager) openSQLiteTx(ctx context.Context, dbName string, 
 	if dir == nil {
 		return nil, errors.New("the SQLite manager has no data directory")
 	}
-	connector := newSQLiteConnector(dir.forDatabase(dbName))
+	path := dir.forDatabase(dbName)
+	if err := checkSQLiteFile(path); err != nil {
+		return nil, err
+	}
+	connector := newSQLiteConnector(path)
 	raw, err := connector.Connect(ctx)
 	if err != nil {
 		_ = connector.Close()
 		return nil, fmt.Errorf("failed connecting to database %s: %w", dbName, err)
+	}
+	// The encoding check openSQLite makes, on the connection of the transaction.
+	encoding, err := sqliteTextEncoding(ctx, raw)
+	if err == nil && encoding != "UTF-8" {
+		err = fmt.Errorf("its text encoding is %s, not UTF-8", encoding)
+	}
+	if err != nil {
+		_ = raw.Close()
+		_ = connector.Close()
+		return nil, fmt.Errorf("sqlite database %s: %w", dbName, err)
+	}
+	if opts.ReadOnly {
+		if err := sqliteQueryOnly(ctx, raw); err != nil {
+			_ = raw.Close()
+			_ = connector.Close()
+			return nil, fmt.Errorf("failed making the snapshot of %s read-only: %w", dbName, err)
+		}
 	}
 	beginner, ok := raw.(driver.ConnBeginTx)
 	if !ok {
