@@ -54,27 +54,21 @@ func TestBootstrapReservation_SetupCode(t *testing.T) {
 	assert.Equal(t, "admin", s.adminDatabase)
 }
 
-// A random setup code changes after maxSetupCodeFailures wrong ones at the
-// setup page (spec 6.2); FILE4BASE_SETUP_CODE never does.
-func TestSetupCode_RotatesAfterFailures(t *testing.T) {
-	c := newSetupCode("")
-	first := c.code
-	for i := 0; i < maxSetupCodeFailures-1; i++ {
-		c.failed()
+// Wrong codes never change the setup code (spec 6.2): a random one lasts
+// until restart, FILE4BASE_SETUP_CODE always.
+func TestSetupCode_WrongCodesNeverChangeIt(t *testing.T) {
+	for _, env := range []string{"", "abcd-efgh-ijkl-mnop"} {
+		c := newSetupCode(env)
+		c.limit(auth.NewLoginThrottle(0, 0, 0), nil)
+		first := c.grouped()
+		for i := 0; i < 50; i++ {
+			res, _ := c.check(codeRequest("198.51.100.1"), "AAAA-AAAA-AAAA-AAAA")
+			assert.Equal(t, setupCodeWrong, res)
+		}
+		assert.Equal(t, first, c.grouped(), "env %q", env)
+		res, _ := c.check(codeRequest("198.51.100.1"), first)
+		assert.Equal(t, setupCodeAccepted, res)
 	}
-	assert.Equal(t, first, c.code, "not yet")
-	assert.True(t, c.matches(groupedSetupCode(first)))
-	c.failed()
-	assert.NotEqual(t, first, c.code, "a new code after %d failures", maxSetupCodeFailures)
-	assert.False(t, c.matches(first))
-	assert.True(t, c.matches(c.grouped()))
-	assert.Zero(t, c.failures)
-
-	env := newSetupCode("abcd-efgh-ijkl-mnop")
-	for i := 0; i < 3*maxSetupCodeFailures; i++ {
-		env.failed()
-	}
-	assert.True(t, env.matches("ABCDEFGHIJKLMNOP"), "FILE4BASE_SETUP_CODE is kept")
 }
 
 func codeRequest(ip string) *http.Request {
@@ -115,18 +109,19 @@ func TestSetupCode_RandomCodeIsNeverLockedOut(t *testing.T) {
 	assert.Nil(t, c.all, "no server-wide throttle for a random code")
 	r := codeRequest("198.51.100.1")
 
-	res, _ := c.check(r, "")
-	assert.Equal(t, setupCodeWrong, res)
-	assert.Zero(t, c.failures, "an empty code is no guess")
+	for i := 0; i < 5; i++ {
+		res, retry := c.check(r, "")
+		assert.Equal(t, setupCodeWrong, res)
+		assert.Zero(t, retry, "an empty code is no guess")
+	}
 	c.check(r, "AAAA-AAAA-AAAA-AAAA")
 	res, retry := c.check(r, "AAAA-AAAA-AAAA-AAAA")
 	assert.Equal(t, setupCodeWrong, res)
 	assert.Positive(t, retry, "the second locks the address")
-	for i := 0; i < 3*maxSetupCodeFailures; i++ {
+	for i := 0; i < 30; i++ {
 		res, _ = c.check(r, "AAAA-AAAA-AAAA-AAAA")
 		assert.Equal(t, setupCodeLockedOut, res)
 	}
-	assert.Equal(t, 2, c.failures, "refused wrong codes are not counted")
 	res, _ = c.check(r, c.grouped())
 	assert.Equal(t, setupCodeAccepted, res)
 }

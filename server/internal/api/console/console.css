@@ -123,7 +123,7 @@ fieldset { border: 1px solid var(--border); border-radius: 6px; display: flex; f
 .table thead th { font-size: 13px; color: var(--muted); font-weight: 600; white-space: nowrap; }
 .table tbody tr:hover { background: #f8f9fb; }
 .table .center { text-align: center; }
-.row-actions { white-space: nowrap; display: flex; gap: 6px; }
+.row-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .grants th.reserved, .grants td.reserved { color: var(--muted); background: #f6f7f9; }
 .default-row { background: #f8f9fb; }
 .default-row th { font-weight: 600; }
@@ -168,6 +168,18 @@ button.level { cursor: pointer; }
 @media (max-width: 900px) {
   .grid-form { grid-template-columns: 1fr; }
   .account-head { flex-direction: column; align-items: flex-start; }
+}
+
+/* Phones: the header wraps instead of overflowing, and the page keeps to
+   the screen; wide tables scroll inside their card. */
+@media (max-width: 640px) {
+  .top { flex-wrap: wrap; height: auto; min-height: 52px; padding: 8px 12px; gap: 4px 12px; }
+  .brand { white-space: nowrap; }
+  .brand-sub { display: none; }
+  .nav { order: 3; flex-basis: 100%; flex-wrap: wrap; }
+  .who { gap: 8px; }
+  main { padding: 12px; }
+  .card { padding: 12px; }
 }
 
 /* The overview keeps its header row and solution column in view. */

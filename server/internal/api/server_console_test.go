@@ -265,10 +265,10 @@ func TestConsoleSetup_WrongCodesAreThrottled(t *testing.T) {
 	assert.False(t, done)
 }
 
-// Spec 6.2: a random code changes after 10 wrong ones, and the new one is
-// printed; the old one is refused from then on. FILE4BASE_SETUP_CODE is
-// never printed, and never changes.
-func TestConsoleSetup_RandomCodeChangesAfterTenFailures(t *testing.T) {
+// Spec 6.2: a random code is printed at startup and lasts until restart:
+// wrong codes do not change it, so the code the operator has just read
+// keeps working. FILE4BASE_SETUP_CODE is never printed, and never changes.
+func TestConsoleSetup_WrongCodesNeverChangeTheCode(t *testing.T) {
 	var logs bytes.Buffer
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
@@ -282,18 +282,12 @@ func TestConsoleSetup_RandomCodeChangesAfterTenFailures(t *testing.T) {
 	require.Len(t, m, 2, "the code is printed at startup while the server is not set up: %s", logs.String())
 	first := m[1]
 
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 25; i++ {
 		rec, _ := h.setup("AAAA-AAAA-AAAA-AAAA", "c.dupont", "admin-pass-1")
 		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	}
-	all := codeRe.FindAllStringSubmatch(logs.String(), -1)
-	require.Len(t, all, 2, "a new code is printed: %s", logs.String())
-	second := all[1][1]
-	assert.NotEqual(t, first, second)
-
-	rec, _ := h.setup(first, "c.dupont", "admin-pass-1")
-	assert.Equal(t, http.StatusForbidden, rec.Code, "the old code is no longer accepted")
-	rec, _ = h.setup(strings.ToLower(second), "c.dupont", "admin-pass-1")
+	assert.Len(t, codeRe.FindAllStringSubmatch(logs.String(), -1), 1, "no new code: %s", logs.String())
+	rec, _ := h.setup(strings.ToLower(first), "c.dupont", "admin-pass-1")
 	assert.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 
 	// FILE4BASE_SETUP_CODE: never printed, never changed.
@@ -312,9 +306,8 @@ func TestConsoleSetup_RandomCodeChangesAfterTenFailures(t *testing.T) {
 
 // A random code is accepted even from a locked-out address: when Nginx
 // gives every browser one address (FILE4BASE_TRUSTED_PROXIES unset), an
-// attacker's wrong codes must not keep the administrator out. Locked-out
-// wrong codes do not count toward replacing the code, and the server has no
-// lockout of its own for a random code.
+// attacker's wrong codes must not keep the administrator out. The server has
+// no lockout of its own for a random code.
 func TestConsoleSetup_WrongCodesCannotLockOutARandomCode(t *testing.T) {
 	var logs bytes.Buffer
 	log.SetOutput(&logs)
@@ -346,26 +339,24 @@ func TestConsoleSetup_WrongCodesCannotLockOutARandomCode(t *testing.T) {
 		rec = h.doFrom(proxy, http.MethodPost, "/api/v1/server/setup", "", wrong)
 		require.Equal(t, http.StatusTooManyRequests, rec.Code)
 	}
-	assert.Len(t, printed(), 1, "wrong codes from a locked-out address do not replace the code")
 
-	// 15 more wrong codes from five other addresses: 18 counted, past the
-	// old server-wide limit; the code is replaced once, at the 10th.
+	// 15 more wrong codes from five other addresses: no server-wide lockout,
+	// and the code stays the one printed.
 	for ip := 2; ip <= 6; ip++ {
 		for i := 0; i < 3; i++ {
 			h.doFrom(fmt.Sprintf("198.51.100.%d", ip), http.MethodPost, "/api/v1/server/setup", "", wrong)
 		}
 	}
 	codes := printed()
-	require.Len(t, codes, 2, logs.String())
+	require.Len(t, codes, 1, logs.String())
 
-	good := map[string]string{"setup_code": codes[1], "name": "c.dupont", "password": "admin-pass-1"}
+	good := map[string]string{"setup_code": codes[0], "name": "c.dupont", "password": "admin-pass-1"}
 	rec = h.doFrom(proxy, http.MethodPost, "/api/v1/server/setup", "", good)
 	assert.Equal(t, http.StatusCreated, rec.Code, "the right code from the locked-out address: %s", rec.Body.String())
 }
 
 // The reserved databases take the same code (#236): their wrong codes are
-// throttled with the setup page's, per address, and count toward replacing
-// a random code.
+// throttled with the setup page's, per address.
 func TestConsoleSetup_ReservedDatabaseCodesShareTheThrottle(t *testing.T) {
 	var logs bytes.Buffer
 	log.SetOutput(&logs)
@@ -403,16 +394,7 @@ func TestConsoleSetup_ReservedDatabaseCodesShareTheThrottle(t *testing.T) {
 	rec = h.doFrom("198.51.100.7", http.MethodPost, "/api/v1/server/setup", "", setup)
 	assert.Equal(t, http.StatusTooManyRequests, rec.Code, "one throttle for both")
 
-	// 3 counted so far; 7 more, on either path, replace the code.
-	for ip := 8; ip <= 9; ip++ {
-		for i := 0; i < 3; i++ {
-			h.doFrom(fmt.Sprintf("198.51.100.%d", ip), http.MethodPost, "/api/v1/databases", "", create)
-		}
-	}
-	require.Equal(t, 1, codes(), "not yet")
-	rec = h.doFrom("198.51.100.10", http.MethodPost, "/api/v1/server/setup", "", setup)
-	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	assert.Equal(t, 2, codes(), "a new code after 10 wrong ones: %s", logs.String())
+	assert.Equal(t, 1, codes(), "wrong codes do not change the code")
 }
 
 // Spec 3.1, "Console sign-in": a server account with a server role signs in
@@ -763,4 +745,13 @@ func TestConsolePages_AreServedWithStrictHeaders(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, get(path).Code, path)
 	}
 	assert.Equal(t, http.StatusMovedPermanently, get("/admin/index.html").Code)
+
+	// HEAD, as uptime probes send it: the same answer, without a body.
+	for path, want := range map[string]int{"/admin": http.StatusMovedPermanently, "/admin/": http.StatusOK, "/admin/app.js": http.StatusOK} {
+		rec := httptest.NewRecorder()
+		h.router.ServeHTTP(rec, httptest.NewRequest(http.MethodHead, path, nil))
+		assert.Equal(t, want, rec.Code, path)
+		assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"), path)
+		assert.Empty(t, rec.Body.String(), path)
+	}
 }

@@ -157,8 +157,8 @@ administrators sign in there with their server account. The console manages
 the server accounts (create, enable or disable, delete, password, server roles),
 each account's access to the solutions, and an overview of every account's
 access to every solution. A code set in `FILE4BASE_SETUP_CODE` is used instead
-of the printed one and is never logged; a printed code changes after 10 wrong
-attempts. Wrong codes are throttled per client address, but a printed code is
+of the printed one and is never logged; a printed code is valid until the
+server restarts. Wrong codes are throttled per client address, but a printed code is
 still accepted from a throttled address, so wrong guesses cannot lock you out.
 A `FILE4BASE_SETUP_CODE` value never changes, so it is also locked server-wide
 after many wrong codes; `create-admin` (below) still works then. Through the

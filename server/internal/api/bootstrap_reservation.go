@@ -43,10 +43,6 @@ type bootstrapReservation struct {
 // FILE4BASE_SETUP_CODE could be guessed through the public creation route.
 const minSetupCodeLength = 16
 
-// maxSetupCodeFailures is the number of wrong codes the server takes before
-// a random code is replaced by a new one (spec 6.2).
-const maxSetupCodeFailures = 10
-
 // setupThrottleFactor is how many more wrong FILE4BASE_SETUP_CODE codes the
 // whole server takes than one client address before it refuses every code
 // for a while.
@@ -59,12 +55,12 @@ const setupThrottleAllKey = "*"
 // console (spec 6.2) and the reserved bootstrap databases (#236) take the
 // same one, and count wrong codes together. It is FILE4BASE_SETUP_CODE when
 // that is long enough, never printed then, and a random code otherwise,
-// drawn at every start and again after maxSetupCodeFailures wrong ones.
+// drawn at every start. Wrong codes never change it: anyone could then
+// make the code the operator has just read stop working.
 type setupCode struct {
-	mu       sync.Mutex
-	code     string // normalized
-	fromEnv  bool   // the code is FILE4BASE_SETUP_CODE: never print it
-	failures int    // wrong codes since this code was drawn
+	mu      sync.Mutex
+	code    string // normalized
+	fromEnv bool   // the code is FILE4BASE_SETUP_CODE: never print it
 
 	// byClient counts wrong codes per client address. all counts them for
 	// the whole server, for a FILE4BASE_SETUP_CODE code only (nil
@@ -113,11 +109,10 @@ func (c *setupCode) matches(given string) bool {
 
 // limit throttles wrong codes with the limits of the sign-in throttle.
 //
-// A random code has 80 bits and changes after maxSetupCodeFailures wrong
-// ones, so guessing it is hopeless: the right one is always accepted, and a
-// client locked out only has its wrong codes refused uncounted, so it cannot
-// keep changing the code. There is no server-wide lockout, which anyone
-// could keep tripping; behind a proxy that is not trusted
+// A random code has 80 bits and each address gets a few guesses per
+// lockout, so guessing it is hopeless: the right one is always accepted,
+// and a client locked out only has its wrong codes refused. There is no
+// server-wide lockout, which anyone could keep tripping; behind a proxy that is not trusted
 // (FILE4BASE_TRUSTED_PROXIES), every client has the proxy's address.
 //
 // FILE4BASE_SETUP_CODE never changes and may be weaker, so a lockout of the
@@ -132,9 +127,8 @@ func (c *setupCode) limit(throttle *auth.LoginThrottle, resolver *clientip.Resol
 }
 
 // check checks a code given by the client of r, at the setup page or for a
-// reserved database. A wrong code counts against the client, and against
-// the code's lifetime (failed); an empty one is no guess and counts for
-// nothing. A counted wrong code that locks the client out is
+// reserved database. A wrong code counts against the client; an empty one
+// is no guess and counts for nothing. A counted wrong code that locks the client out is
 // setupCodeWrong with the lockout's duration; setupCodeLockedOut is a code
 // refused, uncounted, because the client or the server is locked out.
 func (c *setupCode) check(r *http.Request, given string) (setupCheck, time.Duration) {
@@ -159,7 +153,6 @@ func (c *setupCode) check(r *http.Request, given string) (setupCheck, time.Durat
 	if ok, retryAfter := c.byClient.Allow(ip); !ok {
 		return setupCodeLockedOut, retryAfter
 	}
-	c.failed()
 	lockedClient, retryClient := c.byClient.Fail(ip)
 	lockedAll, retryAll := c.all.Fail(setupThrottleAllKey)
 	if lockedClient || lockedAll {
@@ -173,22 +166,6 @@ func (c *setupCode) grouped() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return groupedSetupCode(c.code)
-}
-
-// failed records a wrong code. After
-// maxSetupCodeFailures of them a random code is replaced by a new one,
-// which is printed; FILE4BASE_SETUP_CODE is kept, and only the throttle
-// slows down guesses at it.
-func (c *setupCode) failed() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.failures++
-	if c.fromEnv || c.failures < maxSetupCodeFailures {
-		return
-	}
-	c.code, c.failures = randomSetupCode(), 0
-	log.Printf("Setup: %d wrong setup codes were entered, so the setup code changed. Enter this setup code at /admin/ or for a reserved database (valid until restart or 10 more wrong codes): %s",
-		maxSetupCodeFailures, groupedSetupCode(c.code))
 }
 
 // logStartup prints the setup code while the server is not set up: the
@@ -310,7 +287,7 @@ func (b *bootstrapReservation) printCode(why string) {
 	if b.printed.Swap(true) {
 		return
 	}
-	log.Printf("Bootstrap: %s. To create one without a super-owner, enter this setup code (valid until restart or 10 wrong codes): %s", why, b.code.grouped())
+	log.Printf("Bootstrap: %s. To create one without a super-owner, enter this setup code (valid until restart): %s", why, b.code.grouped())
 }
 
 // allow reports whether the caller may create the database with ownerUser as

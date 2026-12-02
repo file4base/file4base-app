@@ -39,13 +39,18 @@ func registerConsolePages(r chi.Router) {
 	if err != nil {
 		panic("file4base: the console is not embedded: " + err.Error())
 	}
-	r.Get("/admin", func(w http.ResponseWriter, r *http.Request) {
+	redirect := func(w http.ResponseWriter, r *http.Request) {
 		setConsoleHeaders(w)
 		http.Redirect(w, r, "/admin/", http.StatusMovedPermanently)
-	})
-	r.Get("/admin/*", func(w http.ResponseWriter, r *http.Request) {
+	}
+	serve := func(w http.ResponseWriter, r *http.Request) {
 		serveConsoleFile(w, r, files, chi.URLParam(r, "*"))
-	})
+	}
+	// HEAD too, for uptime probes; ServeContent answers it without a body.
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		r.MethodFunc(method, "/admin", redirect)
+		r.MethodFunc(method, "/admin/*", serve)
+	}
 }
 
 func setConsoleHeaders(w http.ResponseWriter) {

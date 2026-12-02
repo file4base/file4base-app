@@ -544,11 +544,11 @@ their session offers one.
      throttled per client address with the sign-in limits
      (`FILE4BASE_LOGIN_*`, 10 in 15 minutes by default); a throttled
      address's further wrong codes are refused without counting. The random
-     code changes after 10 counted wrong ones server-wide, which bounds
-     guessing, and the change applies to the reserved databases too, so it is
-     accepted even from a throttled address: wrong codes cannot lock the
-     administrator out, even when a proxy collapses every client to one
-     address. A `FILE4BASE_SETUP_CODE` value never changes, so it is also
+     code has 80 bits and is valid until restart: wrong codes never change
+     it, so nobody can make the code the operator has just read stop working,
+     and it is accepted even from a throttled address, so wrong codes cannot
+     lock the administrator out, even when a proxy collapses every client to
+     one address. A `FILE4BASE_SETUP_CODE` value never changes, so it is also
      locked server-wide at five times the per-address limit, refusing even the
      right code until the lockout ends (`create-admin` remains). An ended
      lockout starts a fresh count.

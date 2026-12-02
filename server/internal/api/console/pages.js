@@ -20,7 +20,8 @@ const LEVEL_SHORT = { none: 'None', read_only: 'Read', read_write: 'Write', full
 function page(main, title, ...content) {
   clear(main);
   document.title = `${title} - File4Base Server Console`;
-  main.append(el('h1', { text: title }), ...content);
+  // Native append would print a missing part (no flash message) as "null".
+  main.append(el('h1', { text: title }), ...content.filter((c) => c != null));
   main.focus({ preventScroll: true });
 }
 
@@ -65,7 +66,7 @@ export function renderSetup(main, ctx) {
     el('p', { text: 'This server has no administrator yet. Create the first one here; it can then manage the other server accounts and their access.' }),
     el('p', { text: 'The server prints a setup code in its log at each start until this is done. On a Docker install, read it with:' }),
     el('pre', { class: 'command' }, el('code', { text: SETUP_CODE_COMMAND })),
-    el('p', { class: 'hint', text: 'If FILE4BASE_SETUP_CODE is set, enter that value: it is not printed. After 10 wrong codes, a printed code is replaced by a new one, printed again.' }),
+    el('p', { class: 'hint', text: 'If FILE4BASE_SETUP_CODE is set, enter that value: it is not printed. A printed code is valid until the server restarts.' }),
     msg.node,
     field('Setup code', code),
     field('Username', name, 'No @ and no spaces; at most 64 bytes.'),
@@ -226,15 +227,15 @@ export async function renderAccounts(main, ctx) {
       el('td', {}, statusBadge(a.active)),
       el('td', { text: rolesText(a.roles) }),
       el('td', { text: formatDate(a.updated_at) }),
-      el('td', { class: 'row-actions' }, toggle, pwd, del));
+      el('td', {}, el('div', { class: 'row-actions' }, toggle, pwd, del)));
   });
   clear(body).append(accounts.length === 0
     ? el('p', { text: 'No server account yet.' })
-    : el('table', { class: 'table' },
+    : el('div', { class: 'table-wrap' }, el('table', { class: 'table' },
       el('caption', { class: 'sr-only', text: 'Server accounts' }),
       el('thead', {}, el('tr', {},
         ['Name', 'Status', 'Server roles', 'Last change', 'Actions'].map((h) => el('th', { attrs: { scope: 'col' }, text: h })))),
-      el('tbody', {}, rows)));
+      el('tbody', {}, rows))));
 }
 
 function newAccountForm(ctx, msg) {
@@ -644,6 +645,7 @@ export async function renderOverview(main, ctx, state = { page: 1, q: '', pendin
     el('div', { class: 'card' },
       el('div', { class: 'actions spread' }, searchForm, legend),
       el('p', { class: 'hint', text: 'Solutions are rows and server accounts are columns. Select a cell to change its level; save to apply every pending change at once, on every page.' }),
+      el('p', { class: 'hint', text: 'Server roles are not access to a solution: a server administrator shows "—" where it has no grant, and needs one to open that solution.' }),
       tooMany,
       cols.length === 0 ? el('p', { text: 'No server account yet.' }) : el('div', { class: 'table-wrap matrix-wrap' },
         el('table', { class: 'table matrix' },
