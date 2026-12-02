@@ -450,12 +450,22 @@ In the same step:
 From then on, at direct and linked sign-in, none of the three sources sets the
 super-owner flag of a session; owners of `FILE4BASE_ADMIN_DATABASE` no longer
 reach the server-wide tools; `PUT /security/users/{id}/super-owner` answers
-`409 legacy_super_owner_retired`; the stored flag and the seed no longer
-protect an account from its database's owners (#209), as they grant nothing;
-dropping a database needs a server-account session on it holding
-`administer_server`, so a database owner's session or credentials answer
-`403 server_role_required`; and the reserved bootstrap databases (#236) are
-ordinary names, so the setup code is no longer printed or accepted for them.
+`409 legacy_super_owner_retired` to set the flag, while clearing it is still
+allowed; dropping a database needs a server-account session holding
+`administer_server`, on any database and with or without a grant on that one,
+so a database owner's session or credentials answer
+`403 server_role_required`; and the setup code is no longer printed or
+accepted for the reserved bootstrap databases (#236).
+
+The cutover stops the grants but keeps the protections around the legacy
+names, because a control store restored from before the cutover, or recreated
+empty, makes the three sources grant again: whoever held those names in
+between would become a server administrator. So while
+`FILE4BASE_ADMIN_DATABASE` or `FILE4BASE_SUPER_OWNER` names them, the bootstrap
+databases stay reserved (only a server administrator creates them) and the
+seeded accounts stay out of their database owners' reach (#209); an account
+with the stored flag stays protected until a server administrator clears the
+flag. Removing a variable releases its names.
 The server reads the row at start, and logs a warning there while
 `FILE4BASE_SUPER_OWNER` or `FILE4BASE_ADMIN_DATABASE` is still set. Deciding
 whether a legacy source applies reads the store only when one does, and a
@@ -571,7 +581,8 @@ their session offers one.
      at start while no active administrator exists (and, as before, while a
      reserved bootstrap database is missing), accepted by both. So, until the
      cutover, it is still printed and accepted for a missing reserved database
-     after setup; after it, the names are no longer reserved (section 5).
+     after setup; after it, the names stay reserved while configured, but only a
+     server administrator creates them (section 5).
    - Wrong codes, on the setup page and for a reserved database, are
      throttled per client address with the sign-in limits
      (`FILE4BASE_LOGIN_*`, 10 in 15 minutes by default); a throttled

@@ -114,16 +114,10 @@ func (h *SecurityHandler) guardSuperOwnerTarget(w http.ResponseWriter, r *http.R
 	if !stored && !h.isEffectiveSuperOwner(sess.Database, target) {
 		return true
 	}
-	// After the legacy cutover the account holds no server authority, so
-	// there is nothing left to protect.
-	retired, err := h.cutover.retired(r.Context())
-	if err != nil {
-		writeLegacyCutoverUnavailable(w, r)
-		return false
-	}
-	if retired {
-		return true
-	}
+	// The protection outlives the legacy cutover: the account would be a
+	// super-owner again were the cutover's record lost. A server
+	// administrator clears the stored flag; a seeded name is released by
+	// removing it from FILE4BASE_SUPER_OWNER.
 	writeForbidden(w, r, errSuperOwnerTarget)
 	return false
 }
@@ -564,17 +558,11 @@ func (h *SecurityHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// An account with a bootstrap super-owner name signs in as a
-	// super-owner, until the legacy cutover.
+	// super-owner until the legacy cutover, and the name stays out of
+	// database owners' reach while FILE4BASE_SUPER_OWNER names it.
 	if sess := currentSession(r); !sess.SuperOwner && h.isSeededSuperOwner(sess.Database, req.Username) {
-		retired, err := h.cutover.retired(r.Context())
-		if err != nil {
-			writeLegacyCutoverUnavailable(w, r)
-			return
-		}
-		if !retired {
-			writeForbidden(w, r, errSuperOwnerTarget)
-			return
-		}
+		writeForbidden(w, r, errSuperOwnerTarget)
+		return
 	}
 
 	svc := schemaService(r)
@@ -737,11 +725,17 @@ type SetSuperOwnerRequest struct {
 // accident). The target's other sessions are revoked so the change takes hold
 // at once.
 //
-// After the legacy cutover (spec section 5) the flag grants nothing, and
-// setting it answers 409 legacy_super_owner_retired.
+// After the legacy cutover (spec section 5) the flag grants nothing: setting
+// it answers 409 legacy_super_owner_retired, and clearing it, which lifts the
+// account's protection from its database's owners, is still allowed.
 func (h *SecurityHandler) SetSuperOwner(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if refuseServerAccountRow(w, r, id) {
+		return
+	}
+	var req SetSuperOwnerRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Invalid JSON", "Request body contains invalid JSON format")
 		return
 	}
 	retired, err := h.cutover.retired(r.Context())
@@ -749,15 +743,10 @@ func (h *SecurityHandler) SetSuperOwner(w http.ResponseWriter, r *http.Request) 
 		writeLegacyCutoverUnavailable(w, r)
 		return
 	}
-	if retired {
+	if retired && req.SuperOwner {
 		writeCodedProblem(w, r, http.StatusConflict, "Super-Owner Retired",
-			"server administration is held by server accounts with administer_server; the super-owner flag no longer grants anything",
+			"server administration is held by server accounts with administer_server; the super-owner flag no longer grants anything, and can only be cleared",
 			codeLegacySuperOwnerRetired)
-		return
-	}
-	var req SetSuperOwnerRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Invalid JSON", "Request body contains invalid JSON format")
 		return
 	}
 

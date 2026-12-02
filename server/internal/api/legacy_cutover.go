@@ -19,6 +19,14 @@ import (
 // sign-in of an active administer_server account records the cutover in the
 // control store; from then on none of the three grants anything, at any
 // sign-in path, and the sessions that held that authority are revoked.
+//
+// The cutover stops the grants; it does not lift the protections around the
+// legacy names. While FILE4BASE_ADMIN_DATABASE or FILE4BASE_SUPER_OWNER is
+// set, its names stay reserved and its accounts stay out of database owners'
+// reach, and an account with the stored flag stays protected until a server
+// administrator clears the flag. A control store restored from before the
+// cutover makes the legacy sources grant again, so these names must not have
+// changed hands in between.
 
 // codeLegacySuperOwnerRetired answers a change to the stored super-owner flag
 // after the cutover.
@@ -40,11 +48,15 @@ func newLegacyCutover(store *control.Store) *legacyCutover {
 	return &legacyCutover{store: store}
 }
 
+// errNoCutoverState is the error of a handler built without the cutover:
+// it refuses rather than grants.
+var errNoCutoverState = errors.New("the legacy cutover state is not available")
+
 // retired reports whether the legacy sources are retired. An error means the
 // store could not be read: the caller refuses (503) rather than granting.
 func (c *legacyCutover) retired(ctx context.Context) (bool, error) {
 	if c == nil || c.store == nil {
-		return false, nil
+		return false, errNoCutoverState
 	}
 	if c.done.Load() {
 		return true, nil
@@ -61,8 +73,9 @@ func (c *legacyCutover) retired(ctx context.Context) (bool, error) {
 
 // legacyGrant applies the cutover to a super-owner value a legacy source
 // computed: unchanged before the cutover, false after. Only a true value
-// needs the store, so database accounts that hold no legacy authority never
-// depend on it.
+// reads the cutover state. (A sign-in still reads the control store to tell a
+// server account's name from a database account's, so with the store
+// unreadable every sign-in is refused: spec 1.2.)
 func (c *legacyCutover) legacyGrant(ctx context.Context, legacy bool) (bool, error) {
 	if !legacy {
 		return false, nil

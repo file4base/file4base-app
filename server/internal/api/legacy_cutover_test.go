@@ -97,9 +97,10 @@ func TestLegacyCutover_FirstConsoleSignInRetiresLegacySuperOwners(t *testing.T) 
 	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	assert.Equal(t, "server_role_required", p.Code)
 
-	// The stored flag protects nothing any more: an owner manages that account.
+	// The stored flag grants nothing, but still protects the account from
+	// its database's owners until a server administrator clears it.
 	rec = h.do(http.MethodPut, "/api/v1/security/users/"+deputy.ID, root, map[string]any{"role": "owner", "is_active": true}, nil)
-	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 
 	// The console keeps working, and the step is audited once.
 	assert.Equal(t, http.StatusOK, h.do(http.MethodGet, "/api/v1/server/sessions", console, nil, nil).Code)
@@ -143,19 +144,16 @@ func TestLegacyCutover_UnreadableStoreFailsClosed(t *testing.T) {
 	assert.Equal(t, http.StatusOK, h.do(http.MethodGet, "/api/v1/auth/session", petit, nil, nil).Code)
 }
 
-// An account with no legacy authority should still sign in when the control
-// store cannot be read (legacyGrant reads it only for a legacy source).
-func TestLegacyCutover_UnreadableStoreStillSignsInPlainAccounts(t *testing.T) {
-	t.Skip("BUG: with an unreadable control store a plain database account's sign-in answers 503 " +
-		"'the server accounts could not be read': the server-account name lookup of Login " +
-		"(security_handler.go, before Authenticate; spec 1.2/3.4, older than the cutover) needs the store, " +
-		"so the cutover's 'no legacy authority, no dependency on the store' only holds for open sessions")
+// Spec 1.2: a sign-in reads the control store to tell a server account's name
+// from a database account's, so with the store unreadable even an account
+// with no legacy authority is refused (503), never signed in on a guess.
+func TestLegacyCutover_UnreadableStoreRefusesEverySignIn(t *testing.T) {
 	plainDB := uniqueDB("cutplain")
 	h := newConsoleHarness(t, func(o *api.Options) { o.AllowPublicDatabaseCreation = true })
 	h.createDatabase(plainDB, "c.petit", "petit-pass-1")
 	require.NoError(t, h.store.Close())
 	rec := h.do(http.MethodPost, "/api/v1/auth/login", "", map[string]string{"database": plainDB, "username": "c.petit", "password": "petit-pass-1"}, nil)
-	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
 }
 
 // cutoverFixture is a server with an administration database, a seeded
@@ -214,35 +212,46 @@ func (f *cutoverFixture) adminSession(console, database string) string {
 	return reply.Token
 }
 
-// Spec section 5: after the cutover the stored flag cannot be set or cleared
-// any more: 409 legacy_super_owner_retired.
-func TestLegacyCutover_SetSuperOwnerAnswersRetired(t *testing.T) {
+// Spec section 5: after the cutover the stored flag cannot be set any more
+// (409 legacy_super_owner_retired). A server administrator can still clear
+// it, which releases the account to its database's owners.
+func TestLegacyCutover_SuperOwnerFlagCanOnlyBeCleared(t *testing.T) {
 	f := newCutoverFixture(t)
 	console := f.cutover()
 	admin := f.adminSession(console, f.opsDB)
-
-	for _, value := range []bool{true, false} {
-		var p codedReply
-		rec := f.do(http.MethodPut, "/api/v1/security/users/"+f.deputyID+"/super-owner", admin, map[string]bool{"super_owner": value}, nil)
-		_ = json.Unmarshal(rec.Body.Bytes(), &p)
-		assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-		assert.Equal(t, "legacy_super_owner_retired", p.Code)
+	root := f.login(f.opsDB, "root", "root-pass-1")
+	manage := func() int {
+		return f.do(http.MethodPut, "/api/v1/security/users/"+f.deputyID, root, map[string]any{"role": "owner", "is_active": true}, nil).Code
 	}
-	// The refusal changed nothing: the flag is still stored, and grants nothing.
+
+	var p codedReply
+	rec := f.do(http.MethodPut, "/api/v1/security/users/"+f.deputyID+"/super-owner", admin, map[string]bool{"super_owner": true}, nil)
+	_ = json.Unmarshal(rec.Body.Bytes(), &p)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.Equal(t, "legacy_super_owner_retired", p.Code)
+
+	// The flag grants nothing, and still protects the account.
 	var access accessView
 	f.do(http.MethodGet, "/api/v1/server/access", f.login(f.opsDB, "j.moreau", "moreau-pass-1"), nil, &access)
 	assert.False(t, access.SuperOwner || access.ServerAdmin)
+	assert.Equal(t, http.StatusForbidden, manage(), "the stored flag still protects the account")
 
-	// A database owner, who holds no super-owner authority any more, is
-	// refused too, and changes nothing either.
-	root := f.login(f.opsDB, "root", "root-pass-1")
-	rec := f.do(http.MethodPut, "/api/v1/security/users/"+f.deputyID+"/super-owner", root, map[string]bool{"super_owner": false}, nil)
-	assert.Contains(t, []int{http.StatusConflict, http.StatusForbidden}, rec.Code, rec.Body.String())
+	// A database owner, who holds no super-owner authority any more, cannot
+	// clear it.
+	rec = f.do(http.MethodPut, "/api/v1/security/users/"+f.deputyID+"/super-owner", root, map[string]bool{"super_owner": false}, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	assert.Equal(t, http.StatusForbidden, manage())
+
+	// A server administrator clears it; the account is then an ordinary owner.
+	rec = f.do(http.MethodPut, "/api/v1/security/users/"+f.deputyID+"/super-owner", admin, map[string]bool{"super_owner": false}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, http.StatusOK, manage(), "a cleared account is managed by its database's owners")
 }
 
 // Spec 2.3 and 5: after the cutover a database owner drops nothing, with a
-// session or with credentials; a server account holding administer_server
-// and a full grant on the database does.
+// session or with credentials, nor does a full grant without the server role;
+// a server account holding administer_server does, from a session on any
+// database.
 func TestLegacyCutover_DropNeedsAServerRole(t *testing.T) {
 	f := newCutoverFixture(t)
 	console := f.cutover()
@@ -283,17 +292,14 @@ func TestLegacyCutover_DropNeedsAServerRole(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	assert.Equal(t, "server_role_required", p.Code)
 
-	// The administrator signed in to another database does not drop this one.
-	elsewhere := f.adminSession(console, f.plainDB)
-	rec = f.do(http.MethodDelete, "/api/v1/databases/"+f.opsDB, elsewhere, nil, nil)
-	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-
 	_, exists, err := f.mgr.LookupDatabase(context.Background(), f.opsDB)
 	require.NoError(t, err)
 	require.True(t, exists, "every refused drop left the database in place")
 
-	admin := f.adminSession(console, f.opsDB)
-	rec = f.do(http.MethodDelete, "/api/v1/databases/"+f.opsDB, admin, nil, nil)
+	// The administrator, signed in to another database and holding no grant
+	// on this one, drops it.
+	elsewhere := f.adminSession(console, f.plainDB)
+	rec = f.do(http.MethodDelete, "/api/v1/databases/"+f.opsDB, elsewhere, nil, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	_, exists, err = f.mgr.LookupDatabase(context.Background(), f.opsDB)
 	require.NoError(t, err)
@@ -350,10 +356,10 @@ func TestLegacyCutover_LinkedSignInGrantsNothing(t *testing.T) {
 	}
 }
 
-// Spec section 5 and #236: after the cutover the bootstrap database names
-// are ordinary names. Anyone who may create a database creates them, with
-// any first owner, and the setup code opens nothing for them.
-func TestLegacyCutover_BootstrapNamesAreNoLongerReserved(t *testing.T) {
+// Spec section 5 and #236: after the cutover the bootstrap database names stay
+// reserved while they are configured, so that nobody becomes their owner
+// should the cutover's record be lost, and the setup code opens nothing.
+func TestLegacyCutover_BootstrapNamesStayReservedWithoutTheSetupCode(t *testing.T) {
 	type reservedReply struct {
 		Reserved          string `json:"reserved_database"`
 		SetupCodeRequired bool   `json:"setup_code_required"`
@@ -393,33 +399,17 @@ func TestLegacyCutover_BootstrapNamesAreNoLongerReserved(t *testing.T) {
 
 			h.firstAdmin("c.dupont", "dupont-pass-1")
 
-			if public {
-				// Anyone creates them, with any first owner and no code.
-				for _, body := range []map[string]string{squatAdmin, squatOps} {
-					rec, _ := create("", body)
-					require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-				}
-				// Owning them confers nothing.
-				for _, db := range []string{adminDB, opsDB} {
-					var access accessView
-					h.do(http.MethodGet, "/api/v1/server/access", h.login(db, "e.leroy", "leroy-secret-pw"), nil, &access)
-					assert.False(t, access.SuperOwner || access.ServerAdmin, db)
-				}
-				return
-			}
-
-			// Without public creation the setup code was the way in for a
-			// reserved name: it is no longer accepted, the caller must sign in,
-			// and the answer no longer asks for the code.
+			// Still reserved, and the setup code is no longer offered or taken,
+			// with public creation on or off.
 			for _, body := range []map[string]string{squatAdmin, squatOps, {"database": opsDB, "user": "root", "password": "root-secret-pw"}} {
 				body["setup_code"] = testSetupCode
 				rec, p := create("", body)
-				assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
-				assert.Empty(t, p.Reserved)
+				assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+				assert.Equal(t, body["database"], p.Reserved)
 				assert.False(t, p.SetupCodeRequired)
 				_, exists, err := h.mgr.LookupDatabase(context.Background(), body["database"])
 				require.NoError(t, err)
-				assert.False(t, exists, "the setup code created %s", body["database"])
+				assert.False(t, exists, "%s was created", body["database"])
 			}
 		})
 	}

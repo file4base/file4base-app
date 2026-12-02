@@ -244,8 +244,12 @@ func groupedSetupCode(code string) string {
 	return strings.Join(append(parts, code), "-")
 }
 
+// reserved reports whether database is a legacy name. It stays reserved after
+// the legacy cutover, while it is configured: a database owner who created it
+// then would become a server administrator again were the cutover's record
+// lost (a control store restored from before it).
 func (b *bootstrapReservation) reserved(database string) bool {
-	if b == nil || (b.cutover != nil && b.cutover.done.Load()) {
+	if b == nil {
 		return false
 	}
 	_, ok := b.databases[strings.ToLower(strings.TrimSpace(database))]
@@ -256,13 +260,13 @@ func (b *bootstrapReservation) reserved(database string) bool {
 // nothing reserved, no code is accepted here. It counts nothing: allow
 // decides, and counts a wrong code.
 func (b *bootstrapReservation) codeMatches(code string) bool {
-	return b != nil && len(b.databases) > 0 && !(b.cutover != nil && b.cutover.done.Load()) && b.code.matches(code)
+	return b != nil && len(b.databases) > 0 && !b.retired() && b.code.matches(code)
 }
 
 // logStartup prints the setup code when a reserved database does not exist
 // yet, so that the operator can create it.
 func (b *bootstrapReservation) logStartup(dbMgr *dbal.MultiDatabaseManager) {
-	if b == nil || len(b.databases) == 0 || dbMgr == nil || (b.cutover != nil && b.cutover.done.Load()) {
+	if b == nil || len(b.databases) == 0 || dbMgr == nil || b.retired() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -278,6 +282,13 @@ func (b *bootstrapReservation) logStartup(dbMgr *dbal.MultiDatabaseManager) {
 	}
 	sort.Strings(missing)
 	b.printCode("database(s) " + strings.Join(missing, ", ") + " reserved for server administrators do not exist yet")
+}
+
+// retired reports whether the legacy cutover happened in this process or was
+// read at start. After it the server is set up, so the setup code creates no
+// reserved database: a server administrator does.
+func (b *bootstrapReservation) retired() bool {
+	return b.cutover != nil && b.cutover.done.Load()
 }
 
 // printCode logs the setup code once (never a FILE4BASE_SETUP_CODE one).
@@ -306,6 +317,8 @@ func (b *bootstrapReservation) allow(w http.ResponseWriter, r *http.Request, dat
 	if sess, ok := auth.FromContext(r.Context()); ok && sess.SuperOwner {
 		return true
 	}
+	// After the legacy cutover the server is set up: no setup code is taken.
+	acceptsCode = acceptsCode && !b.retired()
 	result := setupCodeWrong
 	if acceptsCode && len(b.databases) > 0 {
 		var retryAfter time.Duration
@@ -333,6 +346,9 @@ func (b *bootstrapReservation) allow(w http.ResponseWriter, r *http.Request, dat
 	detail := "database '" + database + "' is reserved: its owners become server administrators " +
 		"(FILE4BASE_ADMIN_DATABASE / FILE4BASE_SUPER_OWNER), so only a super-owner can create it"
 	switch {
+	case b.retired():
+		detail = "database '" + database + "' is reserved while FILE4BASE_ADMIN_DATABASE or FILE4BASE_SUPER_OWNER names it, " +
+			"so only a server administrator can create it; remove the variable to release the name"
 	case acceptsCode && strings.TrimSpace(code) != "":
 		detail = "the setup code is not valid; it is printed in the server log"
 	case acceptsCode:
