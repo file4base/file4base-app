@@ -124,7 +124,10 @@ func (h *SecurityHandler) link(r *http.Request, group, database, username, passw
 	// solution's privileges are read from its own catalog on every request.
 	// The account's own standing in that solution: nothing of the account
 	// that started the group carries over.
-	superOwner := user.SuperOwner || h.isSeededSuperOwner(database, user.Username) || h.isAdminDatabaseOwner(database, user.Role)
+	superOwner, err := h.cutover.legacyGrant(ctx, user.SuperOwner || h.isSeededSuperOwner(database, user.Username) || h.isAdminDatabaseOwner(database, user.Role))
+	if err != nil {
+		return linkAttempt{status: linkRefused, err: errServerAccountsUnavailable}
+	}
 	token, sess, err := h.sessions.Link(group, user.ID, user.Username, user.Role, database, user.Stamp, superOwner)
 	if err != nil {
 		return linkAttempt{status: linkRefused, err: err}

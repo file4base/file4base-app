@@ -53,6 +53,8 @@ type SolutionHandlerOptions struct {
 type SolutionHandler struct {
 	dbMgr    *dbal.MultiDatabaseManager
 	sessions *auth.Store
+	// cutover: after it, a drop needs a server role (spec 2.3 and 5).
+	cutover  *legacyCutover
 	opts     SolutionHandlerOptions
 	throttle *auth.LoginThrottle
 	// clientIP resolves the caller's address for the login-throttle key,
@@ -442,6 +444,21 @@ func (h *SolutionHandler) DeleteDatabase(w http.ResponseWriter, r *http.Request)
 	}
 
 	sess := currentSession(r)
+	// After the legacy cutover a database owner's credentials no longer
+	// suffice: a database account can create owners, so only a server
+	// account holding administer_server drops a database (spec 2.3, 5).
+	retired, err := h.cutover.retired(r.Context())
+	if err != nil {
+		writeLegacyCutoverUnavailable(w, r)
+		return
+	}
+	if retired {
+		if !(sess.IsOwner() && sess.Database == name && sess.ServerAccount != "" && sess.SuperOwner) {
+			writeCodedProblem(w, r, http.StatusForbidden, "Server Role Required",
+				"dropping database '"+name+"' needs a server account with administer_server signed in to it", codeServerRoleRequired)
+			return
+		}
+	}
 	// A full grant is not the drop: a server account drops a database as a
 	// server administrator only (docs/specs/server_access_model.md 2.3).
 	authorized := sess.IsOwner() && sess.Database == name && (sess.ServerAccount == "" || sess.SuperOwner)

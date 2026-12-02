@@ -603,6 +603,25 @@ func (s *Store) RevokeUser(database, userID, exceptToken string) {
 	}
 }
 
+// RevokeLegacySuperOwners invalidates every database-account session that
+// holds super-owner authority, with the sessions linked to it, when the
+// legacy super-owner sources are retired (docs/specs/server_access_model.md,
+// section 5). The file account's stamp does not change at the cutover, so
+// such a session would otherwise keep its super-owner flag. Server-account
+// sessions are untouched: their authority is read from the control store on
+// every request. It returns how many sessions it ended.
+func (s *Store) RevokeLegacySuperOwners() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	before := len(s.sessions)
+	for key, sess := range s.sessions {
+		if sess.SuperOwner && sess.ServerAccount == "" && sess.Kind != KindConsole {
+			s.deleteLocked(key)
+		}
+	}
+	return before - len(s.sessions)
+}
+
 // RevokeDataAPIRole invalidates every Data API session of a role in a
 // database, for when the role loses access to the Data API.
 func (s *Store) RevokeDataAPIRole(database, role string) {

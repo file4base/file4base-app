@@ -37,6 +37,9 @@ type bootstrapReservation struct {
 	// the console (spec 6.2).
 	code    *setupCode
 	printed atomic.Bool
+	// cutover lifts the reservation: once the legacy sources are retired
+	// (spec section 5), owning these databases confers nothing.
+	cutover *legacyCutover
 }
 
 // minSetupCodeLength is the length of the random code; a shorter
@@ -242,7 +245,7 @@ func groupedSetupCode(code string) string {
 }
 
 func (b *bootstrapReservation) reserved(database string) bool {
-	if b == nil {
+	if b == nil || (b.cutover != nil && b.cutover.done.Load()) {
 		return false
 	}
 	_, ok := b.databases[strings.ToLower(strings.TrimSpace(database))]
@@ -253,13 +256,13 @@ func (b *bootstrapReservation) reserved(database string) bool {
 // nothing reserved, no code is accepted here. It counts nothing: allow
 // decides, and counts a wrong code.
 func (b *bootstrapReservation) codeMatches(code string) bool {
-	return b != nil && len(b.databases) > 0 && b.code.matches(code)
+	return b != nil && len(b.databases) > 0 && !(b.cutover != nil && b.cutover.done.Load()) && b.code.matches(code)
 }
 
 // logStartup prints the setup code when a reserved database does not exist
 // yet, so that the operator can create it.
 func (b *bootstrapReservation) logStartup(dbMgr *dbal.MultiDatabaseManager) {
-	if b == nil || len(b.databases) == 0 || dbMgr == nil {
+	if b == nil || len(b.databases) == 0 || dbMgr == nil || (b.cutover != nil && b.cutover.done.Load()) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -26,7 +26,9 @@ type SecurityHandler struct {
 	dbMgr        *dbal.MultiDatabaseManager
 	sessions     *auth.Store
 	controlStore *control.Store
-	throttle     *auth.LoginThrottle
+	// cutover retires the legacy super-owner sources (spec section 5).
+	cutover  *legacyCutover
+	throttle *auth.LoginThrottle
 	// clientIP resolves the caller's address for the audit log, session
 	// metadata and the login-throttle key, honouring forwarding headers only
 	// from trusted proxies. A nil resolver falls back to the direct peer.
@@ -110,6 +112,16 @@ func (h *SecurityHandler) guardSuperOwnerTarget(w http.ResponseWriter, r *http.R
 		return false
 	}
 	if !stored && !h.isEffectiveSuperOwner(sess.Database, target) {
+		return true
+	}
+	// After the legacy cutover the account holds no server authority, so
+	// there is nothing left to protect.
+	retired, err := h.cutover.retired(r.Context())
+	if err != nil {
+		writeLegacyCutoverUnavailable(w, r)
+		return false
+	}
+	if retired {
 		return true
 	}
 	writeForbidden(w, r, errSuperOwnerTarget)
@@ -416,9 +428,16 @@ func (h *SecurityHandler) Login(w http.ResponseWriter, r *http.Request) {
 	// server administrator can manage the super-owner switch from the UI without
 	// the FILE4BASE_SUPER_OWNER seed, and the response and session agree on what
 	// the caller may do before any grant has been persisted.
-	user.SuperOwner = user.SuperOwner ||
+	// After the legacy cutover (spec section 5) none of the three grants
+	// anything; whether it happened is read only when one of them applies.
+	superOwner, err := h.cutover.legacyGrant(r.Context(), user.SuperOwner ||
 		h.isSeededSuperOwner(dbName, user.Username) ||
-		h.isAdminDatabaseOwner(dbName, user.Role)
+		h.isAdminDatabaseOwner(dbName, user.Role))
+	if err != nil {
+		writeLegacyCutoverUnavailable(w, r)
+		return
+	}
+	user.SuperOwner = superOwner
 
 	token, sess, err := h.sessions.Create(user.ID, user.Username, user.Role, dbName, user.Stamp, user.SuperOwner)
 	if err != nil {
@@ -544,10 +563,18 @@ func (h *SecurityHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		writeForbidden(w, r, "only an owner can create owner accounts")
 		return
 	}
-	// An account with a bootstrap super-owner name signs in as a super-owner.
+	// An account with a bootstrap super-owner name signs in as a
+	// super-owner, until the legacy cutover.
 	if sess := currentSession(r); !sess.SuperOwner && h.isSeededSuperOwner(sess.Database, req.Username) {
-		writeForbidden(w, r, errSuperOwnerTarget)
-		return
+		retired, err := h.cutover.retired(r.Context())
+		if err != nil {
+			writeLegacyCutoverUnavailable(w, r)
+			return
+		}
+		if !retired {
+			writeForbidden(w, r, errSuperOwnerTarget)
+			return
+		}
 	}
 
 	svc := schemaService(r)
@@ -709,9 +736,23 @@ type SetSuperOwnerRequest struct {
 // strip their own privilege (so the population cannot lock itself out by
 // accident). The target's other sessions are revoked so the change takes hold
 // at once.
+//
+// After the legacy cutover (spec section 5) the flag grants nothing, and
+// setting it answers 409 legacy_super_owner_retired.
 func (h *SecurityHandler) SetSuperOwner(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if refuseServerAccountRow(w, r, id) {
+		return
+	}
+	retired, err := h.cutover.retired(r.Context())
+	if err != nil {
+		writeLegacyCutoverUnavailable(w, r)
+		return
+	}
+	if retired {
+		writeCodedProblem(w, r, http.StatusConflict, "Super-Owner Retired",
+			"server administration is held by server accounts with administer_server; the super-owner flag no longer grants anything",
+			codeLegacySuperOwnerRetired)
 		return
 	}
 	var req SetSuperOwnerRequest

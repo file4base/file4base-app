@@ -169,7 +169,12 @@ tunnel, or over HTTPS: plain HTTP to another machine sends the code and the
 password in clear text. `create-admin` (below) does the same from the host.
 
 The existing ways of administering the server (`FILE4BASE_SUPER_OWNER`,
-`FILE4BASE_ADMIN_DATABASE`, super-owners) keep working for now.
+`FILE4BASE_ADMIN_DATABASE`, super-owners) keep working until a server
+administrator first signs in to the console. That sign-in retires them for
+good: their sessions end, they no longer grant anything at any sign-in, and
+dropping a database then needs a server administrator. Make sure you can sign
+in to the console before you rely on it, then remove both variables from
+`.env`; the server logs a warning at each start while one is still set.
 
 #### Server administrator recovery
 A server administrator (a server account with `administer_server`) who lost

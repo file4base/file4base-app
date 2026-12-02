@@ -120,8 +120,11 @@ type ServerAdminHandler struct {
 	dbMgr        *dbal.MultiDatabaseManager
 	sessions     *auth.Store
 	controlStore *control.Store
-	startTime    time.Time
-	backupsDir   string
+	// cutover tells whether the legacy super-owner sources are retired
+	// (spec section 5).
+	cutover    *legacyCutover
+	startTime  time.Time
+	backupsDir string
 	// mailSender talks to the SMTP servers of the Send Mail profiles, and
 	// mailLimiter counts what each account sends through them (#133).
 	mailSender  *mail.Sender
@@ -191,6 +194,13 @@ func (h *ServerAdminHandler) isServerAdmin(sess auth.Session) bool {
 	if sess.ServerAccount != "" {
 		return false
 	}
+	// The administration database confers nothing after the legacy cutover
+	// (spec section 5). The cached state suffices here: it is read at start,
+	// and an owner of that database signs in only through a path that reads
+	// it (legacyGrant), so it is known before such a session exists.
+	if h.cutover != nil && h.cutover.done.Load() {
+		return false
+	}
 	return h.adminDatabase != "" && sess.Role == auth.RoleOwner && strings.EqualFold(sess.Database, h.adminDatabase)
 }
 
@@ -201,6 +211,11 @@ func (h *ServerAdminHandler) RequireServerAdmin(next http.Handler) http.Handler 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if h.isServerAdmin(currentSession(r)) {
 			next.ServeHTTP(w, r)
+			return
+		}
+		if h.cutover != nil && h.cutover.done.Load() {
+			telemetry.WriteProblem(w, r, http.StatusForbidden, "Server Administrator Required",
+				"the server-wide tools need a server account with administer_server; sign in to the console at /admin/")
 			return
 		}
 		if h.adminDatabase == "" {
