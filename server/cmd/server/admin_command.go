@@ -37,7 +37,8 @@ reset-password sets a server account's password and ends its open sessions.
 create-admin creates the first server administrator, for a server that has none.
 
 The password is asked twice on a terminal. --password-stdin reads it from the
-first line of standard input; --generate prints a new random one. It is never
+first line of standard input; --generate prints a new random one, which
+reset-password makes the account change at its next sign-in. It is never
 taken as an argument. CONTROL_DB_PATH names the control store, as for the server.
 `
 
@@ -134,11 +135,17 @@ func runAdminCommand(args []string, cio adminCommandIO) int {
 		}
 		done = []string{"created with administer_server"}
 	default:
-		acc, err = store.RecoverServerAccount(ctx, name, control.ServerAccountRecovery{Password: password, Enable: *enable, GrantAdmin: *grantAdmin})
+		// A generated password was printed, so it is changed at the first
+		// sign-in; one the person at the host chose is not.
+		acc, err = store.RecoverServerAccount(ctx, name, control.ServerAccountRecovery{
+			Password: password, MustChangePassword: generated, Enable: *enable, GrantAdmin: *grantAdmin})
 		if errors.Is(err, control.ErrServerAccountNotFound) {
 			return fail("no server account named %q", name)
 		}
 		done = []string{"password set", "open sessions ended"}
+		if generated {
+			done = append(done, "to be changed at the next sign-in")
+		}
 		if *enable {
 			done = append(done, "enabled")
 		}
@@ -154,7 +161,12 @@ func runAdminCommand(args []string, cio adminCommandIO) int {
 		cmd, acc.Name, acc.ID, strings.Join(done, ", "), acc.Revision))
 	fmt.Fprintf(cio.Stdout, "%s: %s: %s.\n", cmd, acc.Name, strings.Join(done, ", "))
 	if generated {
-		fmt.Fprintf(cio.Stdout, "Password: %s\nIt is shown only now; change it after signing in.\n", password)
+		fmt.Fprintf(cio.Stdout, "Password: %s\n", password)
+		if acc.MustChangePassword {
+			fmt.Fprintf(cio.Stdout, "It is shown only now, and must be changed at the next sign-in, in the console (/admin/).\n")
+		} else {
+			fmt.Fprintf(cio.Stdout, "It is shown only now; change it after signing in.\n")
+		}
 	}
 	if !acc.Active {
 		fmt.Fprintf(cio.Stdout, "The account is disabled: add --enable to sign in with it.\n")

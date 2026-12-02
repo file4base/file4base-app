@@ -86,6 +86,9 @@ type updateServerAccountRequest struct {
 
 type setServerAccountPasswordRequest struct {
 	Password string `json:"password"`
+	// MustChangePassword makes the holder choose a new password before any
+	// session opens.
+	MustChangePassword bool `json:"must_change_password"`
 }
 
 type setServerAccountRolesRequest struct {
@@ -243,8 +246,10 @@ func (h *ServerAdminHandler) UpdateServerAccount(w http.ResponseWriter, r *http.
 	writeAccount(w, http.StatusOK, out)
 }
 
-// SetServerAccountPassword replaces an account's password. The audit
-// records only that the password changed.
+// SetServerAccountPassword replaces an account's password, and with
+// must_change_password makes its holder change it at the next sign-in. The
+// audit records only that the password changed, and whether it must be
+// changed.
 func (h *ServerAdminHandler) SetServerAccountPassword(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	rev, ok := ifMatchRevision(w, r)
@@ -256,8 +261,9 @@ func (h *ServerAdminHandler) SetServerAccountPassword(w http.ResponseWriter, r *
 		return
 	}
 	before := h.snapshot(r, id)
-	acc, err := h.controlStore.SetServerAccountPassword(r.Context(), id, rev, req.Password)
-	h.auditAccess(r, "Set Server Account Password", h.targetName(before, id), err, nil, map[string]string{"changed": "password"})
+	acc, err := h.controlStore.SetServerAccountPassword(r.Context(), id, rev, req.Password, req.MustChangePassword)
+	h.auditAccess(r, "Set Server Account Password", h.targetName(before, id), err, nil,
+		map[string]any{"changed": "password", "must_change_password": req.MustChangePassword})
 	if err != nil {
 		writeServerAccountError(w, r, err)
 		return

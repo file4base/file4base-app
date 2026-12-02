@@ -129,7 +129,7 @@ func TestServerAccount_EverySecurityChangeRaisesTheRevision(t *testing.T) {
 	next(store.UpdateServerAccount(ctx, acc.ID, rev, ServerAccountChanges{Name: &name}))
 	next(store.UpdateServerAccount(ctx, acc.ID, rev, ServerAccountChanges{Active: &off}))
 	next(store.UpdateServerAccount(ctx, acc.ID, rev, ServerAccountChanges{Active: &on}))
-	next(store.SetServerAccountPassword(ctx, acc.ID, rev, "clerk-pass-2"))
+	next(store.SetServerAccountPassword(ctx, acc.ID, rev, "clerk-pass-2", false))
 	next(store.SetServerAccountRoles(ctx, acc.ID, rev, []string{RoleAdministerServer}))
 	require.NoError(t, store.PutAccountGrant(ctx, acc.ID, rev, Grant{Database: AllDatabases, Level: LevelReadOnly}))
 	next(store.GetServerAccount(ctx, acc.ID))
@@ -137,7 +137,7 @@ func TestServerAccount_EverySecurityChangeRaisesTheRevision(t *testing.T) {
 	next(store.GetServerAccount(ctx, acc.ID))
 
 	// A stale revision is refused and changes nothing.
-	_, err := store.SetServerAccountPassword(ctx, acc.ID, rev-1, "clerk-pass-3")
+	_, err := store.SetServerAccountPassword(ctx, acc.ID, rev-1, "clerk-pass-3", false)
 	assert.ErrorIs(t, err, ErrRevisionMismatch)
 	err = store.PutAccountGrant(ctx, acc.ID, rev-1, Grant{Database: AllDatabases, Level: LevelReadOnly})
 	assert.ErrorIs(t, err, ErrRevisionMismatch)
@@ -235,7 +235,7 @@ func TestServerAccount_SignInStampIsTheStateItChecked(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, now.Stamp, signedIn.SessionStamp())
 
-	_, err = store.SetServerAccountPassword(ctx, acc.ID, AnyRevision, "clerk-pass-2")
+	_, err = store.SetServerAccountPassword(ctx, acc.ID, AnyRevision, "clerk-pass-2", false)
 	require.NoError(t, err)
 	now, err = store.ServerAccountSession(ctx, signedIn.ID, "sales")
 	require.NoError(t, err)

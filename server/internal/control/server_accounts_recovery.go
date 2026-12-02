@@ -80,6 +80,10 @@ func (s *Store) CreateFirstAdministrator(ctx context.Context, name, password str
 type ServerAccountRecovery struct {
 	// Password replaces the password when not empty.
 	Password string
+	// MustChangePassword, with a Password, makes its holder choose a new one
+	// before any session opens (a generated password). Without it, a new
+	// password clears an earlier requirement: the person at the host chose it.
+	MustChangePassword bool
 	// Enable makes the account active.
 	Enable bool
 	// GrantAdmin adds administer_server to its roles.
@@ -108,7 +112,8 @@ func (s *Store) RecoverServerAccount(ctx context.Context, name string, r ServerA
 			return err
 		}
 		if hash != "" {
-			if _, err := tx.ExecContext(ctx, `UPDATE server_accounts SET password_hash = ? WHERE id = ?`, hash, acc.ID); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE server_accounts SET password_hash = ?, must_change_password = ? WHERE id = ?`,
+				hash, boolToInt(r.MustChangePassword), acc.ID); err != nil {
 				return err
 			}
 		}

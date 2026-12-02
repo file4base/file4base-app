@@ -44,7 +44,8 @@ const serverAccountsTable = `(
 		password_hash TEXT NOT NULL,
 		is_active INTEGER NOT NULL DEFAULT 1,
 		revision INTEGER NOT NULL DEFAULT 0,
-		updated_at TEXT NOT NULL
+		updated_at TEXT NOT NULL,
+		must_change_password INTEGER NOT NULL DEFAULT 0
 	)`
 
 // legacyGrantFor maps the role of an unreleased #189/#190 account to the
@@ -198,6 +199,20 @@ func (s *Store) migrateLegacyServerAccounts(ctx context.Context) error {
 		log.Printf("control store: %d server account(s) moved to server roles and grants (super-owner became administer_server; "+
 			"the role became a grant with export and import, which a database's role privileges no longer restrict); "+
 			"%d entr(ies) with an unknown role or an unregistered database were not migrated", len(keys), skipped)
+	}
+	return nil
+}
+
+// ensureServerAccountColumns adds to a store in the current shape the
+// columns added since: must_change_password, false for existing accounts.
+func (s *Store) ensureServerAccountColumns(ctx context.Context) error {
+	has, err := s.hasColumn(ctx, "server_accounts", "must_change_password")
+	if err != nil || has {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`ALTER TABLE server_accounts ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return fmt.Errorf("failed adding server account must_change_password: %w", err)
 	}
 	return nil
 }

@@ -179,6 +179,9 @@ func (s *Store) initSchema(ctx context.Context) error {
 	if err := s.migrateLegacyServerAccounts(ctx); err != nil {
 		return err
 	}
+	if err := s.ensureServerAccountColumns(ctx); err != nil {
+		return err
+	}
 	for _, stmt := range serverAccessSchema {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("failed initializing control store schema: %w", err)

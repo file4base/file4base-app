@@ -34,6 +34,8 @@ const MESSAGES = {
   already_set_up: 'This server already has an administrator. Sign in instead.',
   invalid_setup_code: 'This setup code is not the right one.',
   no_server_role: 'This account has no server role, so it cannot use the console.',
+  password_change_required: 'The password of this account must be changed before signing in.',
+  password_change_not_required: 'The password of this account is not set to be changed. Ask an administrator to change it.',
   reserved: 'This setting is not available yet.',
 };
 
@@ -99,6 +101,7 @@ export const api = {
   setupStatus: () => request('/setup', { auth: false }),
   setup: (setupCode, name, password) => request('/setup', { method: 'POST', auth: false, body: { setup_code: setupCode, name, password } }),
   login: (name, password) => request('/auth/login', { method: 'POST', auth: false, body: { name, password } }),
+  changePassword: (name, password, newPassword) => request('/auth/change-password', { method: 'POST', auth: false, body: { name, password, new_password: newPassword } }),
   logout: () => request('/auth/logout', { method: 'POST' }),
   session: () => request('/auth/session'),
 
@@ -116,7 +119,7 @@ export const api = {
   createAccount: (body) => request('/accounts', { method: 'POST', body }),
   updateAccount: (id, revision, body) => request(`/accounts/${encodeURIComponent(id)}`, { method: 'PATCH', revision, body }),
   deleteAccount: (id, revision) => request(`/accounts/${encodeURIComponent(id)}`, { method: 'DELETE', revision }),
-  setPassword: (id, revision, password) => request(`/accounts/${encodeURIComponent(id)}/password`, { method: 'PUT', revision, body: { password } }),
+  setPassword: (id, revision, password, mustChange) => request(`/accounts/${encodeURIComponent(id)}/password`, { method: 'PUT', revision, body: { password, must_change_password: mustChange } }),
   setRoles: (id, revision, roles) => request(`/accounts/${encodeURIComponent(id)}/roles`, { method: 'PUT', revision, body: { roles } }),
   grants: async (id) => {
     const all = [];

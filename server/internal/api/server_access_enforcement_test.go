@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -277,4 +278,51 @@ func TestServerAccessEnforcement_AdminDatabaseFullIsNotServerAdministration(t *t
 	admin := login("operator")
 	assert.Equal(t, "owner", admin.User.Role)
 	assert.Equal(t, "full", admin.Access.Level)
+}
+
+// A password set to be changed refuses the client sign-in with a reason once
+// the password is right, and the reset is audited without the password.
+func TestServerAccessEnforcement_PasswordChangeRequired(t *testing.T) {
+	s := newServerToolsHarness(t, true)
+	id := createServerAccount(t, s, map[string]interface{}{"name": "s.bernard", "password": "first-pass-1"})
+	rec := s.do(http.MethodPut, "/api/v1/server/accounts/"+id+"/grants/"+s.aliceDB, s.adminToken, client("read_write"), nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = s.do(http.MethodPut, "/api/v1/server/accounts/"+id+"/password", s.adminToken,
+		map[string]interface{}{"password": "temporary-pass-1", "must_change_password": true}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var problem struct {
+		Code  string `json:"code"`
+		Token string `json:"token"`
+	}
+	rec = s.do(http.MethodPost, "/api/v1/auth/login", "", map[string]string{
+		"database": s.aliceDB, "username": "s.bernard", "password": "temporary-pass-1",
+	}, &problem)
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	assert.Equal(t, "password_change_required", problem.Code)
+	assert.Empty(t, problem.Token)
+	rec = s.do(http.MethodPost, "/api/v1/auth/login", "", map[string]string{
+		"database": s.aliceDB, "username": "s.bernard", "password": "wrong-pass-1",
+	}, nil)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code, "a wrong password tells nothing")
+
+	var audit struct {
+		Events []struct {
+			Action  string `json:"action"`
+			Target  string `json:"target"`
+			Details string `json:"details"`
+		} `json:"events"`
+	}
+	rec = s.do(http.MethodGet, "/api/v1/server/audit-logs", s.adminToken, nil, &audit)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	found := false
+	for _, ev := range audit.Events {
+		if ev.Action == "Set Server Account Password" && ev.Target == "s.bernard" {
+			found = true
+			assert.Contains(t, ev.Details, `"must_change_password":true`)
+		}
+		// Not assert.NotContains: its failure message would print the password.
+		assert.False(t, strings.Contains(ev.Details, "temporary-pass"), "never a password in the audit")
+	}
+	assert.True(t, found, "the reset is audited")
 }

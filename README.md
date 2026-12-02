@@ -181,7 +181,8 @@ FileMaker Server. Nothing of this is reachable from the network:
 docker exec -it file4base-api /app/server reset-password <name>
 # Also reactivate it, and give it administer_server again
 docker exec -it file4base-api /app/server reset-password --enable --grant-admin <name>
-# Without a terminal: from standard input, or a generated one printed once
+# Without a terminal: from standard input, or a generated one printed once,
+# which must be changed at the next sign-in
 printf '%s\n' "$NEW_PASSWORD" | docker exec -i file4base-api /app/server reset-password --password-stdin <name>
 docker exec file4base-api /app/server reset-password --generate <name>
 # A server with no administrator yet (unattended install)
@@ -192,6 +193,12 @@ The password is never an argument. The commands write the control store
 (`CONTROL_DB_PATH`) while the server runs, and each one writes a
 `server_access: ... by host` line to the server log (`docker logs file4base-api`).
 `create-admin` is refused once the server has an active administrator.
+
+An administrator who sets someone's password in the console can tick *Must be
+changed at the next sign-in* (`must_change_password`). Until its holder
+changes it, the console and the File4Base client refuse to sign in with it
+(`password_change_required`); the console's sign-in page then asks for a new
+password.
 
 #### Web Client and CORS
 The Web Client calls the API on the address it was opened from

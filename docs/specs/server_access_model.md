@@ -56,6 +56,7 @@ are the same thing here; the API uses the database name.
 | `mfa` | TOTP, enforced at every interactive sign-in path once enabled. Reserved in phase A (section 3.5). |
 | `roles` | Set of server roles (2.2). |
 | `revision` | Integer, incremented by every security change to the account (2.5). |
+| `must_change_password` | Set by an administrator's password reset or a generated host recovery: no session opens until the holder changes the password (3.1). *Implemented* (follow-up to #254). |
 
 ### 2.2 Server roles
 
@@ -178,7 +179,9 @@ The stamp of a server-account session is
 the same read that verified the password (no sign-in race).
 
 - `account.revision` increments on password, active, MFA, roles, rename, any
-  grant of the account, and local group membership changes.
+  grant of the account, and local group membership changes. Setting or
+  clearing `must_change_password` always comes with a password change, so it
+  raises the revision too.
 - `group.revision` increments on any grant of the group.
 - Revisions never go back, so disabling then re-enabling an account, or
   removing then re-adding a database, never revives an old token (#190, 3).
@@ -263,6 +266,24 @@ account's other sessions end. The per-database server tools refuse a console
 session (`403 database_session_required`). Signing in to the console does not
 yet record anything for the cutover.
 
+*Password change at the next sign-in (implemented, follow-up to #254).* An
+administrator's `PUT /accounts/{id}/password` takes `must_change_password`
+(default `false`); `reset-password --generate` on the host sets it, a
+password typed at the host clears it. With the right password of such an
+account, the console sign-in answers `403 password_change_required` before
+`no_server_role`, and the client sign-in after `access_path_denied`; a wrong
+password still answers `401`. No session opens, so the stamp check needs no
+new case: the reset raised the revision and ended the account's sessions,
+including the console session of an administrator who sets it on their own
+account. The holder changes it with `POST /api/v1/server/auth/change-password`
+(`{name, password, new_password}`, no session), which shares the sign-in's
+throttle and `503`, requires a new password different from the current one,
+and in one transaction sets it, clears the requirement and raises the
+revision, conditional on the revision read with the checked password. It
+answers `204`, and the console signs in again with the new password. The
+Data API sign-in (3.3) is unchanged: it refuses every server account with
+FileMaker error `212`, so it has nothing to say about a password to change.
+
 ### 3.2 Every request
 
 Middleware: the session's stamp against the control store (2.5); then the
@@ -329,7 +350,7 @@ Phase A is what #189/#190 should ship; the rest answers `501` on write.
 
 | Item | Phase A | Later |
 |---|---|---|
-| Account `id`, `name`, `active`, `password`, `revision` | enforced | |
+| Account `id`, `name`, `active`, `password`, `revision`, `must_change_password` | enforced | |
 | Role `administer_server` | enforced | |
 | Console sign-in (3.1), legacy cutover (5) | enforced | |
 | Other server roles | reserved | with the console sections (#200) |
@@ -349,7 +370,8 @@ account id; `filter[name]=` finds an account by name. Writes need
 `administer_server`, or `manage_accounts` within its bounds; so do reads of
 grants. Every write is audited (`server_access`): actor, target, outcome, and
 before/after values of an allow-list of fields (name, active, roles, grants).
-Credential changes record only which credential changed (password, MFA);
+Credential changes record only which credential changed (password, MFA),
+and for a password whether it must be changed at the next sign-in;
 passwords, hashes and MFA secrets are never logged or audited.
 
 | Method and path | Purpose |
@@ -357,7 +379,7 @@ passwords, hashes and MFA secrets are never logged or audited.
 | `GET /accounts` | List. `page`, `page_size`, `q`, `filter[active]`, `filter[role]`, `filter[group]`, `sort`. |
 | `POST /accounts` | Create: `{name, password, active, roles}`. `201` with `warnings`. |
 | `GET`, `PATCH`, `DELETE /accounts/{id}` | One account; `PATCH` for `name`, `active`. |
-| `PUT /accounts/{id}/password`, `PUT /accounts/{id}/roles` | As named. |
+| `PUT /accounts/{id}/password`, `PUT /accounts/{id}/roles` | As named. The password takes `must_change_password`. |
 | `GET /accounts/{id}/grants` | The account's own grants (`*` first). `filter[database]`, `filter[differs_from_default]`, `filter[data_api]`, paginated. |
 | `PUT /accounts/{id}/grants` | Replace the account's whole grant set atomically (the account page's Save). |
 | `PUT`, `DELETE /accounts/{id}/grants/{database}` | One grant; `{database}` is a name or `*` (sent as `%2A`). Deleting a named grant falls back to `*`. |
@@ -569,9 +591,9 @@ their session offers one.
      one, it reads it from standard input (`--password-stdin`), or prints a
      generated temporary one (`--generate`).
    - **It raises the account's `revision`,** so its open sessions end (2.5).
-     A generated password is shown once and should be changed after signing
-     in. Forcing that change at sign-in needs an account field that phase A
-     does not have, and is left for later.
+     A generated password is shown once and must be changed at the next
+     sign-in (`must_change_password`, 3.1); a password typed at the host
+     clears that requirement.
    - `--enable` reactivates the account, and `--grant-admin` gives it
      `administer_server`, for a server whose administrators were all disabled
      or lost the role. `--clear-mfa`, for a lost second factor, comes with
@@ -582,7 +604,9 @@ their session offers one.
      points is not the server's.
    - **It is logged** as a `server_access: ... by host` line in the server's
      log (`docker logs`), never with the password. The API's `server_access`
-     audit events are kept by the server process and do not include it.
+     audit events are kept in the server process's memory and do not include
+     it; the password change the holder then makes in the console is
+     audited (`Change Own Password`).
    - `create-admin <name>` creates an `administer_server` account the same way,
      for unattended installs that set up without the page. It is refused once
      an administrator exists; use `reset-password --grant-admin` then.
@@ -700,6 +724,10 @@ column, inherited cells in italics, one cell at a time into a batch of pending
 changes saved by one `POST /grants/batch`). Not built yet: table and layout
 rows, the *show all solutions* toggle, the overview filters and grouping, and
 selecting several cells at once.
+The password dialog has *Must be changed at the next sign-in*, checked by
+default; the account list and page mark such accounts, and the sign-in page
+turns into a password change when the sign-in answers
+`password_change_required`.
 
 ## 8. Open questions for Mario
 
