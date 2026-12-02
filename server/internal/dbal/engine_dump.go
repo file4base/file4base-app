@@ -1,6 +1,7 @@
 package dbal
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/go-sql-driver/mysql"
@@ -33,7 +35,14 @@ type EngineDump struct {
 	Env []string
 	// Marker is text a complete dump ends with; a dump cut short lacks it.
 	Marker string
+	// Drop are whole lines the dump is written without. mariadb-dump of
+	// MariaDB 10 clients writes a sandbox-mode comment that the MariaDB 11
+	// client refuses to restore; it marks no data.
+	Drop []string
 }
+
+// mariaSandboxLine is the sandbox-mode comment that Drop removes.
+const mariaSandboxLine = "/*M!999999\\- enable the sandbox mode */"
 
 // EngineDumpFor returns the command that dumps the server a base DSN names.
 // SQLite has no server to dump: its backup is one file per solution.
@@ -78,6 +87,7 @@ func EngineDumpFor(engine EngineType, dsn string) (EngineDump, error) {
 			Args: []string{"--all-databases", "--single-transaction", "--routines", "--events",
 				"--triggers", "--no-tablespaces", "-u", cfg.User},
 			Marker: "-- Dump completed on",
+			Drop:   []string{mariaSandboxLine},
 		}
 		if cfg.Net == "unix" {
 			d.Args = append(d.Args, "-S", cfg.Addr)
@@ -115,6 +125,9 @@ func WriteEngineDump(ctx context.Context, engine EngineType, dsn, path string) (
 	if _, err := exec.LookPath(d.Program); err != nil {
 		return 0, fmt.Errorf("%s is not installed in this image: %w", d.Program, err)
 	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return 0, err
+	}
 	partial := path + ".partial"
 	f, err := os.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -131,14 +144,19 @@ func WriteEngineDump(ctx context.Context, engine EngineType, dsn, path string) (
 	gz := gzip.NewWriter(f)
 	stdout := &tailBuffer{max: 4096}
 	stderr := &tailBuffer{max: 2048}
+	filter := &lineFilter{next: gz, drop: d.Drop}
 	cmd := exec.CommandContext(ctx, d.Program, d.Args...)
 	// The tool's environment is its own: the password it needs and the PATH,
 	// not the server's other settings.
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, d.Env...)
-	cmd.Stdout = io.MultiWriter(gz, stdout)
+	// The marker is looked for in the tool's output as written, before Drop.
+	cmd.Stdout = io.MultiWriter(filter, stdout)
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
 		return 0, fmt.Errorf("%s failed: %w: %s", d.Program, err, strings.TrimSpace(stderr.String()))
+	}
+	if err := filter.flush(); err != nil {
+		return 0, err
 	}
 	if err := gz.Close(); err != nil {
 		return 0, err
@@ -179,3 +197,48 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 }
 
 func (t *tailBuffer) String() string { return string(t.b) }
+
+// lineFilter writes its input to next without the whole lines in drop. A line
+// is held until its newline arrives, so a line cut across two writes is judged
+// whole.
+type lineFilter struct {
+	next io.Writer
+	drop []string
+	part []byte
+}
+
+func (l *lineFilter) Write(p []byte) (int, error) {
+	l.part = append(l.part, p...)
+	for {
+		i := bytes.IndexByte(l.part, '\n')
+		if i < 0 {
+			return len(p), nil
+		}
+		if err := l.emit(l.part[:i+1]); err != nil {
+			return 0, err
+		}
+		l.part = l.part[i+1:]
+	}
+}
+
+func (l *lineFilter) emit(line []byte) error {
+	// The tool pads some of its comment lines with trailing blanks.
+	text := strings.TrimRight(string(line), " \t\r\n")
+	for _, d := range l.drop {
+		if text == d {
+			return nil
+		}
+	}
+	_, err := l.next.Write(line)
+	return err
+}
+
+// flush writes the last line, which has no newline.
+func (l *lineFilter) flush() error {
+	if len(l.part) == 0 {
+		return nil
+	}
+	err := l.emit(l.part)
+	l.part = nil
+	return err
+}
