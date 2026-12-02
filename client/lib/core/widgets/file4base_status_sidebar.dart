@@ -53,6 +53,8 @@ class File4BaseStatusSidebar extends StatefulWidget {
     this.onStrokeWidthChanged,
     this.pageSetup = const PageSetupModel(),
     this.onPageSetup,
+    this.mobile = false,
+    this.compact = false,
   });
   final List<LayoutModel> layouts;
   final LayoutModel? selectedLayout;
@@ -92,6 +94,14 @@ class File4BaseStatusSidebar extends StatefulWidget {
 
   /// Paper of the active solution, shown in Preview mode.
   final PageSetupModel pageSetup;
+
+  /// File4Base Mobile: the layout menu has no Manage Layouts or New Layout,
+  /// and there is no Manage Database button.
+  final bool mobile;
+
+  /// A strip across the top of the layout instead of a column beside it, for
+  /// a phone, whose width the column would take a third of.
+  final bool compact;
   final VoidCallback? onPageSetup;
 
   @override
@@ -108,6 +118,24 @@ class _File4BaseStatusSidebarState extends State<File4BaseStatusSidebar> {
     final bgColor = isDark ? const Color(0xFF1E232B) : const Color(0xFFEBE9E4);
     final borderColor =
         isDark ? const Color(0xFF38404B) : const Color(0xFFB8B5AE);
+
+    if (widget.compact) {
+      return Container(
+        decoration: BoxDecoration(
+          color: bgColor,
+          border: Border(bottom: BorderSide(color: borderColor)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildLayoutSelector(context, isDark, borderColor),
+            if (widget.mode == OperationalMode.find) _buildFindNavigator(context, isDark, borderColor),
+            if (widget.mode == OperationalMode.preview) _buildPreviewNavigator(context, isDark, borderColor),
+          ],
+        ),
+      );
+    }
 
     return Container(
       width: 120,
@@ -131,7 +159,7 @@ class _File4BaseStatusSidebarState extends State<File4BaseStatusSidebar> {
           else
             _buildPreviewNavigator(context, isDark, borderColor),
           const Spacer(),
-          _buildManageDatabaseButton(context, isDark),
+          if (!widget.mobile) _buildManageDatabaseButton(context, isDark),
         ],
       ),
     );
@@ -229,8 +257,10 @@ class _File4BaseStatusSidebarState extends State<File4BaseStatusSidebar> {
                           color: isDark ? Colors.white : Colors.black87,
                         ),
                       )),
-                  const SizedBox.shrink(),
-                  const SizedBox.shrink(),
+                  if (!widget.mobile) ...[
+                    const SizedBox.shrink(),
+                    const SizedBox.shrink(),
+                  ],
                 ];
                 return allItems;
               },
@@ -245,6 +275,7 @@ class _File4BaseStatusSidebarState extends State<File4BaseStatusSidebar> {
                     ),
                   );
                 }),
+                if (!widget.mobile) ...[
                 const DropdownMenuItem<String>(
                   value: '__manage__',
                   child: Row(
@@ -289,6 +320,7 @@ class _File4BaseStatusSidebarState extends State<File4BaseStatusSidebar> {
                     ],
                   ),
                 ),
+                ],
               ],
               onChanged: (newId) {
                 if (newId == '__manage__') {

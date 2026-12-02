@@ -50,6 +50,7 @@ WebDirect are trademarks of Claris International Inc. See the
 - [Menu Bar & Functional Command Reference](docs/specs/file4base_menu_reference_guide.md)
 - [Assisted FileMaker Migration Specification](docs/specs/filemaker_migration.md)
 - [FileMaker to File4Base Migration Guide & Case Study (`Recipes`)](docs/tutorials/filemaker_migration_guide.md)
+- [File4Base Mobile: Android and iOS, building, signing and testing](docs/mobile.md)
 
 
 ## Security Model
