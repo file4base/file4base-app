@@ -528,17 +528,20 @@ func (s *Service) createUser(ctx context.Context, username, password, role strin
 	id := uuid.NewString()
 	now := time.Now().UTC()
 
-	q := `INSERT INTO sys_users (id, username, password_hash, role, is_active, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`
-	if dialect.Engine() != dbal.EnginePostgres {
-		q = `INSERT INTO sys_users (id, username, password_hash, role, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
+	setID, err := s.privilegeSetFor(ctx, db, role)
+	if err != nil {
+		return nil, fmt.Errorf("failed assigning the privilege set of user: %w", err)
 	}
-	args := []interface{}{id, username, string(hash), role, active, now, now}
+	cols, marks := "id, username, password_hash, role, privilege_set_id, is_active", "?, ?, ?, ?, ?, ?"
+	args := []interface{}{id, username, string(hash), role, setID, active}
 	if pending {
-		q = `INSERT INTO sys_users (id, username, password_hash, role, is_active, password_pending, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7)`
-		if dialect.Engine() != dbal.EnginePostgres {
-			q = `INSERT INTO sys_users (id, username, password_hash, role, is_active, password_pending, created_at, updated_at) VALUES (?, ?, ?, ?, ?, TRUE, ?, ?)`
-		}
+		cols += ", password_pending"
+		marks += ", TRUE"
 	}
+	cols += ", created_at, updated_at"
+	marks += ", ?, ?"
+	args = append(args, now, now)
+	q := rebindPlaceholders(dialect.Engine(), "INSERT INTO sys_users ("+cols+") VALUES ("+marks+")")
 
 	_, err = db.ExecContext(ctx, q, args...)
 	if err != nil {
@@ -557,8 +560,27 @@ func (s *Service) createUser(ctx context.Context, username, password, role strin
 }
 
 // UpdateUser updates password and/or role and is_active. Setting a password
-// clears the account's pending-password flag (#198).
+// clears the account's pending-password flag (#198). A role change moves the
+// account to the privilege set of its new role (privilege_sets.go).
 func (s *Service) UpdateUser(ctx context.Context, id, password, role string, isActive ...*bool) error {
+	before, beforeErr := s.GetUser(ctx, id)
+	if err := s.updateUserRow(ctx, id, password, role, isActive...); err != nil {
+		return err
+	}
+	if beforeErr != nil || role == "" || role == before.Role || IsServerAccountMirror(id) {
+		return nil
+	}
+	db := s.driver.DB()
+	setID, err := s.privilegeSetFor(ctx, db, role)
+	if err != nil {
+		return fmt.Errorf("failed assigning the privilege set of user: %w", err)
+	}
+	_, err = db.ExecContext(ctx, rebindPlaceholders(s.driver.Dialect().Engine(), `UPDATE sys_users SET privilege_set_id = ? WHERE id = ?`), setID, id)
+	return err
+}
+
+// updateUserRow is the account row part of UpdateUser.
+func (s *Service) updateUserRow(ctx context.Context, id, password, role string, isActive ...*bool) error {
 	db := s.driver.DB()
 	dialect := s.driver.Dialect()
 	now := time.Now().UTC()
