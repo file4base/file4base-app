@@ -154,10 +154,10 @@ func TestRestore_FailingPartWayLeavesTheDatabaseUnchanged(t *testing.T) {
 	rec := s.do(http.MethodPost, "/api/v1/server/backups/"+uploaded.ID+"/restore", s.aliceToken, nil, nil)
 	require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "ghost", "the error says what failed")
-	if testdb.Engine() == dbal.EnginePostgres {
-		assert.Contains(t, rec.Body.String(), "rolled back")
-	} else {
+	if testdb.Engine() == dbal.EngineMariaDB {
 		assert.Contains(t, rec.Body.String(), "put back as it was")
+	} else {
+		assert.Contains(t, rec.Body.String(), "rolled back")
 	}
 
 	tables, err := svc.ListTables(ctx)
@@ -182,10 +182,10 @@ func TestRestore_FailingPartWayLeavesTheDatabaseUnchanged(t *testing.T) {
 
 	var list backupList
 	s.do(http.MethodGet, "/api/v1/server/backups", s.aliceToken, nil, &list)
-	if testdb.Engine() == dbal.EnginePostgres {
-		assert.Len(t, list.Backups, 2, "no pre-restore backup is left: nothing was changed")
-	} else {
+	if testdb.Engine() == dbal.EngineMariaDB {
 		assert.Len(t, list.Backups, 3, "the pre-restore backup it was put back from is kept")
+	} else {
+		assert.Len(t, list.Backups, 2, "no pre-restore backup is left: nothing was changed")
 	}
 }
 

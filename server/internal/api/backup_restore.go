@@ -187,7 +187,9 @@ func (h *ServerAdminHandler) RestoreBackup(w http.ResponseWriter, r *http.Reques
 			h.failRestore(w, r, sess.Username, targetDB, id, fmt.Errorf(
 				"%w; whether the restore was applied is not known: check the database, and restore the pre-restore backup %s to undo it if it was",
 				err, pre.ID))
-		case h.dbMgr.Engine() == dbal.EnginePostgres:
+		case h.dbMgr.Engine() != dbal.EngineMariaDB:
+			// PostgreSQL and SQLite restore in one transaction: a failure
+			// rolls it back, and the database is unchanged.
 			_ = os.Remove(prePath)
 			h.failRestore(w, r, sess.Username, targetDB, id,
 				fmt.Errorf("%w; the restore was rolled back, the database is unchanged", err))

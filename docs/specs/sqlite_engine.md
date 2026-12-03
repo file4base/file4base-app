@@ -92,6 +92,8 @@ statement.
 | `page_size` | 16 KiB | persistent | Set when the database is created. A full scan of long records reads 2.5 times faster than with SQLite's 4 KiB; a save costs no measurable time more. |
 | `threads` | 2 | connection | Helper threads for a large sort (a report's groups): 30% less for a report by a field of 1M records; more threads gain nothing. |
 | `foreign_keys` | on | connection | As on the other engines. |
+| `case_sensitive_like` | on (`PRAGMA case_sensitive_like = 1`) | connection | `LIKE` is case-sensitive, as on PostgreSQL and MariaDB: SQLite's default folds ASCII case, so `'Lovelace' LIKE 'l%'` would be true. Folding is asked for with `LOWER`, which this does not affect. |
+| `_dqs` | `0`: double quotes name identifiers only | connection | A double-quoted name that is not a column is an error, as on the other engines, not a text value. A query on a column a table lacks must fail: the record identity checks rely on it. |
 | other pragmas | SQLite defaults | | `cache_size`, `temp_store`, `wal_autocheckpoint` (1000 pages): no gain measured (a larger cache or `temp_store=MEMORY` slowed a report's sort). `mmap_size` is capped at 2 GB by the driver, too small for the large solutions it would help. |
 
 The data directory must be on a **local filesystem**. A Docker **named volume**

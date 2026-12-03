@@ -224,17 +224,44 @@ func openSQLite(ctx context.Context, path string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("sqlite database %s: %w", path, err)
 	}
-	// Texts are read and keyed as UTF-8 (SQLiteSortKey); a file made by
-	// another tool in UTF-16 is refused.
-	var encoding string
-	if err := db.QueryRowContext(ctx, "PRAGMA encoding").Scan(&encoding); err != nil || encoding != "UTF-8" {
+	// The encoding is read on a connection of the pool, as a transaction
+	// reads it (openSQLiteTx).
+	conn, err := db.Conn(ctx)
+	if err != nil {
 		_ = db.Close()
-		if err == nil {
-			err = fmt.Errorf("its text encoding is %s, not UTF-8", encoding)
+		return nil, fmt.Errorf("sqlite database %s: %w", path, err)
+	}
+	var encoding string
+	var encErr error
+	if err := conn.Raw(func(dc any) error {
+		c, ok := dc.(driver.Conn)
+		if !ok {
+			return errors.New("the connection is not a SQLite connection")
 		}
+		encoding, encErr = sqliteTextEncoding(ctx, c)
+		return nil
+	}); err != nil {
+		encErr = err
+	}
+	_ = conn.Close()
+	if err := checkSQLiteEncoding(encoding, encErr); err != nil {
+		_ = db.Close()
 		return nil, fmt.Errorf("sqlite database %s: %w", path, err)
 	}
 	return db, nil
+}
+
+// checkSQLiteEncoding refuses a database whose text is not UTF-8. Texts are
+// read and keyed as UTF-8 (SQLiteSortKey); a file made by another tool in
+// UTF-16 is refused. Every opener of a database file checks it this way.
+func checkSQLiteEncoding(encoding string, err error) error {
+	if err != nil {
+		return err
+	}
+	if encoding != "UTF-8" {
+		return fmt.Errorf("its text encoding is %s, not UTF-8", encoding)
+	}
+	return nil
 }
 
 // checkSQLiteFileName refuses a file that is not under exactly the name its

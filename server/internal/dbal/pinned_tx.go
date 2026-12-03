@@ -140,11 +140,7 @@ func (m *MultiDatabaseManager) openSQLiteTx(ctx context.Context, dbName string, 
 		return nil, fmt.Errorf("failed connecting to database %s: %w", dbName, err)
 	}
 	// The encoding check openSQLite makes, on the connection of the transaction.
-	encoding, err := sqliteTextEncoding(ctx, raw)
-	if err == nil && encoding != "UTF-8" {
-		err = fmt.Errorf("its text encoding is %s, not UTF-8", encoding)
-	}
-	if err != nil {
+	if err := checkSQLiteEncoding(sqliteTextEncoding(ctx, raw)); err != nil {
 		_ = raw.Close()
 		_ = connector.Close()
 		return nil, fmt.Errorf("sqlite database %s: %w", dbName, err)
