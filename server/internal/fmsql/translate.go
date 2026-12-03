@@ -958,6 +958,18 @@ func (t *translator) emit(e Expr, want Kind, how int) (string, error) {
 			return "", err
 		}
 		pattern, _ := convert(t.constant(x.Pattern), KindText)
+		if t.sqlite {
+			// SQLite's LIKE folds ASCII case unless the connection turns that
+			// off; GLOB is case-sensitive on every build, so it is used.
+			op := " GLOB "
+			if x.Negated {
+				op = " NOT GLOB "
+			}
+			if pattern.Kind != KindNull {
+				pattern.Text = globPattern(pattern.Text)
+			}
+			return "(" + s + op + t.bind(pattern) + ")", nil
+		}
 		if pattern.Kind != KindNull {
 			// Only % and _ are wildcards: the escape character is doubled.
 			pattern.Text = strings.ReplaceAll(pattern.Text, "!", "!!")
@@ -1257,4 +1269,24 @@ func (t *translator) placeholders(statement string) (string, []any) {
 		sb.WriteString(t.d.Placeholder(len(args)))
 	}
 	return sb.String(), args
+}
+
+// globPattern writes a LIKE pattern with GLOB's wildcards. % is any run of
+// characters and _ is one character; the characters GLOB reads as wildcards
+// (* ? [) are matched as themselves.
+func globPattern(like string) string {
+	var b strings.Builder
+	for _, r := range like {
+		switch r {
+		case '%':
+			b.WriteByte('*')
+		case '_':
+			b.WriteByte('?')
+		case '*', '?', '[':
+			b.WriteString("[" + string(r) + "]")
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }

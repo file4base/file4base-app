@@ -145,6 +145,11 @@ func (m *MultiDatabaseManager) openSQLiteTx(ctx context.Context, dbName string, 
 		_ = connector.Close()
 		return nil, fmt.Errorf("sqlite database %s: %w", dbName, err)
 	}
+	if err := checkSQLiteGlob(ctx, raw); err != nil {
+		_ = raw.Close()
+		_ = connector.Close()
+		return nil, fmt.Errorf("sqlite database %s: %w", dbName, err)
+	}
 	if opts.ReadOnly {
 		if err := sqliteQueryOnly(ctx, raw); err != nil {
 			_ = raw.Close()

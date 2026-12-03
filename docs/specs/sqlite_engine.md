@@ -93,6 +93,7 @@ statement.
 | `threads` | 2 | connection | Helper threads for a large sort (a report's groups): 30% less for a report by a field of 1M records; more threads gain nothing. |
 | `foreign_keys` | on | connection | As on the other engines. |
 | `case_sensitive_like` | on (`PRAGMA case_sensitive_like = 1`) | connection | `LIKE` is case-sensitive, as on PostgreSQL and MariaDB: SQLite's default folds ASCII case, so `'Lovelace' LIKE 'l%'` would be true. Folding is asked for with `LOWER`, which this does not affect. |
+| `LIKE` in a solution's formulas | written as `GLOB` | translation (`fmsql`) | Case-sensitive on every build, without the pragma. `%` and `_` become `*` and `?`; a `*`, `?` or `[` in the pattern matches itself. When a database opens, the build's `GLOB` and `lower` are checked (`checkSQLiteGlob`), and a build that gets them wrong is refused. |
 | `_dqs` | `0`: double quotes name identifiers only | connection | A double-quoted name that is not a column is an error, as on the other engines, not a text value. A query on a column a table lacks must fail: the record identity checks rely on it. |
 | other pragmas | SQLite defaults | | `cache_size`, `temp_store`, `wal_autocheckpoint` (1000 pages): no gain measured (a larger cache or `temp_store=MEMORY` slowed a report's sort). `mmap_size` is capped at 2 GB by the driver, too small for the large solutions it would help. |
 

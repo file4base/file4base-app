@@ -239,6 +239,9 @@ func openSQLite(ctx context.Context, path string) (*sql.DB, error) {
 			return errors.New("the connection is not a SQLite connection")
 		}
 		encoding, encErr = sqliteTextEncoding(ctx, c)
+		if encErr == nil {
+			encErr = checkSQLiteGlob(ctx, c)
+		}
 		return nil
 	}); err != nil {
 		encErr = err
@@ -260,6 +263,38 @@ func checkSQLiteEncoding(encoding string, err error) error {
 	}
 	if encoding != "UTF-8" {
 		return fmt.Errorf("its text encoding is %s, not UTF-8", encoding)
+	}
+	return nil
+}
+
+// checkSQLiteGlob refuses a build that does not read GLOB as the translation
+// of LIKE needs it: letters differ by case, ? is one character even when it
+// is multi-byte, and a bracketed wildcard matches itself. A LIKE on SQLite is
+// written as GLOB (fmsql), so a build that gets these wrong would answer
+// wrongly; it is refused when the database is opened. It also checks that
+// lower folds the whole of Unicode, as file4base's own lower does
+// (sqlite_funcs.go): lower('É') is 'é'. A build that folds only ASCII is
+// refused.
+func checkSQLiteGlob(ctx context.Context, conn driver.Conn) error {
+	q, ok := conn.(driver.QueryerContext)
+	if !ok {
+		return errors.New("the SQLite connection cannot query")
+	}
+	rows, err := q.QueryContext(ctx,
+		`SELECT 'A' GLOB 'a', 'É' GLOB '?', '*' GLOB '[*]', 'x' GLOB '[*]', '[' GLOB '[[]', CASE WHEN lower(char(201)) = char(233) THEN 1 ELSE 0 END`, nil)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	cells := make([]driver.Value, 6)
+	if err := rows.Next(cells); err != nil {
+		return err
+	}
+	want := []int64{0, 1, 1, 0, 1, 1}
+	for i, w := range want {
+		if got, _ := cells[i].(int64); got != w {
+			return fmt.Errorf("this SQLite build reads GLOB differently from LIKE needs (check %d)", i+1)
+		}
 	}
 	return nil
 }

@@ -299,3 +299,20 @@ func TestExecuteSQLReadsAStoredNumberPerEngine(t *testing.T) {
 	ev := s.evaluate(t, ctx, s.dataSvc, `Let ( $list = `+formula+` ; $list )`, nil)
 	require.Equal(t, want, ev.Text, formula)
 }
+
+// LIKE is case-sensitive and reads its wildcards only: % and _ are wildcards,
+// and * [ are letters, on every engine.
+func TestExecuteSQLLikeIsCaseSensitive(t *testing.T) {
+	s, ctx := newSQLSolution(t)
+	if s == nil {
+		return
+	}
+	cases := []struct{ pattern, want string }{
+		{"l%", "0"}, {"L%", "1"}, {"_opper", "1"}, {"%*%", "0"}, {"H[o]%", "0"},
+	}
+	for _, c := range cases {
+		formula := fmt.Sprintf(`ExecuteSQL ( "SELECT COUNT(*) FROM %s WHERE \"Last Name\" LIKE '%s'" ; "" ; "" )`, q(s.staffOcc), c.pattern)
+		ev := s.evaluate(t, ctx, s.dataSvc, `Let ( $list = `+formula+` ; $list )`, nil)
+		require.Equal(t, c.want, ev.Text, formula)
+	}
+}

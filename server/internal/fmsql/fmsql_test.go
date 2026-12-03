@@ -453,3 +453,19 @@ func TestTranslatePlusTypes(t *testing.T) {
 		require.Contains(t, q.Args, "5", name)
 	}
 }
+
+// On SQLite, LIKE is written as GLOB, which is case-sensitive on every build.
+// The pattern's wildcards are GLOB's, and GLOB's own wildcards are matched as
+// themselves.
+func TestTranslateLikeOnSQLiteIsGlob(t *testing.T) {
+	q, err := translate(t, sqlite.New(), `SELECT ID FROM Departments WHERE Name LIKE ?`, Value{Kind: KindText, Text: `50%_*?[x]!`})
+	require.NoError(t, err)
+	require.Contains(t, q.SQL, " GLOB ")
+	require.NotContains(t, q.SQL, "ESCAPE")
+	require.Equal(t, []any{"50*?[*][?][[]x]!"}, q.Args)
+
+	q, err = translate(t, sqlite.New(), `SELECT ID FROM Departments WHERE Name NOT LIKE ?`, Value{Kind: KindText, Text: "a%"})
+	require.NoError(t, err)
+	require.Contains(t, q.SQL, " NOT GLOB ")
+	require.Equal(t, []any{"a*"}, q.Args)
+}
