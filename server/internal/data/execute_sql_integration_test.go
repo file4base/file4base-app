@@ -280,3 +280,22 @@ func TestExecuteSQLInjection(t *testing.T) {
 	labels := fmt.Sprintf(`ExecuteSQL ( "SELECT COUNT(*) FROM %s" ; "" ; "" )`, q(s.deptOcc))
 	require.Equal(t, "2", s.evaluate(t, ctx, s.dataSvc, labels, nil).Text, "the departments are still there")
 }
+
+// A stored number reads back as the value its engine keeps: SQLite and
+// PostgreSQL keep every digit of the value, MariaDB keeps ten decimals.
+func TestExecuteSQLReadsAStoredNumberPerEngine(t *testing.T) {
+	s, ctx := newSQLSolution(t)
+	if s == nil {
+		return
+	}
+	_, err := s.dataSvc.InsertRow(ctx, s.staff, map[string]interface{}{"last_name": "Real", "salary": 0.30000000000000004})
+	require.NoError(t, err)
+	want := map[dbal.EngineType]string{
+		dbal.EngineSQLite:   "0.30000000000000004",
+		dbal.EngineMariaDB:  "0.3",
+		dbal.EnginePostgres: "0.30000000000000004",
+	}[s.driver.Dialect().Engine()]
+	formula := fmt.Sprintf(`ExecuteSQL ( "SELECT Salary FROM %s WHERE \"Last Name\" = 'Real'" ; "" ; "" )`, q(s.staffOcc))
+	ev := s.evaluate(t, ctx, s.dataSvc, `Let ( $list = `+formula+` ; $list )`, nil)
+	require.Equal(t, want, ev.Text, formula)
+}
