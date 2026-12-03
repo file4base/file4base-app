@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 )
@@ -32,6 +33,9 @@ type TxDriver struct {
 	outer    driver.Tx
 	readOnly bool
 	done     bool
+	// release lets go of what the connection holds once it is closed: the
+	// file of a SQLite database.
+	release io.Closer
 }
 
 // OpenSnapshot opens a read-only, repeatable-read transaction on dbName: all
@@ -42,10 +46,10 @@ func (m *MultiDatabaseManager) OpenSnapshot(ctx context.Context, dbName string) 
 }
 
 // OpenTransaction opens a read-write transaction on dbName, for changes that
-// must commit or roll back as a whole, DDL included. PostgreSQL only: MariaDB
-// commits implicitly before DDL.
+// must commit or roll back as a whole, DDL included. Not on MariaDB: it
+// commits implicitly before DDL; SQLite's DDL is transactional.
 func (m *MultiDatabaseManager) OpenTransaction(ctx context.Context, dbName string) (*TxDriver, error) {
-	if m.baseEngine != EnginePostgres {
+	if m.baseEngine == EngineMariaDB {
 		return nil, fmt.Errorf("%s has no transactional DDL", m.baseEngine)
 	}
 	return m.openTx(ctx, dbName, driver.TxOptions{})
@@ -55,6 +59,9 @@ func (m *MultiDatabaseManager) openTx(ctx context.Context, dbName string, opts d
 	dialect, err := NewDialect(m.baseEngine)
 	if err != nil {
 		return nil, err
+	}
+	if m.baseEngine == EngineSQLite {
+		return m.openSQLiteTx(ctx, dbName, opts, dialect)
 	}
 	var driverName string
 	switch m.baseEngine {
@@ -105,6 +112,62 @@ func (m *MultiDatabaseManager) openTx(ctx context.Context, dbName string, opts d
 	db := sql.OpenDB(&pinnedConnector{conn: conn, drv: connector.Driver()})
 	db.SetMaxIdleConns(1)
 	return &TxDriver{dialect: dialect, db: db, conn: conn, outer: outer, readOnly: opts.ReadOnly}, nil
+}
+
+// openSQLiteTx opens the transaction on the database file's own connection.
+// A read-only transaction begins deferred, so it reads one snapshot and
+// does not hold the writer; a read-write one takes the writer lock first
+// (sqliteConn), as every SQLite write does.
+func (m *MultiDatabaseManager) openSQLiteTx(ctx context.Context, dbName string, opts driver.TxOptions, dialect Dialect) (*TxDriver, error) {
+	// The name as GetDriver spells it: the file's name is lower case and must
+	// match exactly.
+	dbName = strings.ToLower(strings.TrimSpace(dbName))
+	if !validDatabaseName.MatchString(dbName) || IsProtectedDatabase(dbName) {
+		return nil, fmt.Errorf("invalid database name: %s", dbName)
+	}
+	dir := m.sqliteDir()
+	if dir == nil {
+		return nil, errors.New("the SQLite manager has no data directory")
+	}
+	path := dir.forDatabase(dbName)
+	if err := checkSQLiteFile(path); err != nil {
+		return nil, err
+	}
+	connector := newSQLiteConnector(path)
+	raw, err := connector.Connect(ctx)
+	if err != nil {
+		_ = connector.Close()
+		return nil, fmt.Errorf("failed connecting to database %s: %w", dbName, err)
+	}
+	// The encoding check openSQLite makes, on the connection of the transaction.
+	if err := checkSQLiteEncoding(sqliteTextEncoding(ctx, raw)); err != nil {
+		_ = raw.Close()
+		_ = connector.Close()
+		return nil, fmt.Errorf("sqlite database %s: %w", dbName, err)
+	}
+	if opts.ReadOnly {
+		if err := sqliteQueryOnly(ctx, raw); err != nil {
+			_ = raw.Close()
+			_ = connector.Close()
+			return nil, fmt.Errorf("failed making the snapshot of %s read-only: %w", dbName, err)
+		}
+	}
+	beginner, ok := raw.(driver.ConnBeginTx)
+	if !ok {
+		_ = raw.Close()
+		_ = connector.Close()
+		return nil, errors.New("the SQLite connection cannot begin a transaction with options")
+	}
+	outer, err := beginner.BeginTx(ctx, opts)
+	if err != nil {
+		_ = raw.Close()
+		_ = connector.Close()
+		return nil, fmt.Errorf("failed beginning a transaction on %s: %w", dbName, err)
+	}
+	conn := &pinnedConn{Conn: raw}
+	db := sql.OpenDB(&pinnedConnector{conn: conn, drv: connector.Driver()})
+	db.SetMaxIdleConns(1)
+	return &TxDriver{dialect: dialect, db: db, conn: conn, outer: outer, readOnly: opts.ReadOnly, release: connector}, nil
 }
 
 func (t *TxDriver) Dialect() Dialect               { return t.dialect }
@@ -172,6 +235,9 @@ func (t *TxDriver) Rollback() error {
 func (t *TxDriver) close() {
 	_ = t.db.Close()
 	_ = t.conn.Conn.Close()
+	if t.release != nil {
+		_ = t.release.Close()
+	}
 }
 
 // pinnedConnector hands out the one connection, once.

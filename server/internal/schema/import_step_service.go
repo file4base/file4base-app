@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/file4base/file4base-app/server/internal/dbal"
 	"strings"
 	"time"
 
@@ -119,8 +120,8 @@ func (s *Service) CreateImportStepTransfer(
 	// The step is locked until the transaction ends, so two confirmations
 	// of it cannot both create a transfer: the second finds it no longer
 	// waiting.
-	q := fmt.Sprintf(`SELECT script_id, params, is_enabled FROM sys_script_steps WHERE id = %s AND step_type = %s FOR UPDATE`,
-		s.transferPlaceholder(1), s.transferPlaceholder(2))
+	q := fmt.Sprintf(`SELECT script_id, params, is_enabled FROM sys_script_steps WHERE id = %s AND step_type = %s%s`,
+		s.transferPlaceholder(1), s.transferPlaceholder(2), dbal.RowLockClause(s.driver.Dialect().Engine()))
 	if err := tx.QueryRowContext(ctx, q, stepID, "Import Records").Scan(&scriptID, &raw, &current); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("%w: %s", ErrImportStepNotFound, stepID)

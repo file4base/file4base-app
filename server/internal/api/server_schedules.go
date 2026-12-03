@@ -59,7 +59,8 @@ type ScheduleOptions struct {
 	RunTimeout time.Duration
 	// LockTimeout bounds how long a maintenance waits for a lock on a table
 	// (default DefaultScheduleLockTimeout): PostgreSQL's lock_timeout,
-	// MariaDB's lock_wait_timeout.
+	// MariaDB's lock_wait_timeout; on SQLite, the time PRAGMA optimize
+	// may take, which it spends waiting for the writer lock.
 	LockTimeout time.Duration
 	// LeaseTTL is how long the scheduler lease lasts unless renewed
 	// (default 2 min); it is renewed every quarter of it. Tests shorten it.
@@ -602,8 +603,11 @@ func (h *ServerAdminHandler) isSolution(ctx context.Context, db string) (bool, e
 		return false, err
 	}
 	q := `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'sys_users'`
-	if h.dbMgr.Engine() != dbal.EnginePostgres {
+	switch h.dbMgr.Engine() {
+	case dbal.EngineMariaDB:
 		q = `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'sys_users'`
+	case dbal.EngineSQLite:
+		q = `SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'sys_users'`
 	}
 	var n int
 	if err := driver.DB().QueryRowContext(ctx, q).Scan(&n); err != nil {
@@ -713,7 +717,8 @@ func (h *ServerAdminHandler) pruneScheduledBackups(sc control.ServerSchedule, db
 
 // optimizeDatabase refreshes the planner statistics of db: VACUUM ANALYZE
 // or ANALYZE on PostgreSQL, ANALYZE TABLE of every table on MariaDB (which
-// has no VACUUM; OPTIMIZE TABLE rebuilds tables and is not run). With
+// has no VACUUM; OPTIMIZE TABLE rebuilds tables and is not run), PRAGMA
+// optimize on SQLite. With
 // lockWait, a table whose lock it waits for longer than that fails it
 // rather than holding it for as long as the lock is held.
 func (h *ServerAdminHandler) optimizeDatabase(ctx context.Context, db, op string, lockWait time.Duration) error {
@@ -722,6 +727,25 @@ func (h *ServerAdminHandler) optimizeDatabase(ctx context.Context, db, op string
 		return fmt.Errorf("the database is not reachable: %w", err)
 	}
 	postgres := h.dbMgr.Engine() == dbal.EnginePostgres
+	if h.dbMgr.Engine() == dbal.EngineSQLite {
+		// VACUUM would rewrite the whole file holding the writer lock;
+		// optimize refreshes the statistics the planner needs, bounded by
+		// analysis_limit, so that what lockWait bounds is in practice its
+		// wait for the database's writer lock.
+		runCtx := ctx
+		if lockWait > 0 {
+			var cancel context.CancelFunc
+			runCtx, cancel = context.WithTimeout(ctx, lockWait)
+			defer cancel()
+		}
+		if _, err := driver.DB().ExecContext(runCtx, "PRAGMA analysis_limit = 1000; PRAGMA optimize = 0x10002"); err != nil {
+			if ctx.Err() == nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+				return fmt.Errorf("PRAGMA optimize failed: lock wait timeout exceeded (%s)", lockWait)
+			}
+			return fmt.Errorf("PRAGMA optimize failed: %w", err)
+		}
+		return nil
+	}
 	// One connection, so that the lock wait limit set on it applies to the
 	// statements, and is put back before the pool has it again.
 	conn, err := driver.DB().Conn(ctx)

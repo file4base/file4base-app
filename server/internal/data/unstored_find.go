@@ -499,15 +499,25 @@ func boundValue(v interface{}, kind dbal.AgnosticFieldType, engine dbal.EngineTy
 		}
 		return text
 	case dbal.FieldTypeDate:
+		var day time.Time
 		switch t := v.(type) {
 		case time.Time:
-			return t.Format("2006-01-02")
+			day = t
 		case string:
-			if at, err := time.Parse("2006-01-02", strings.TrimSpace(t)); err == nil {
-				return at.Format("2006-01-02")
+			at, err := time.Parse("2006-01-02", strings.TrimSpace(t))
+			if err != nil {
+				return nil
 			}
+			day = at
+		default:
+			return nil
 		}
-		return nil
+		if engine == dbal.EngineSQLite {
+			// SQLite holds a stored date as the RFC 3339 text of its midnight
+			// (as the data are written), so a computed one is that text too.
+			return day.UTC().Format(time.RFC3339)
+		}
+		return day.Format("2006-01-02")
 	case dbal.FieldTypeTimestamp:
 		at, ok := v.(time.Time)
 		if !ok {
@@ -577,6 +587,13 @@ func (c *unstoredCompute) binding() *unstoredBinding {
 		columns = append(columns, row+" JSON PATH '$'")
 		b.cte = fmt.Sprintf("%s AS (SELECT %s FROM JSON_TABLE(%s, '$[*]' COLUMNS (%s)) AS f4b_e)",
 			table, strings.Join(reads, ", "), dialect.Placeholder(1), strings.Join(columns, ", "))
+	} else if dialect.Engine() == dbal.EngineSQLite {
+		reads := make([]string, len(names))
+		for i := range names {
+			reads[i] = c.sqliteRead(i)
+		}
+		b.cte = fmt.Sprintf("%s (%s) AS (SELECT %s FROM json_each(%s) AS f4b_e)",
+			table, strings.Join(names, ", "), strings.Join(reads, ", "), dialect.Placeholder(1))
 	} else {
 		reads := make([]string, len(names))
 		for i := range names {
@@ -610,6 +627,27 @@ func (c *unstoredCompute) postgresRead(i int) string {
 		return "CAST(" + text + " AS BIGINT)"
 	case dbal.FieldTypeNumber, dbal.FieldTypeDate, dbal.FieldTypeTimestamp, dbal.FieldTypeBoolean:
 		return fmt.Sprintf("CAST(%s AS %s)", text, c.s.driver.Dialect().MapType(kind))
+	}
+	return text
+}
+
+// sqliteRead is postgresRead on SQLite: json_each yields each element of the
+// JSON array as a row, whose value is the row's array, and json_extract reads
+// its i-th value as an SQL value.
+func (c *unstoredCompute) sqliteRead(i int) string {
+	text := fmt.Sprintf("json_extract(f4b_e.value, '$[%d]')", i)
+	// The cast's type is chosen by SQLite's affinity rules: a DATE or
+	// TIMESTAMP type has NUMERIC affinity, which would read '2026-01-05' as
+	// 2026, so dates keep their text (boundValue binds them as their day).
+	switch kind := c.kindOf(i); kind {
+	case "SEQUENCE":
+		return "CAST(" + text + " AS INTEGER)"
+	case dbal.FieldTypeNumber:
+		return "CAST(" + text + " AS NUMERIC)"
+	case dbal.FieldTypeDate, dbal.FieldTypeTimestamp:
+		return "CAST(" + text + " AS TEXT)"
+	case dbal.FieldTypeBoolean:
+		return "CAST(" + text + " AS INTEGER)"
 	}
 	return text
 }

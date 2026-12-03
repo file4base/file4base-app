@@ -488,12 +488,12 @@ func (s *Service) ImportRecords(
 			return nil, err
 		}
 	}
-	nextRecordID := func() (int64, error) {
+	nextRecordID := func(q execer) (int64, error) {
 		if len(recordIDs) == 0 {
 			if !updates {
 				return 0, nil // a table not numbered yet
 			}
-			ids, err := ReserveRecordIDs(ctx, s.driver, tableName, 1)
+			ids, err := ReserveRecordIDsOn(ctx, s.driver, q, tableName, 1)
 			if err != nil || len(ids) == 0 {
 				return 0, err
 			}
@@ -788,7 +788,7 @@ func (s *Service) ImportRecords(
 		// first: a container result refers to the record it is in.
 		id := uuid.NewString()
 		record["id"] = id
-		recordID, err := nextRecordID()
+		recordID, err := nextRecordID(tx)
 		if err != nil {
 			return nil, fmt.Errorf("%w: row %d: %v", ErrImport, rowNumber, err)
 		}
@@ -1146,9 +1146,18 @@ func matchClauses(
 		case dbal.FieldTypeDate, dbal.FieldTypeTimestamp:
 			clauses = append(clauses, fmt.Sprintf("%s = %s", column, dialect.Placeholder(i+1)))
 			values = append(values, dbal.TemporalValue(dialect.Engine(), fields[field], value))
-		case dbal.FieldTypeNumber, dbal.FieldTypeBoolean:
+		case dbal.FieldTypeNumber:
 			clauses = append(clauses, fmt.Sprintf("%s = %s", column, dialect.Placeholder(i+1)))
 			values = append(values, value)
+		case dbal.FieldTypeBoolean:
+			// Compared as a Boolean: as text, MariaDB's and SQLite's read "1",
+			// never the "true" the value prints as.
+			b, ok := dbal.NormalizeBool(value).(bool)
+			if !ok {
+				return nil, nil, false
+			}
+			clauses = append(clauses, fmt.Sprintf("%s = %s", column, dialect.Placeholder(i+1)))
+			values = append(values, b)
 		default:
 			clauses = append(clauses, fmt.Sprintf("LOWER(%s) = LOWER(%s)",
 				dialect.CastToText(column), dialect.Placeholder(i+1)))
@@ -1234,7 +1243,7 @@ func (s *Service) importFoundSet(
 	if order != "id" {
 		query = thenBy(dialect, query, "id", false)
 	}
-	query += " FOR UPDATE"
+	query += dbal.RowLockClause(dialect.Engine())
 	rows, err := tx.QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("%w: the found set could not be read: %v", ErrImport, err)
