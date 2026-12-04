@@ -339,6 +339,16 @@ func (s *Service) countActiveOwners(ctx context.Context) int {
 // LayoutAccess returns the access level a user holds on a layout.
 // A layout without an explicit permission row defaults to read_write.
 func (s *Service) LayoutAccess(ctx context.Context, userID, layoutID string) (string, error) {
+	level, err := s.layoutAccessFromRows(ctx, userID, layoutID)
+	if err != nil {
+		return level, err
+	}
+	s.shadowLayoutAccess(ctx, userID, layoutID, level)
+	return level, nil
+}
+
+// layoutAccessFromRows is LayoutAccess as the explicit rows give it.
+func (s *Service) layoutAccessFromRows(ctx context.Context, userID, layoutID string) (string, error) {
 	if IsServerAccountMirror(userID) {
 		return mirrorAccess(ctx, userID), nil
 	}
@@ -398,6 +408,16 @@ func (s *Service) TablePermissionFor(ctx context.Context, userID, tableName stri
 // it takes precedence; otherwise access is derived from the most permissive
 // layout built on the table (defaulting to read_write).
 func (s *Service) TableAccess(ctx context.Context, userID, tableName string) (string, error) {
+	level, err := s.tableAccessFromRows(ctx, userID, tableName)
+	if err != nil {
+		return level, err
+	}
+	s.shadowTableAccess(ctx, userID, tableName, level)
+	return level, nil
+}
+
+// tableAccessFromRows is TableAccess as the explicit rows give it.
+func (s *Service) tableAccessFromRows(ctx context.Context, userID, tableName string) (string, error) {
 	if IsServerAccountMirror(userID) {
 		return mirrorAccess(ctx, userID), nil
 	}

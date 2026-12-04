@@ -250,9 +250,11 @@ func TestPrivilegeSetsUpgradeKeepsEveryAccountsAccess(t *testing.T) {
 	newAccount("layoutReadOnly", "user")
 	newAccount("explicitOrders", "user")
 	newAccount("admin", "admin")
+	newAccount("adminRows", "admin")
 	newAccount("owner", "owner")
 
 	grantTable(accounts["readOnly"], staffName, "read_only", false, false, false)
+	grantTable(accounts["adminRows"], staffName, "read_only", false, false, false)
 	grantTable(accounts["createOnly"], staffName, "read_write", true, false, false)
 	grantTable(accounts["flagsOff"], staffName, "read_write", false, false, false)
 	grantLayout(accounts["layoutNone"], staffLayout.ID, "none")
@@ -286,10 +288,16 @@ func TestPrivilegeSetsUpgradeKeepsEveryAccountsAccess(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, expectedRights(level, tp), setRights(t, driver, setOf(user), table.id),
 				"%s on %s (today %s)", label, table.name, level)
+			setLevel, err := svc.SetTableAccess(ctx, user, table.name)
+			require.NoError(t, err)
+			require.Equal(t, level, setLevel, "%s on %s: the set's table access (today %s)", label, table.name, level)
 		}
 		for _, layout := range []string{staffLayout.ID, ordersLayout.ID} {
 			level, err := svc.LayoutAccess(ctx, user, layout)
 			require.NoError(t, err)
+			setLayout, err := svc.SetLayoutAccess(ctx, user, layout)
+			require.NoError(t, err)
+			require.Equal(t, level, setLayout, "%s on layout %s: the set's layout access (today %s)", label, layout, level)
 			want, got := expectedLayoutAccess(level), setLayoutAccess(t, driver, setOf(user), layout)
 			if want.layout != "" {
 				require.Equal(t, want.layout, got.layout, "%s on layout %s (today %s)", label, layout, level)
@@ -309,4 +317,14 @@ func TestPrivilegeSetsUpgradeKeepsEveryAccountsAccess(t *testing.T) {
 		require.Equal(t, before[label], setOf(user), label)
 	}
 	require.Equal(t, setCount, queryString(t, driver, `SELECT COUNT(*) FROM sys_privilege_sets`))
+
+	// A row written after the upgrade by the existing API changes TableAccess
+	// and not the set, until API 5.2 writes to the sets. The shadow logs it.
+	grantTable(accounts["plain"], staffName, "read_only", false, false, false)
+	rowLevel, err := svc.TableAccess(ctx, accounts["plain"], staffName)
+	require.NoError(t, err)
+	setLevel, err := svc.SetTableAccess(ctx, accounts["plain"], staffName)
+	require.NoError(t, err)
+	require.Equal(t, schema.AccessReadOnly, rowLevel)
+	require.Equal(t, schema.AccessReadWrite, setLevel)
 }

@@ -370,20 +370,21 @@ func (st privilegeSetStore) convertAccounts(ctx context.Context) error {
 	groups := map[string]string{}
 	for _, a := range accounts {
 		var setID string
-		switch a.role {
-		case roleOwner, roleAdmin:
-			setID, err = st.setForRole(ctx, a.role)
-		default:
+		if a.role == roleOwner {
+			setID, err = st.setForRole(ctx, roleOwner)
+		} else {
+			// The rows decide the set. No rows gives the role's set; accounts of
+			// one role with the same rows share a converted set (5.1).
 			key := accountPermissionKey(tableRows[a.id], layoutRows[a.id])
-			existing, seen := groups[key]
+			existing, seen := groups[a.role+"\x1d"+key]
 			switch {
 			case key == "":
-				setID, err = st.setForRole(ctx, roleUser)
+				setID, err = st.setForRole(ctx, a.role)
 			case seen:
 				setID = existing
 			default:
-				setID, err = st.convertedUsersSet(ctx, tables, tableRows[a.id], layoutRows[a.id])
-				groups[key] = setID
+				setID, err = st.convertedGroupSet(ctx, a.role, tables, tableRows[a.id], layoutRows[a.id])
+				groups[a.role+"\x1d"+key] = setID
 			}
 		}
 		if err != nil {
@@ -396,18 +397,28 @@ func (st privilegeSetStore) convertAccounts(ctx context.Context) error {
 	return nil
 }
 
-// convertedUsersSet creates the set of one group of user accounts, named
-// Users 2, Users 3, ..., with the overrides that reproduce its rows.
-func (st privilegeSetStore) convertedUsersSet(ctx context.Context, tables []catalogTable, tRows []tableGrant, lRows map[string]string) (string, error) {
-	name, err := st.nextUsersName(ctx)
+// convertedGroupSet creates the set of one group of accounts of a role that
+// have the same rows, with the overrides that reproduce those rows. Users get
+// Users 2, Users 3, ...; admins with rows get Administrators 2, ...
+func (st privilegeSetStore) convertedGroupSet(ctx context.Context, role string, tables []catalogTable, tRows []tableGrant, lRows map[string]string) (string, error) {
+	base, def := privilegeSetUsers, usersDef
+	if role == roleAdmin {
+		base = privilegeSetAdministrators
+		def = func(name string, caps roleCapabilities) privilegeSetDef {
+			d := administratorsDef(caps)
+			d.name = name
+			return d
+		}
+	}
+	name, err := st.nextSetName(ctx, base)
 	if err != nil {
 		return "", err
 	}
-	caps, err := st.rolePrivileges(ctx, roleUser)
+	caps, err := st.rolePrivileges(ctx, role)
 	if err != nil {
 		return "", err
 	}
-	setID, err := st.ensureSet(ctx, usersDef(name, caps))
+	setID, err := st.ensureSet(ctx, def(name, caps))
 	if err != nil {
 		return "", err
 	}
@@ -428,10 +439,10 @@ func (st privilegeSetStore) convertedUsersSet(ctx context.Context, tables []cata
 	return setID, nil
 }
 
-// nextUsersName is the first of Users 2, Users 3, ... that no set has.
-func (st privilegeSetStore) nextUsersName(ctx context.Context) (string, error) {
+// nextSetName is the first of base 2, base 3, ... that no set has.
+func (st privilegeSetStore) nextSetName(ctx context.Context, base string) (string, error) {
 	for n := 2; ; n++ {
-		name := fmt.Sprintf("%s %d", privilegeSetUsers, n)
+		name := fmt.Sprintf("%s %d", base, n)
 		var one int
 		err := st.queryRow(ctx, `SELECT 1 FROM sys_privilege_sets WHERE name_key = ?`, strings.ToLower(name)).Scan(&one)
 		if errors.Is(err, sql.ErrNoRows) {

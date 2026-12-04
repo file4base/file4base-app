@@ -182,9 +182,9 @@ and reported, so an owner's edits are never lost silently.
 
 1. Create the three built-in sets.
 2. `owner` accounts → `[Full Access]`.
-3. `admin` accounts → a converted set `Administrators` (`design`,
+3. `admin` accounts with no rows → a converted set `Administrators` (`design`,
    `manage_accounts = limited`, `records_default = read_write`, layouts and
-   scripts modifiable), with `sys_privileges['admin']`.
+   scripts modifiable), with `sys_privileges['admin']`. Admins with rows are grouped as users are (item 4), into `Administrators 2`, `Administrators 3`, … with the same definition, so no admin's answer changes.
 4. `user` accounts are grouped by the exact content of their
    `sys_user_permissions` and `sys_table_permissions` rows. Each distinct group
    becomes one set (`Users`, `Users 2`, … in order of the group's oldest
