@@ -32,6 +32,7 @@ const (
 	privilegeSetDataEntryOnly  = "[Data Entry Only]"
 	privilegeSetReadOnlyAccess = "[Read-Only Access]"
 	privilegeSetAdministrators = "Administrators"
+	privilegeSetOwners         = "Owners"
 	privilegeSetUsers          = "Users"
 )
 
@@ -370,22 +371,20 @@ func (st privilegeSetStore) convertAccounts(ctx context.Context) error {
 	groups := map[string]string{}
 	for _, a := range accounts {
 		var setID string
-		if a.role == roleOwner {
-			setID, err = st.setForRole(ctx, roleOwner)
-		} else {
-			// The rows decide the set. No rows gives the role's set; accounts of
-			// one role with the same rows share a converted set (5.1).
-			key := accountPermissionKey(tableRows[a.id], layoutRows[a.id])
-			existing, seen := groups[a.role+"\x1d"+key]
-			switch {
-			case key == "":
-				setID, err = st.setForRole(ctx, a.role)
-			case seen:
-				setID = existing
-			default:
-				setID, err = st.convertedGroupSet(ctx, a.role, tables, tableRows[a.id], layoutRows[a.id])
-				groups[a.role+"\x1d"+key] = setID
-			}
+		// The rows decide the set. No rows gives the role's set; accounts of one
+		// role with the same rows share a converted set (5.1). Rows reach owners
+		// too (the row routes do not check the target's role), so owners with rows
+		// are grouped as admins are.
+		key := accountPermissionKey(tableRows[a.id], layoutRows[a.id])
+		existing, seen := groups[a.role+"\x1d"+key]
+		switch {
+		case key == "":
+			setID, err = st.setForRole(ctx, a.role)
+		case seen:
+			setID = existing
+		default:
+			setID, err = st.convertedGroupSet(ctx, a.role, tables, tableRows[a.id], layoutRows[a.id])
+			groups[a.role+"\x1d"+key] = setID
 		}
 		if err != nil {
 			return err
@@ -402,11 +401,21 @@ func (st privilegeSetStore) convertAccounts(ctx context.Context) error {
 // Users 2, Users 3, ...; admins with rows get Administrators 2, ...
 func (st privilegeSetStore) convertedGroupSet(ctx context.Context, role string, tables []catalogTable, tRows []tableGrant, lRows map[string]string) (string, error) {
 	base, def := privilegeSetUsers, usersDef
-	if role == roleAdmin {
+	switch role {
+	case roleAdmin:
 		base = privilegeSetAdministrators
 		def = func(name string, caps roleCapabilities) privilegeSetDef {
 			d := administratorsDef(caps)
 			d.name = name
+			return d
+		}
+	case roleOwner:
+		// Full access without the flag, so that the overrides of the rows apply.
+		// The owner's other privileges are the role's, as they are today.
+		base = privilegeSetOwners
+		def = func(name string, caps roleCapabilities) privilegeSetDef {
+			d := fullAccessDef()
+			d.name, d.builtin, d.fullAccess = name, "", false
 			return d
 		}
 	}

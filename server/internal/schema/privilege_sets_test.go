@@ -251,10 +251,12 @@ func TestPrivilegeSetsUpgradeKeepsEveryAccountsAccess(t *testing.T) {
 	newAccount("explicitOrders", "user")
 	newAccount("admin", "admin")
 	newAccount("adminRows", "admin")
+	newAccount("ownerRows", "owner")
 	newAccount("owner", "owner")
 
 	grantTable(accounts["readOnly"], staffName, "read_only", false, false, false)
 	grantTable(accounts["adminRows"], staffName, "read_only", false, false, false)
+	grantTable(accounts["ownerRows"], staffName, "read_only", false, false, false)
 	grantTable(accounts["createOnly"], staffName, "read_write", true, false, false)
 	grantTable(accounts["flagsOff"], staffName, "read_write", false, false, false)
 	grantLayout(accounts["layoutNone"], staffLayout.ID, "none")
