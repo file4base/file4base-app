@@ -212,7 +212,7 @@ New, under `/api/v1/security`:
 Deprecated, answering `Deprecation: true` for one minor release:
 `GET`/`PUT /security/privileges` (per role: reads and writes the converted sets
 of that role), `GET`/`PUT /security/users/{id}/permissions` (reads the account's
-set; a write answers `409` when the set is shared, and otherwise edits it).
+set; a write edits the account's rows, and gives the account a set of its own first when its set is shared (copy on write, 3.2)).
 
 `capabilities` in the sign-in and session responses is computed from the set.
 

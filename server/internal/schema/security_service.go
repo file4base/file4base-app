@@ -580,8 +580,8 @@ func (s *Service) createUser(ctx context.Context, username, password, role strin
 }
 
 // UpdateUser updates password and/or role and is_active. Setting a password
-// clears the account's pending-password flag (#198). A role change moves the
-// account to the privilege set of its new role (privilege_sets.go).
+// clears the account's pending-password flag (#198). A role change re-derives the
+// account's privilege set from its rows (privilege_sets.go).
 func (s *Service) UpdateUser(ctx context.Context, id, password, role string, isActive ...*bool) error {
 	before, beforeErr := s.GetUser(ctx, id)
 	if err := s.updateUserRow(ctx, id, password, role, isActive...); err != nil {
@@ -590,13 +590,8 @@ func (s *Service) UpdateUser(ctx context.Context, id, password, role string, isA
 	if beforeErr != nil || role == "" || role == before.Role || IsServerAccountMirror(id) {
 		return nil
 	}
-	db := s.driver.DB()
-	setID, err := s.privilegeSetFor(ctx, db, role)
-	if err != nil {
-		return fmt.Errorf("failed assigning the privilege set of user: %w", err)
-	}
-	_, err = db.ExecContext(ctx, rebindPlaceholders(s.driver.Dialect().Engine(), `UPDATE sys_users SET privilege_set_id = ? WHERE id = ?`), setID, id)
-	return err
+	// The rows decide the set, so a role change keeps the answers of the rows.
+	return s.syncAccountSet(ctx, id)
 }
 
 // updateUserRow is the account row part of UpdateUser.
@@ -814,7 +809,10 @@ func (s *Service) SetUserPermissions(ctx context.Context, userID string, perms [
 		}
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return s.syncAccountSet(ctx, userID)
 }
 
 // GetUserTablePermissions returns all explicit per-table permissions for a user.
@@ -909,5 +907,8 @@ func (s *Service) SetUserTablePermissions(ctx context.Context, userID string, pe
 		}
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return s.syncAccountSet(ctx, userID)
 }

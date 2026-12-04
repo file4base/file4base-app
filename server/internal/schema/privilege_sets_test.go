@@ -320,8 +320,8 @@ func TestPrivilegeSetsUpgradeKeepsEveryAccountsAccess(t *testing.T) {
 	}
 	require.Equal(t, setCount, queryString(t, driver, `SELECT COUNT(*) FROM sys_privilege_sets`))
 
-	// A row written after the upgrade by the existing API changes TableAccess
-	// and not the set, until API 5.2 writes to the sets. The shadow logs it.
+	// A row written outside the API changes TableAccess and not the set; the
+	// routes that write rows keep the set in step (TestPrivilegeSetsFollowTheRowWrites).
 	grantTable(accounts["plain"], staffName, "read_only", false, false, false)
 	rowLevel, err := svc.TableAccess(ctx, accounts["plain"], staffName)
 	require.NoError(t, err)
@@ -329,4 +329,92 @@ func TestPrivilegeSetsUpgradeKeepsEveryAccountsAccess(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, schema.AccessReadOnly, rowLevel)
 	require.Equal(t, schema.AccessReadWrite, setLevel)
+}
+
+// TestPrivilegeSetsFollowTheRowWrites checks that the rows the existing routes
+// write give the account a set with the same answers (3.2). An account that
+// shares its set with others leaves them on it, and a set nobody uses goes.
+func TestPrivilegeSetsFollowTheRowWrites(t *testing.T) {
+	driver, ctx := privilegeSetsDriver(t)
+	if driver == nil {
+		return
+	}
+	svc := schema.NewService(driver)
+	require.NoError(t, svc.EnsureSystemTables(ctx))
+
+	stamp := time.Now().UnixNano()
+	tableName := fmt.Sprintf("pw_tbl_%d", stamp)
+	tbl, err := svc.CreateTable(ctx, tableName, tableName)
+	require.NoError(t, err)
+	occurrences, err := svc.ListTableOccurrences(ctx)
+	require.NoError(t, err)
+	var occurrenceID string
+	for _, o := range occurrences {
+		if o.BaseTableID == tbl.ID {
+			occurrenceID = o.ID
+		}
+	}
+	require.NotEmpty(t, occurrenceID)
+	layout, err := svc.CreateLayout(ctx, fmt.Sprintf("pw_layout_%d", stamp), occurrenceID, []byte(`{"objects":[]}`))
+	require.NoError(t, err)
+
+	newUser := func(label, role string) string {
+		u, err := svc.CreateUser(ctx, fmt.Sprintf("pw_%s_%d", label, stamp), "password-123", role)
+		require.NoError(t, err)
+		return u.ID
+	}
+	a := newUser("a", "user")
+	b := newUser("b", "user")
+	c := newUser("c", "user")
+	setOf := func(user string) string {
+		return queryString(t, driver, `SELECT privilege_set_id FROM sys_users WHERE id = ?`, user)
+	}
+	setCount := func() string {
+		return queryString(t, driver, `SELECT COUNT(*) FROM sys_privilege_sets`)
+	}
+	sameAnswers := func(label, user string) {
+		t.Helper()
+		rowTable, err := svc.TableAccess(ctx, user, tableName)
+		require.NoError(t, err)
+		setTable, err := svc.SetTableAccess(ctx, user, tableName)
+		require.NoError(t, err)
+		require.Equal(t, rowTable, setTable, "%s: table", label)
+		rowLayout, err := svc.LayoutAccess(ctx, user, layout.ID)
+		require.NoError(t, err)
+		setLayout, err := svc.SetLayoutAccess(ctx, user, layout.ID)
+		require.NoError(t, err)
+		require.Equal(t, rowLayout, setLayout, "%s: layout", label)
+	}
+
+	require.Equal(t, setOf(a), setOf(b), "accounts with no rows share a set")
+	sets := setCount()
+
+	// A row gives A a set of its own; B keeps the set they shared.
+	require.NoError(t, svc.SetUserTablePermissions(ctx, a, []schema.UserTablePermission{
+		{TableName: tableName, AccessLevel: schema.AccessReadOnly},
+	}))
+	require.NoError(t, svc.SetUserPermissions(ctx, a, []schema.UserLayoutPermission{
+		{LayoutID: layout.ID, AccessLevel: schema.AccessNone},
+	}))
+	sameAnswers("A with rows", a)
+	require.NotEqual(t, setOf(a), setOf(b))
+	bTable, err := svc.SetTableAccess(ctx, b, tableName)
+	require.NoError(t, err)
+	require.Equal(t, schema.AccessReadWrite, bTable, "B keeps the answer of its set")
+	sameAnswers("B beside A", b)
+
+	// Without rows A has its role's set again, and the set it had is gone.
+	require.NoError(t, svc.SetUserTablePermissions(ctx, a, nil))
+	require.NoError(t, svc.SetUserPermissions(ctx, a, nil))
+	require.Equal(t, setOf(b), setOf(a))
+	require.Equal(t, sets, setCount())
+	sameAnswers("A without rows", a)
+
+	// C has a row and is promoted: the row keeps its answer under the new role.
+	require.NoError(t, svc.SetUserTablePermissions(ctx, c, []schema.UserTablePermission{
+		{TableName: tableName, AccessLevel: schema.AccessReadOnly},
+	}))
+	require.NoError(t, svc.UpdateUser(ctx, c, "", "admin"))
+	sameAnswers("C promoted to admin", c)
+	require.True(t, strings.HasPrefix(queryString(t, driver, `SELECT name FROM sys_privilege_sets WHERE id = ?`, setOf(c)), "Administrators"))
 }
