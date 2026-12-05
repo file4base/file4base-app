@@ -229,3 +229,63 @@ func (s *Service) AccountAllows(ctx context.Context, userID, capability string) 
 	}
 	return false, nil
 }
+
+// Field access values (privilege_sets.md 2.2). A field that is modifiable is
+// not listed by RestrictedFields.
+const (
+	FieldViewOnly = "view_only"
+	FieldNoAccess = "no_access"
+)
+
+// RestrictedFields are the fields of a table that the account's privilege set
+// restricts (3.1): the field override, else the table override's fields_default,
+// else modifiable. Only the restricted fields are returned, by column name, with
+// their access. A full-access set restricts nothing, and so does a server account.
+func (s *Service) RestrictedFields(ctx context.Context, userID, tableName string) (map[string]string, error) {
+	out := map[string]string{}
+	if IsServerAccountMirror(userID) {
+		return out, nil
+	}
+	st := s.privilegeSetStore()
+	setID, err := st.accountSetID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	var fullAccess bool
+	if err := st.queryRow(ctx, `SELECT full_access FROM sys_privilege_sets WHERE id = ?`, setID).Scan(&fullAccess); err != nil {
+		return nil, fmt.Errorf("failed reading privilege set: %w", err)
+	}
+	if fullAccess {
+		return out, nil
+	}
+	var tableID string
+	err = st.queryRow(ctx, `SELECT id FROM sys_tables WHERE LOWER(name) = LOWER(?)`, tableName).Scan(&tableID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed reading table: %w", err)
+	}
+	fieldsDefault := "modifiable"
+	err = st.queryRow(ctx, `SELECT fields_default FROM sys_privilege_set_tables WHERE set_id = ? AND table_id = ?`, setID, tableID).
+		Scan(&fieldsDefault)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("failed reading table override: %w", err)
+	}
+	if err := st.eachRow(ctx, `SELECT c.name, COALESCE(f.access, ?) FROM sys_columns c
+		LEFT JOIN sys_privilege_set_fields f ON f.field_id = c.id AND f.set_id = ?
+		WHERE c.table_id = ?`,
+		func(rows *sql.Rows) error {
+			var name, access string
+			if err := rows.Scan(&name, &access); err != nil {
+				return fmt.Errorf("failed reading field access: %w", err)
+			}
+			if access != "modifiable" {
+				out[name] = access
+			}
+			return nil
+		}, fieldsDefault, setID, tableID); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
