@@ -209,6 +209,10 @@
         },
         "name": { "type": "string" },
         "tooltip": { "type": "string" },
+        "tooltip_formula": {
+          "type": "string",
+          "description": "Calculation evaluated against the record shown, giving the object's tooltip text. Set instead of tooltip when FileMaker's tooltip is a calculation."
+        },
         "hide_when": {
           "type": "string",
           "description": "Calculation evaluated against the record shown: when it is true, Browse mode hides the object (FileMaker's Hide object when)."

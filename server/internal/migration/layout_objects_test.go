@@ -609,6 +609,48 @@ func TestNativeLayoutTriggersFindTheirObject(t *testing.T) {
 	}
 }
 
+// A tooltip that is a calculation is bound to the layout's fields and kept as
+// tooltip_formula, for the client to evaluate per record; one that names a
+// field the file does not have is left without a tooltip and reported.
+func TestNativeLayoutCalculatedTooltips(t *testing.T) {
+	tooltip := func(calc string) (map[string]interface{}, []ReportItem) {
+		t.Helper()
+		design := strings.Replace(layoutObjectsFixture,
+			`<Tooltip><Calculation><Text><![CDATA["Price in euros"]]></Text></Calculation></Tooltip>`,
+			`<Tooltip><Calculation><Text><![CDATA[`+calc+`]]></Text></Calculation></Tooltip>`, 1)
+		got, err := AnalyzeAndConvert(MigrationRequest{DesignXML: design})
+		require.NoError(t, err)
+		for _, o := range got.Bundle.Layouts[0].Definition["objects"].([]map[string]interface{}) {
+			if o["name"] == "price" {
+				return o, got.Report.ManualActionRequired
+			}
+		}
+		t.Fatal("the price field was not migrated")
+		return nil, nil
+	}
+
+	bound, _ := tooltip(`Title & " - " & Price`)
+	formula, _ := bound["tooltip_formula"].(string)
+	if formula == "" || !strings.Contains(strings.ToLower(formula), "title") || !strings.Contains(strings.ToLower(formula), "price") {
+		t.Fatalf("tooltip formula not bound: %v", bound)
+	}
+	if _, quoted := bound["tooltip"]; quoted {
+		t.Fatalf("a calculated tooltip kept as text too: %v", bound)
+	}
+
+	unbound, review := tooltip(`Missing & "x"`)
+	if _, kept := unbound["tooltip_formula"]; kept {
+		t.Fatalf("an unbound tooltip kept: %v", unbound)
+	}
+	found := false
+	for _, it := range review {
+		found = found || strings.Contains(it.Detail, "tooltip calculation")
+	}
+	if !found {
+		t.Fatalf("an unbound tooltip not reported: %+v", review)
+	}
+}
+
 // A field object keeps the repetition it starts at and whether it may be
 // entered in each mode; a date is read in the file's order, and in no
 // guessed order when the file's is unknown.
