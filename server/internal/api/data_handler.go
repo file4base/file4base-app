@@ -70,6 +70,15 @@ func (h *DataHandler) authorize(w http.ResponseWriter, r *http.Request, table st
 }
 
 func (h *DataHandler) authorizeAction(w http.ResponseWriter, r *http.Request, table string, write bool, action string) (*data.Service, bool) {
+	return h.authorizeFields(w, r, table, write, action, false)
+}
+
+// authorizeFields is authorizeAction for a route. A fieldAware route checks the
+// fields it reads or writes against the account's field access itself (see
+// fieldPolicy). Any other route, but a delete, which writes no field, does not
+// run on a table whose fields the account may not see or may only view: it has
+// no field check, so it refuses rather than leak or change them.
+func (h *DataHandler) authorizeFields(w http.ResponseWriter, r *http.Request, table string, write bool, action string, fieldAware bool) (*data.Service, bool) {
 	driver, _ := dbal.DriverFromContext(r.Context())
 	sess := currentSession(r)
 
@@ -94,7 +103,107 @@ func (h *DataHandler) authorizeAction(w http.ResponseWriter, r *http.Request, ta
 		}
 	}
 
+	if !fieldAware && action != data.ActionDelete && !sess.IsAdmin() {
+		policy, err := fieldPolicyOf(r.Context(), driver, sess, table)
+		if err != nil {
+			telemetry.WriteInternalError(w, r, err)
+			return nil, false
+		}
+		if policy.refusesRoute(write) {
+			writeForbidden(w, r, "the privileges of this account restrict fields of this table, and this request does not check them")
+			return nil, false
+		}
+	}
+
 	return callerDataService(r), true
+}
+
+// fieldPolicy is what the privilege set of an account says of the fields of
+// one table (privilege_sets.md 3.1), by lower-cased column name. Nil when the
+// account has no restriction, as an administrator's.
+type fieldPolicy map[string]string
+
+func fieldPolicyOf(ctx context.Context, driver dbal.DatabaseDriver, sess auth.Session, table string) (fieldPolicy, error) {
+	if sess.IsAdmin() {
+		return nil, nil
+	}
+	restricted, err := schema.NewService(driver).RestrictedFields(ctx, sess.UserID, table)
+	if err != nil {
+		return nil, err
+	}
+	p := fieldPolicy{}
+	for name, access := range restricted {
+		p[strings.ToLower(name)] = access
+	}
+	return p, nil
+}
+
+// policyFor is the field policy of a table for the request's session.
+func policyFor(w http.ResponseWriter, r *http.Request, table string) (fieldPolicy, bool) {
+	driver, _ := dbal.DriverFromContext(r.Context())
+	policy, err := fieldPolicyOf(r.Context(), driver, currentSession(r), table)
+	if err != nil {
+		telemetry.WriteInternalError(w, r, err)
+		return nil, false
+	}
+	return policy, true
+}
+
+// hides reports whether a field may not be read: no_access.
+func (p fieldPolicy) hides(name string) bool {
+	return p[strings.ToLower(name)] == schema.FieldNoAccess
+}
+
+// blocksWrite reports whether a field may not be written: view_only or no_access.
+func (p fieldPolicy) blocksWrite(name string) bool {
+	a := p[strings.ToLower(name)]
+	return a == schema.FieldViewOnly || a == schema.FieldNoAccess
+}
+
+// refusesRoute reports whether a route without a field check must not run: a
+// field is hidden from the account, or the route writes a field it may only view.
+func (p fieldPolicy) refusesRoute(write bool) bool {
+	for _, access := range p {
+		if access == schema.FieldNoAccess || (write && access == schema.FieldViewOnly) {
+			return true
+		}
+	}
+	return false
+}
+
+// strip takes the hidden fields out of records before they are sent.
+func (p fieldPolicy) strip(rows ...map[string]interface{}) {
+	for _, row := range rows {
+		for name := range row {
+			if p.hides(name) {
+				delete(row, name)
+			}
+		}
+	}
+}
+
+// refuseHidden writes the refusal for the first of names that the account may
+// not read, and reports whether the request may go on. An empty name is no field.
+func refuseHidden(w http.ResponseWriter, r *http.Request, p fieldPolicy, names ...string) bool {
+	for _, name := range names {
+		if name != "" && p.hides(name) {
+			writeForbidden(w, r, "you do not have access to the field "+name)
+			return false
+		}
+	}
+	return true
+}
+
+// refuseWritten writes the refusal for the first field of record that the
+// account may not write, and reports whether the request may go on.
+func refuseWritten(w http.ResponseWriter, r *http.Request, p fieldPolicy, record map[string]interface{}) bool {
+	for name := range record {
+		if p.blocksWrite(name) {
+			writeForbidden(w, r, "you do not have permission to modify the field "+name)
+			return false
+		}
+	}
+	return true
 }
 
 // RecordPrivileges are what a session may do with the records of a table:
@@ -533,7 +642,11 @@ func parseSortOrder(values []string) []data.SortField {
 
 func (h *DataHandler) ListRows(w http.ResponseWriter, r *http.Request) {
 	table := requestTable(r)
-	svc, ok := h.authorize(w, r, table, false)
+	svc, ok := h.authorizeFields(w, r, table, false, "", true)
+	if !ok {
+		return
+	}
+	policy, ok := policyFor(w, r, table)
 	if !ok {
 		return
 	}
@@ -542,13 +655,21 @@ func (h *DataHandler) ListRows(w http.ResponseWriter, r *http.Request) {
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 	sortBy := r.URL.Query().Get("sort_by")
 	sortAsc := r.URL.Query().Get("sort_asc") != "false"
+	sort := parseSortOrder(r.URL.Query()["sort"])
+	names := []string{sortBy}
+	for _, f := range sort {
+		names = append(names, f.Field)
+	}
+	if !refuseHidden(w, r, policy, names...) {
+		return
+	}
 
 	rows, err := svc.ListRows(r.Context(), table, data.QueryOptions{
 		Limit:   limit,
 		Offset:  offset,
 		SortBy:  sortBy,
 		SortAsc: sortAsc,
-		Sort:    parseSortOrder(r.URL.Query()["sort"]),
+		Sort:    sort,
 	})
 	if err != nil {
 		writeDataError(w, r, http.StatusInternalServerError, "Internal Server Error", err)
@@ -562,6 +683,7 @@ func (h *DataHandler) ListRows(w http.ResponseWriter, r *http.Request) {
 		writeDataError(w, r, http.StatusInternalServerError, "Internal Server Error", err)
 		return
 	}
+	policy.strip(rows...)
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(rows)
@@ -569,7 +691,11 @@ func (h *DataHandler) ListRows(w http.ResponseWriter, r *http.Request) {
 
 func (h *DataHandler) InsertRow(w http.ResponseWriter, r *http.Request) {
 	table := requestTable(r)
-	svc, ok := h.authorizeAction(w, r, table, true, "create")
+	svc, ok := h.authorizeFields(w, r, table, true, "create", true)
+	if !ok {
+		return
+	}
+	policy, ok := policyFor(w, r, table)
 	if !ok {
 		return
 	}
@@ -579,12 +705,16 @@ func (h *DataHandler) InsertRow(w http.ResponseWriter, r *http.Request) {
 		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Invalid JSON", "Request body contains invalid JSON format")
 		return
 	}
+	if !refuseWritten(w, r, policy, record) {
+		return
+	}
 
 	inserted, err := svc.InsertRow(entryContext(r), table, record)
 	if err != nil {
 		writeDataError(w, r, http.StatusBadRequest, "Data Insert Error", err)
 		return
 	}
+	policy.strip(inserted)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
@@ -594,7 +724,11 @@ func (h *DataHandler) InsertRow(w http.ResponseWriter, r *http.Request) {
 func (h *DataHandler) GetRow(w http.ResponseWriter, r *http.Request) {
 	table := requestTable(r)
 	id := chi.URLParam(r, "id")
-	svc, ok := h.authorize(w, r, table, false)
+	svc, ok := h.authorizeFields(w, r, table, false, "", true)
+	if !ok {
+		return
+	}
+	policy, ok := policyFor(w, r, table)
 	if !ok {
 		return
 	}
@@ -612,6 +746,7 @@ func (h *DataHandler) GetRow(w http.ResponseWriter, r *http.Request) {
 		writeDataError(w, r, http.StatusInternalServerError, "Internal Server Error", err)
 		return
 	}
+	policy.strip(row)
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(row)
@@ -620,7 +755,11 @@ func (h *DataHandler) GetRow(w http.ResponseWriter, r *http.Request) {
 func (h *DataHandler) UpdateRow(w http.ResponseWriter, r *http.Request) {
 	table := requestTable(r)
 	id := chi.URLParam(r, "id")
-	svc, ok := h.authorizeAction(w, r, table, true, "edit")
+	svc, ok := h.authorizeFields(w, r, table, true, "edit", true)
+	if !ok {
+		return
+	}
+	policy, ok := policyFor(w, r, table)
 	if !ok {
 		return
 	}
@@ -628,6 +767,9 @@ func (h *DataHandler) UpdateRow(w http.ResponseWriter, r *http.Request) {
 	updates, err := decodeRecord(r)
 	if err != nil {
 		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Invalid JSON", "Request body contains invalid JSON format")
+		return
+	}
+	if !refuseWritten(w, r, policy, updates) {
 		return
 	}
 
@@ -644,6 +786,7 @@ func (h *DataHandler) UpdateRow(w http.ResponseWriter, r *http.Request) {
 		writeDataError(w, r, http.StatusInternalServerError, "Internal Server Error", err)
 		return
 	}
+	policy.strip(updated)
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(updated)
@@ -672,7 +815,11 @@ type FindRequestBody struct {
 
 func (h *DataHandler) FindRows(w http.ResponseWriter, r *http.Request) {
 	table := requestTable(r)
-	svc, ok := h.authorize(w, r, table, false)
+	svc, ok := h.authorizeFields(w, r, table, false, "", true)
+	if !ok {
+		return
+	}
+	policy, ok := policyFor(w, r, table)
 	if !ok {
 		return
 	}
@@ -680,6 +827,23 @@ func (h *DataHandler) FindRows(w http.ResponseWriter, r *http.Request) {
 	var body FindRequestBody
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Invalid JSON", "Request body contains invalid JSON format")
+		return
+	}
+	// A find on a hidden field would tell the account what it cannot see, by
+	// the records it finds, and a sort on one would order them by it. Criteria
+	// on a related record's field are not checked here yet (#233).
+	names := []string{body.Options.SortBy}
+	for _, req := range body.Requests {
+		for _, c := range req.Criteria {
+			if c.RelationshipID == "" {
+				names = append(names, c.FieldName)
+			}
+		}
+	}
+	for _, f := range body.Options.Sort {
+		names = append(names, f.Field)
+	}
+	if !refuseHidden(w, r, policy, names...) {
 		return
 	}
 
@@ -700,6 +864,7 @@ func (h *DataHandler) FindRows(w http.ResponseWriter, r *http.Request) {
 		writeDataError(w, r, http.StatusInternalServerError, "Internal Server Error", err)
 		return
 	}
+	policy.strip(results...)
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(results)
