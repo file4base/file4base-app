@@ -181,10 +181,10 @@ and reported, so an owner's edits are never lost silently.
 ### 5.1 Existing databases (migration `013_privilege_sets.sql`, applied at sign-in or restore)
 
 1. Create the three built-in sets.
-2. `owner` accounts → `[Full Access]`.
-3. `admin` accounts → a converted set `Administrators` (`design`,
+2. `owner` accounts with no rows → `[Full Access]`. Owners with rows are grouped as admins are (item 4), into `Owners 2`, `Owners 3`, …: the `[Full Access]` definition without the `full_access` flag, so the overrides of their rows apply. Their other privileges are their role's, as today.
+3. `admin` accounts with no rows → a converted set `Administrators` (`design`,
    `manage_accounts = limited`, `records_default = read_write`, layouts and
-   scripts modifiable), with `sys_privileges['admin']`.
+   scripts modifiable), with `sys_privileges['admin']`. Admins with rows are grouped as users are (item 4), into `Administrators 2`, `Administrators 3`, … with the same definition, so no admin's answer changes.
 4. `user` accounts are grouped by the exact content of their
    `sys_user_permissions` and `sys_table_permissions` rows. Each distinct group
    becomes one set (`Users`, `Users 2`, … in order of the group's oldest
@@ -212,7 +212,7 @@ New, under `/api/v1/security`:
 Deprecated, answering `Deprecation: true` for one minor release:
 `GET`/`PUT /security/privileges` (per role: reads and writes the converted sets
 of that role), `GET`/`PUT /security/users/{id}/permissions` (reads the account's
-set; a write answers `409` when the set is shared, and otherwise edits it).
+set; a write edits the account's rows, and gives the account a set of its own first when its set is shared (copy on write, 3.2)).
 
 `capabilities` in the sign-in and session responses is computed from the set.
 

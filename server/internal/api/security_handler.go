@@ -296,17 +296,36 @@ func (h *SecurityHandler) RegisterRoutes(r chi.Router) {
 		// grant or revoke it (never a mere database owner or admin).
 		r.With(RequireSuperOwner).Put("/users/{id}/super-owner", h.SetSuperOwner)
 		r.With(RequireAdmin, fullOrSelf).Delete("/users/{id}", h.DeleteUser)
-		r.With(fullOrSelf).Get("/users/{id}/permissions", h.GetUserPermissions) // admins, or the user themselves
-		r.With(RequireAdmin, fullOrSelf).Put("/users/{id}/permissions", h.SetUserPermissions)
+		r.With(fullOrSelf, deprecatedRoute).Get("/users/{id}/permissions", h.GetUserPermissions) // admins, or the user themselves
+		r.With(RequireAdmin, fullOrSelf, deprecatedRoute).Put("/users/{id}/permissions", h.SetUserPermissions)
 		r.With(fullOrSelf).Get("/users/{id}/table-permissions", h.GetUserTablePermissions) // admins, or the user themselves
 		r.With(RequireAdmin, fullOrSelf).Put("/users/{id}/table-permissions", h.SetUserTablePermissions)
 		r.With(fullOrSelf).Post("/users/{id}/mfa/setup", h.SetupUserMFA)
 		r.With(fullOrSelf).Post("/users/{id}/mfa/enable", h.EnableUserMFA)
 		r.With(fullOrSelf).Post("/users/{id}/mfa/disable", h.DisableUserMFA)
-		r.With(RequireAdmin, full).Get("/privileges", h.GetRolePrivileges)
+		r.With(RequireAdmin, full, deprecatedRoute).Get("/privileges", h.GetRolePrivileges)
 		// Granting a capability to a role is a change to the security
 		// policy of the database, so only an owner may make it.
-		r.With(RequireOwner).Put("/privileges", h.SetRolePrivileges)
+		r.With(RequireOwner, deprecatedRoute).Put("/privileges", h.SetRolePrivileges)
+		// Privilege sets (5.2). The caller is checked against its own set (6), so
+		// these need a session, and a full grant on a server account, not a role.
+		r.With(full).Get("/privilege-sets", h.ListPrivilegeSets)
+		r.With(full).Post("/privilege-sets", h.CreatePrivilegeSet)
+		r.With(full).Get("/privilege-sets/{id}", h.GetPrivilegeSet)
+		r.With(full).Patch("/privilege-sets/{id}", h.UpdatePrivilegeSet)
+		r.With(full).Delete("/privilege-sets/{id}", h.DeletePrivilegeSet)
+		r.With(full).Post("/privilege-sets/{id}/duplicate", h.DuplicatePrivilegeSet)
+		r.With(full).Get("/privilege-sets/{id}/tables", h.GetPrivilegeSetTables)
+		r.With(full).Put("/privilege-sets/{id}/tables", h.PutPrivilegeSetTables)
+		r.With(full).Get("/privilege-sets/{id}/fields", h.GetPrivilegeSetFields)
+		r.With(full).Put("/privilege-sets/{id}/fields", h.PutPrivilegeSetFields)
+		r.With(full).Get("/privilege-sets/{id}/layouts", h.GetPrivilegeSetLayouts)
+		r.With(full).Put("/privilege-sets/{id}/layouts", h.PutPrivilegeSetLayouts)
+		r.With(full).Get("/privilege-sets/{id}/value-lists", h.GetPrivilegeSetValueLists)
+		r.With(full).Put("/privilege-sets/{id}/value-lists", h.PutPrivilegeSetValueLists)
+		r.With(full).Get("/privilege-sets/{id}/scripts", h.GetPrivilegeSetScripts)
+		r.With(full).Put("/privilege-sets/{id}/scripts", h.PutPrivilegeSetScripts)
+		r.With(full).Put("/users/{id}/privilege-set", h.AssignPrivilegeSet)
 	})
 }
 
