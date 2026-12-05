@@ -266,6 +266,7 @@ type nativeLayout struct {
 
 	pending        map[string]int // FileMaker kinds left out, by readable name
 	hideUnbound    int
+	tooltipUnbound int // tooltip calculations that could not be bound, left without a tooltip
 	unreachable    int
 	alongPath      int
 	missingField   int
@@ -920,9 +921,21 @@ func (l *nativeLayout) baseObject(obj *xmlNode) map[string]interface{} {
 	if name := firstAttr(obj, "name"); name != "" {
 		out["name"] = name
 	}
+	// A tooltip that is a quoted text is kept as it is; any other calculation
+	// is bound to the layout's occurrence and evaluated per record by the
+	// client, as a hide condition is.
 	if tip := findFirstChild(obj, "Tooltip"); tip != nil {
-		if text, ok := calcLiteral(calculationText(tip)); ok && text != "" {
-			out["tooltip"] = text
+		formula := calculationText(tip)
+		if text, ok := calcLiteral(formula); ok {
+			if text != "" {
+				out["tooltip"] = text
+			}
+		} else if strings.TrimSpace(formula) != "" {
+			if bound, ok := l.bindFormula(formula); ok {
+				out["tooltip_formula"] = bound
+			} else {
+				l.tooltipUnbound++
+			}
 		}
 	}
 	if cond := findFirstChild(obj, "Conditions"); cond != nil {
@@ -1446,6 +1459,9 @@ func (l *nativeLayout) report() []ReportItem {
 	var review []string
 	if l.hideUnbound > 0 {
 		review = append(review, plural(l.hideUnbound, "object")+" with a \"Hide object when\" calculation that could not be bound to the imported fields, so always shown")
+	}
+	if l.tooltipUnbound > 0 {
+		review = append(review, plural(l.tooltipUnbound, "tooltip calculation")+" that could not be bound to the imported fields, left without a tooltip")
 	}
 	if l.unreachable > 0 {
 		review = append(review, plural(l.unreachable, "field")+" of an occurrence no relationship joins to the layout's, shown as unavailable")

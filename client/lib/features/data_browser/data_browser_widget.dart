@@ -776,6 +776,102 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
     });
   }
 
+  // ─── Tooltips (#192) ───────────────────────────────────────────────────────
+
+  /// The tooltip text of each object whose tooltip is a calculation, by
+  /// object, record and how fresh the answer is (see [_tooltipOf]).
+  final Map<String, String> _tooltipTexts = {};
+  final Map<String, ({LayoutDefinitionModel layout, LayoutObjectModel obj, String recordId})> _tooltipQueue = {};
+  final Set<String> _tooltipPending = {};
+
+  /// The tooltip [obj] shows on [record]: its plain text, or the text its
+  /// tooltip calculation gives on that record. The calculation is evaluated
+  /// by the server from the layout's occurrence, as a hide condition is; until
+  /// it is answered the object has no tooltip yet.
+  String? _tooltipOf(LayoutDefinitionModel layout, LayoutObjectModel obj, Map<String, dynamic> record) {
+    final formula = obj.tooltipFormula;
+    if (formula == null || formula.trim().isEmpty) return obj.tooltip;
+    final recordId = record['id']?.toString() ?? '';
+    if (recordId.isEmpty || record[_draftKey] == true) return null;
+    final key = '${obj.id}|$recordId|$_hiddenGeneration|${_hiddenRecordGeneration[recordId] ?? 0}';
+    final known = _tooltipTexts[key];
+    if (known != null) return known;
+    if (_tooltipPending.add(key)) {
+      if (_tooltipQueue.isEmpty) scheduleMicrotask(() => unawaited(_evaluateTooltips()));
+      _tooltipQueue[key] = (layout: layout, obj: obj, recordId: recordId);
+    }
+    return null;
+  }
+
+  /// [child] with [obj]'s tooltip on [record], as FileMaker shows it when the
+  /// pointer rests on the object. Find mode shows only a plain tooltip.
+  Widget _withTooltip(LayoutDefinitionModel layout, LayoutObjectModel obj, Map<String, dynamic> record, Widget child,
+      {bool isFindMode = false}) {
+    final tip = isFindMode ? obj.tooltip : _tooltipOf(layout, obj, record);
+    return tip != null && tip.trim().isNotEmpty ? Tooltip(message: tip, child: child) : child;
+  }
+
+  /// Evaluates what [_tooltipOf] queued: each tooltip calculation of a layout
+  /// against each record waiting, as few requests as the endpoint allows.
+  Future<void> _evaluateTooltips() async {
+    final queued = Map.of(_tooltipQueue);
+    _tooltipQueue.clear();
+    final answers = <String, String>{};
+    final byLayout = <String, List<String>>{};
+    for (final e in queued.entries) {
+      byLayout.putIfAbsent(e.value.layout.id, () => []).add(e.key);
+    }
+    for (final keys in byLayout.values) {
+      final layout = queued[keys.first]!.layout;
+      // Each distinct calculation once, against each record waiting.
+      final formulas = {for (final k in keys) queued[k]!.obj.tooltipFormula!}.toList();
+      final formulaIndex = {for (final (i, f) in formulas.indexed) f: i};
+      final recordIds = {for (final k in keys) queued[k]!.recordId}.toList();
+      // The text of each formula, by record and formula's index.
+      final texts = <String, Map<int, String>>{};
+      for (var f = 0; f < formulas.length; f += 50) {
+        final chunk = formulas.sublist(f, math.min(f + 50, formulas.length));
+        for (var r = 0; r < recordIds.length; r += ApiClient.maxEvaluatedRecords) {
+          final chunkIds = recordIds.sublist(r, math.min(r + ApiClient.maxEvaluatedRecords, recordIds.length));
+          try {
+            final results = await widget.apiClient.evaluateForRecords(
+              widget.table.name,
+              expressions: chunk,
+              self: [for (final _ in chunk) null],
+              recordIds: chunkIds,
+              occurrence: layout.tableOccurrence,
+              resultType: 'Text',
+            );
+            for (final id in chunkIds) {
+              final answered = results[id] ?? const <EvaluationModel>[];
+              for (final (j, result) in answered.indexed) {
+                if (j < chunk.length) {
+                  (texts[id] ??= {})[f + j] = result.error.isEmpty ? result.text : '';
+                }
+              }
+            }
+          } on Exception catch (_) {
+            // Unanswered, the tooltips of these records stay blank until the next try.
+          }
+          if (!mounted) return;
+        }
+      }
+      for (final k in keys) {
+        final entry = queued[k]!;
+        final i = formulaIndex[entry.obj.tooltipFormula!]!;
+        answers[k] = texts[entry.recordId]?[i] ?? '';
+      }
+    }
+    if (!mounted) return;
+    if (_tooltipTexts.length > 2000) _tooltipTexts.clear();
+    setState(() {
+      for (final e in answers.entries) {
+        _tooltipPending.remove(e.key);
+        _tooltipTexts[e.key] = e.value;
+      }
+    });
+  }
+
   // ─── Reports (#32) ─────────────────────────────────────────────────────────
 
   /// True when the layout in hand groups or totals rather than just listing
@@ -3659,8 +3755,8 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
                             top: obj.y - headerHeight,
                             width: obj.width,
                             height: obj.height,
-                            child: _buildListRowObject(obj, rec, i, isDark,
-                                portalContents: portalContents[obj.id] ?? const []),
+                            child: _withTooltip(layout, obj, rec,
+                                _buildListRowObject(obj, rec, i, isDark, portalContents: portalContents[obj.id] ?? const [])),
                           ),
                         Positioned(
                           right: 2,
@@ -4368,6 +4464,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
                       ...topLevel.map((obj) {
                         var child = _buildLayoutObject(obj, record, isDark, isFindMode,
                             portalContents: portalContents[obj.id] ?? const []);
+                        child = _withTooltip(layout, obj, record, child, isFindMode: isFindMode);
                         final rank = tabRank[obj.id];
                         if (rank != null) {
                           child = FocusTraversalOrder(order: NumericFocusOrder(rank.toDouble()), child: child);
