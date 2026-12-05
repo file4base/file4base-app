@@ -1485,6 +1485,49 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
     });
   }
 
+  /// The value of each field box before its latest edit, recorded by
+  /// [TriggerEditRecorder] as the edit is made (#195), so that the change can
+  /// tell what was typed.
+  final Map<String, TextEditingValue> _valueBeforeEdit = {};
+
+  /// A field box was edited to [after] by the user: OnObjectKeystroke runs
+  /// for the text typed, and a False result puts the value back (#195).
+  void _fieldEdited(String key, String after, LayoutObjectModel? object, TextEditingController? ctrl) {
+    if (object != null && ctrl != null) _keystrokeTyped(key, object, ctrl, after);
+    _onFieldChanged(key, after, object: object);
+  }
+
+  /// Runs OnObjectKeystroke of [object] for the characters typed into it,
+  /// before they are kept. Keystrokes with Alt or Control (Windows) or
+  /// Command (macOS) do not run it, as in FileMaker. A False result, or a
+  /// keystroke whose script stops, cancels what was typed: the value goes
+  /// back, unless another edit came in meanwhile, which keeps its own text.
+  void _keystrokeTyped(String key, LayoutObjectModel object, TextEditingController ctrl, String after) {
+    final trigger = _trigger('OnObjectKeystroke', objectId: object.id);
+    final before = _valueBeforeEdit[key];
+    if (trigger == null || before == null) return;
+    final typed = insertedText(before.text, after);
+    final modifiers = _modifierBits();
+    if (typed.isEmpty || !keystrokeActivates(modifiers, macOS: defaultTargetPlatform == TargetPlatform.macOS)) {
+      return;
+    }
+    final values = {'TriggerKeystroke': typed, 'TriggerModifierKeys': '$modifiers'};
+    unawaited(_triggers.fireKeystroke(trigger, values).then((goes) {
+      if (goes || !mounted || ctrl.text != after) return;
+      ctrl.value = before;
+    }));
+  }
+
+  /// The modifier keys held now, summed as FileMaker sums them.
+  int _modifierBits() {
+    final keys = HardwareKeyboard.instance;
+    return (keys.isShiftPressed ? kModifierShift : 0) |
+        (keys.lockModesEnabled.contains(KeyboardLockMode.capsLock) ? kModifierCapsLock : 0) |
+        (keys.isControlPressed ? kModifierControl : 0) |
+        (keys.isAltPressed ? kModifierAlt : 0) |
+        (keys.isMetaPressed ? kModifierCommand : 0);
+  }
+
   void _onFieldChanged(String colName, String newVal, {LayoutObjectModel? object}) {
     if (object != null) _triggers.post(_trigger('OnObjectModify', objectId: object.id));
     _fieldDebounceTimers[colName]?.cancel();
@@ -1766,7 +1809,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
   // ─── Script triggers of the layout and of its fields (#26) ────────────────
 
   late final ScriptTriggerRuntime _triggers = ScriptTriggerRuntime(
-    perform: (trigger) => _actionRunner().run(trigger),
+    perform: (trigger) => _actionRunner().run(trigger, triggerValues: ScriptTriggerRuntime.currentValues),
     onStopped: (message) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1782,6 +1825,38 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
     final m = mode ?? _mode;
     if (m != OperationalMode.browse && m != OperationalMode.find) return null;
     return widget.layout?.runningTrigger(event, objectId: objectId, mode: m == OperationalMode.find ? 'find' : 'browse');
+  }
+
+  /// The user picked panel [to] of the tab or slide control [obj] (#195).
+  /// OnPanelSwitch runs first, with the panel it is on and the one it goes
+  /// to, and a False result keeps the panel it is on. Without the trigger,
+  /// the panel changes at once.
+  void _panelSwitched(LayoutObjectModel obj, int to) {
+    final from = _selectedPanels[obj.id] ?? obj.defaultPanel;
+    final trigger = _trigger('OnPanelSwitch', objectId: obj.id);
+    if (trigger == null || from == to) {
+      setState(() => _selectedPanels[obj.id] = to);
+      return;
+    }
+    final values = {
+      'TriggerCurrentPanel': _panelValue(obj, from),
+      'TriggerTargetPanel': _panelValue(obj, to),
+    };
+    unawaited(_triggers.fire(trigger, values: values).then((goes) {
+      if (!goes || !mounted) return;
+      setState(() => _selectedPanels[obj.id] = to);
+    }));
+  }
+
+  /// A panel as FileMaker's Get(TriggerCurrentPanel) answers it: its index,
+  /// from 1, and its name, on its own line. A slide control's panels have no
+  /// names, and an index out of range is 0 (as FileMaker answers an invalid
+  /// panel).
+  String _panelValue(LayoutObjectModel obj, int index) {
+    final isTab = obj.type == 'tab_control';
+    if (index < 0 || (isTab && index >= obj.tabs.length)) return '0';
+    final name = index < obj.tabs.length ? obj.tabs[index] : '';
+    return '${index + 1}\n$name';
   }
 
   @override
@@ -2308,6 +2383,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
       _noteRecordShown(again: true);
     }));
     HardwareKeyboard.instance.addHandler(_handleRecordShortcut);
+    HardwareKeyboard.instance.addHandler(_handleLayoutKeystroke);
   }
 
   bool _runningLayoutTrigger = false;
@@ -2356,6 +2432,44 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
       return true;
     }
     return false;
+  }
+
+  /// A character key pressed while no field takes it: OnLayoutKeystroke runs
+  /// for it (#195). Flutter answers a key press at once, before the script
+  /// can answer, so a False result cannot stop the key here: the keystroke
+  /// goes ahead, as no field takes it.
+  bool _handleLayoutKeystroke(KeyEvent event) {
+    if (event is! KeyDownEvent || !mounted || widget.mode != OperationalMode.browse) return false;
+    if (_aFieldIsFocused) return false;
+    if (ModalRoute.of(context)?.isCurrent == false) return false; // a dialog is open
+    final character = event.character;
+    if (character == null || character.isEmpty || character.codeUnitAt(0) < 32) return false;
+    final trigger = _trigger('OnLayoutKeystroke');
+    if (trigger == null) return false;
+    final modifiers = _modifierBits();
+    if (!keystrokeActivates(modifiers, macOS: defaultTargetPlatform == TargetPlatform.macOS)) return false;
+    unawaited(_triggers
+        .fireKeystroke(trigger, {'TriggerKeystroke': character, 'TriggerModifierKeys': '$modifiers'})
+        .then((_) {}, onError: (Object _) {}));
+    return false;
+  }
+
+  /// The window size last seen, to tell a resize from the first layout.
+  Size? _lastWindowSize;
+  Timer? _windowResizeTimer;
+
+  /// OnLayoutSizeChange runs in Browse mode once the window has stopped being
+  /// resized (#195): a drag of its edge is one change, not one per pixel.
+  void _noteWindowSize(Size size) {
+    final last = _lastWindowSize;
+    _lastWindowSize = size;
+    if (last == null || last == size) return;
+    _windowResizeTimer?.cancel();
+    _windowResizeTimer = Timer(const Duration(milliseconds: 250), () {
+      if (mounted && widget.mode == OperationalMode.browse) {
+        _triggers.post(_trigger('OnLayoutSizeChange'));
+      }
+    });
   }
 
   @override
@@ -2452,6 +2566,8 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
   void dispose() {
     _externalAccess.removeListener(_onExternalSignedIn);
     HardwareKeyboard.instance.removeHandler(_handleRecordShortcut);
+    HardwareKeyboard.instance.removeHandler(_handleLayoutKeystroke);
+    _windowResizeTimer?.cancel();
     _recordNumberCtrl.dispose();
     _recordNumberFocus.dispose();
     for (final c in _findControllers.values) {
@@ -2787,6 +2903,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
 
   @override
   Widget build(BuildContext context) {
+    _noteWindowSize(MediaQuery.sizeOf(context));
     final hasCustomLayoutForm = widget.layout != null &&
         widget.layout!.objects.isNotEmpty &&
         _viewMode == 'form';
@@ -4602,7 +4719,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
         return LayoutPanelControlView(
           obj: obj,
           selected: _selectedPanels[obj.id] ?? obj.defaultPanel,
-          onSelect: (i) => setState(() => _selectedPanels[obj.id] = i),
+          onSelect: (i) => _panelSwitched(obj, i),
         );
 
       case 'portal':
@@ -4764,6 +4881,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
       controller: ctrl,
       focusNode: fn,
       readOnly: computed,
+      inputFormatters: [TriggerEditRecorder((before) => _valueBeforeEdit[key] = before)],
       maxLines: isMultilineField ? null : 1,
       expands: isMultilineField,
       textAlign: _parseTextAlign(effStyle.textAlign),
@@ -4819,7 +4937,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
                         ? _valueListProblemIcon(listProblem)
                         : calendar,
       ),
-      onChanged: computed ? null : (v) => _onFieldChanged(key, v, object: trigger),
+      onChanged: computed ? null : (v) => _fieldEdited(key, v, trigger, ctrl),
       onEditingComplete: computed
           ? null
           : () {

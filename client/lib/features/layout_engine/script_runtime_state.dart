@@ -215,6 +215,12 @@ class ScriptSessionState {
   /// Active custom menu set recorded by `Install Menu Set`.
   String activeMenuSet = '';
 
+  /// What the trigger that started this script was: `TriggerKeystroke`,
+  /// `TriggerModifierKeys`, `TriggerCurrentPanel` and `TriggerTargetPanel`,
+  /// read by Get(...) in the script and in the scripts it calls. Empty when
+  /// the script was not started by a trigger, as FileMaker answers.
+  Map<String, String> triggerValues = const {};
+
   /// Most recent `Print Setup` configuration.
   Map<String, dynamic> printSettings = <String, dynamic>{};
 

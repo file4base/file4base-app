@@ -531,7 +531,10 @@ class LayoutActionRunner {
     };
   }
 
-  Future<LayoutActionResult> run(ButtonActionModel action) async {
+  /// Runs [action]. [triggerValues] are what the trigger that started it
+  /// was (`TriggerKeystroke` and the like), for the script and the scripts it
+  /// calls to read with Get(...).
+  Future<LayoutActionResult> run(ButtonActionModel action, {Map<String, String> triggerValues = const {}}) async {
     if (action.isPerformScript) {
       if (action.scriptId == null && (action.scriptName == null || action.scriptName!.isEmpty)) {
         return const LayoutActionResult.stopped('This button has no script selected.');
@@ -540,7 +543,13 @@ class LayoutActionRunner {
       if (parameter == null) {
         return const LayoutActionResult.stopped('Cannot evaluate the script parameter.');
       }
-      return _performScript(id: action.scriptId, name: action.scriptName, depth: 0, parameter: parameter);
+      return _performScript(
+        id: action.scriptId,
+        name: action.scriptName,
+        depth: 0,
+        parameter: parameter,
+        session: triggerValues.isEmpty ? null : (ScriptSessionState()..triggerValues = triggerValues),
+      );
     }
     final step = action.stepType;
     if (step == null) return const LayoutActionResult.stopped('This button has no step selected.');
@@ -2633,6 +2642,10 @@ class LayoutActionRunner {
     'RecordNumber',
     'TotalRecordCount',
     'AccountName',
+    'TriggerKeystroke',
+    'TriggerModifierKeys',
+    'TriggerCurrentPanel',
+    'TriggerTargetPanel',
   ];
 
   /// [formula] evaluated by the server with the script's variables and the
@@ -2825,6 +2838,15 @@ class LayoutActionRunner {
           return (ext?.actionCurrentRecordNumber ?? 0).toString();
         case 'totalrecordcount':
           return (ext?.actionTotalRecordCount ?? 0).toString();
+        // What the trigger that started the script was (#195); empty outside one.
+        case 'triggerkeystroke':
+          return session.triggerValues['TriggerKeystroke'] ?? '';
+        case 'triggermodifierkeys':
+          return session.triggerValues['TriggerModifierKeys'] ?? '';
+        case 'triggercurrentpanel':
+          return session.triggerValues['TriggerCurrentPanel'] ?? '';
+        case 'triggertargetpanel':
+          return session.triggerValues['TriggerTargetPanel'] ?? '';
         case 'accountname':
           final acc = host.actionResolveText('{{AccountName}}');
           return acc == '{{AccountName}}' ? '' : acc;
