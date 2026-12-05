@@ -41,12 +41,20 @@ const (
 	// KindDataAPI is a FileMaker Data API session (#208), opened by
 	// POST /fmi/data/{version}/databases/{database}/sessions.
 	KindDataAPI
+	// KindConsole is a session of the server console (#200), opened by
+	// POST /api/v1/server/auth/login with a server account that holds a
+	// server role. It has no database and no row in any database, and is
+	// accepted only on /api/v1/server.
+	KindConsole
 )
 
 // String names the kind as Server Tools lists it.
 func (k Kind) String() string {
-	if k == KindDataAPI {
+	switch k {
+	case KindDataAPI:
 		return "data_api"
+	case KindConsole:
+		return "console"
 	}
 	return "client"
 }
@@ -255,6 +263,55 @@ func (s *Store) CreateDataAPI(userID, username, role, database, name, stamp stri
 	sess.DataAPIName = name
 	s.sessions[digest(token)] = sess
 	return token, *sess, nil
+}
+
+// CreateConsole registers a console session (#200) of a server account and
+// returns its bearer token. It has no database, carries no role and is never
+// part of a session group; Get, Member and Root do not see it. The
+// middleware reads the account's roles from the control store on every
+// request, and refuses the session once the account's stamp has changed.
+func (s *Store) CreateConsole(accountID, name, stamp string) (string, Session, error) {
+	token, err := newToken()
+	if err != nil {
+		return "", Session{}, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := s.now()
+	s.pruneLocked(now)
+
+	sess := s.newSessionLocked(now, KindConsole, accountID, name, "", "", stamp, false)
+	sess.ServerAccount = accountID
+	s.sessions[digest(token)] = sess
+	return token, *sess, nil
+}
+
+// Console returns the console session for a token and extends its idle
+// lifetime. An expired session is dropped, never renewed. A client or Data
+// API token is not a console session: Console refuses it.
+func (s *Store) Console(token string) (Session, bool) {
+	if token == "" {
+		return Session{}, false
+	}
+	key := digest(token)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	sess, ok := s.sessions[key]
+	if !ok || sess.Kind != KindConsole {
+		return Session{}, false
+	}
+	now := s.now()
+	if !now.Before(sess.ExpiresAt) {
+		s.deleteLocked(key)
+		return Session{}, false
+	}
+	sess.LastSeenAt = now
+	sess.ExpiresAt = now.Add(s.ttl)
+	return *sess, true
 }
 
 // RevokeDataAPI ends a live Data API session signed in under name, in one

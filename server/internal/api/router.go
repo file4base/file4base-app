@@ -40,10 +40,12 @@ type Options struct {
 	// super-owner can exist without another one to grant it. A super-owner has
 	// full, server-wide control regardless of AdminDatabase.
 	SuperOwnerSeed []string
-	// SetupCode (FILE4BASE_SETUP_CODE) lets the operator create a database
-	// that AdminDatabase or SuperOwnerSeed reserves without being a
-	// super-owner (#236). Empty: a random code is printed in the log at
-	// startup while such a database does not exist.
+	// SetupCode (FILE4BASE_SETUP_CODE) is the code that creates the first
+	// administrator at the console's setup page while the server has none
+	// (#200), and lets the operator create a database that AdminDatabase or
+	// SuperOwnerSeed reserves without being a super-owner (#236). Empty: a
+	// random code is printed in the log at startup while the server is not
+	// set up or such a database does not exist.
 	SetupCode string
 	// BackupsDir is where Server Tools keeps backup snapshots
 	// (default ./data/backups).
@@ -129,7 +131,8 @@ func dataAPIMethods(dataAPI http.Handler) func(http.Handler) http.Handler {
 // chi does not know (dataAPIMethods) when it is on.
 //
 // Routes fall into two groups:
-//   - public: sign-in and the database selector used before sign-in;
+//   - public: sign-in, the database selector used before sign-in, and the
+//     console's first-run setup and sign-in;
 //   - protected: everything else, which requires a valid session and always
 //     runs against the database that session signed in to.
 func Mount(r chi.Router, dbMgr *dbal.MultiDatabaseManager, sessions *auth.Store, opts Options) http.Handler {
@@ -182,11 +185,17 @@ func Mount(r chi.Router, dbMgr *dbal.MultiDatabaseManager, sessions *auth.Store,
 	})
 	solutionHandler.throttle = throttle
 	solutionHandler.clientIP = ipResolver
-	solutionHandler.bootstrap = newBootstrapReservation(opts.AdminDatabase, opts.SuperOwnerSeed, opts.SetupCode)
+	// One setup code for the console's first run (#200) and the reserved
+	// bootstrap databases (#236).
+	setup := newSetupCode(opts.SetupCode)
+	setup.limit(throttle, ipResolver)
+	solutionHandler.bootstrap = newBootstrapReservation(opts.AdminDatabase, opts.SuperOwnerSeed, setup)
 	solutionHandler.bootstrap.logStartup(dbMgr)
+	setup.logStartup(controlStore)
 	serverAdminHandler := NewServerAdminHandler(dbMgr, sessions, controlStore, opts.Version)
 	serverAdminHandler.ConfigureAccess(opts.AdminDatabase, opts.BackupsDir)
 	serverAdminHandler.ConfigureTLS(opts.TLSDir)
+	serverAdminHandler.configureConsole(setup, throttle, ipResolver)
 	if opts.MailSender != nil {
 		serverAdminHandler.mailSender = opts.MailSender
 	}
@@ -203,6 +212,9 @@ func Mount(r chi.Router, dbMgr *dbal.MultiDatabaseManager, sessions *auth.Store,
 	// end of a cross-solution transfer is authorized by its own session
 	// token, never by the session this request was made with (#96).
 	transferHandler := NewTransferHandler(dbMgr, sessions)
+
+	// The server console's pages (#200); its API is /api/v1/server.
+	registerConsolePages(r)
 
 	r.Get("/api/v1/crypto/handshake", crypto.HandshakeHandler(opts.ChannelSecret))
 	// The change-notification WebSocket authenticates with its first message,

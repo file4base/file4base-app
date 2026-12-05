@@ -55,3 +55,32 @@ func TestLoginThrottle(t *testing.T) {
 		t.Fatal("a disabled throttle allows everything")
 	}
 }
+
+// After an expired lockout, the sign-in throttle keeps its count (one more
+// failure locks the key again); a throttle made by Like starts a new one.
+func TestLoginThrottle_AfterLockout(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	signIn := NewLoginThrottle(3, time.Minute, 5*time.Minute)
+	signIn.nowFn = func() time.Time { return now }
+	setup := signIn.Like(1)
+	for _, th := range []*LoginThrottle{signIn, setup} {
+		for i := 0; i < 3; i++ {
+			th.Fail("k")
+		}
+		if ok, _ := th.Allow("k"); ok {
+			t.Fatal("locked out after 3 failures")
+		}
+	}
+	now = now.Add(5*time.Minute + time.Second)
+	if locked, _ := signIn.Fail("k"); !locked {
+		t.Fatal("the sign-in throttle locks again at the first failure after a lockout")
+	}
+	for i := 0; i < 2; i++ {
+		if locked, _ := setup.Fail("k"); locked {
+			t.Fatalf("failure %d after the lockout: a Like throttle starts a new count", i+1)
+		}
+	}
+	if locked, _ := setup.Fail("k"); !locked {
+		t.Fatal("a new count locks out at the maximum again")
+	}
+}
