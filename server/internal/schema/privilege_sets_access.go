@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
 )
 
 // errNoPrivilegeSet is returned for an account that has no privilege set. Every
@@ -13,15 +12,13 @@ import (
 // has run (see ensurePrivilegeSets).
 var errNoPrivilegeSet = errors.New("account has no privilege set")
 
-// The answers in this file are the access an account's privilege set gives
-// (privilege_sets.md 3.1 and 3.2). Until API 5.2 writes permissions to the sets,
-// the rows stay the source of TableAccess and LayoutAccess. The set answers run
-// beside them as a shadow: a difference is logged, and nothing is returned
-// from the set.
+// The answers in this file come from the account's privilege set (privilege_sets.md 3.1, 3.2 and
+// 5.2). The rows that predate sets are no longer read for access: the row routes
+// keep the set in step with them (C1), and the set answers.
 
-// SetTableAccess is the table access the account's privilege set gives: the
+// TableAccess is the table access the account's privilege set gives: the
 // table override, else the set's records_default.
-func (s *Service) SetTableAccess(ctx context.Context, userID, tableName string) (string, error) {
+func (s *Service) TableAccess(ctx context.Context, userID, tableName string) (string, error) {
 	if IsServerAccountMirror(userID) {
 		return mirrorAccess(ctx, userID), nil
 	}
@@ -33,11 +30,11 @@ func (s *Service) SetTableAccess(ctx context.Context, userID, tableName string) 
 	return st.tableLevel(ctx, setID, tableName)
 }
 
-// SetLayoutAccess is the layout access the account's privilege set gives, in
+// LayoutAccess is the layout access the account's privilege set gives, in
 // the terms LayoutAccess uses: no_access is none; otherwise the records the
 // layout gives (view only, or modifiable) decide read-only or read-write. A
 // layout's design is not part of LayoutAccess.
-func (s *Service) SetLayoutAccess(ctx context.Context, userID, layoutID string) (string, error) {
+func (s *Service) LayoutAccess(ctx context.Context, userID, layoutID string) (string, error) {
 	if IsServerAccountMirror(userID) {
 		return mirrorAccess(ctx, userID), nil
 	}
@@ -133,32 +130,102 @@ func (st privilegeSetStore) layoutLevel(ctx context.Context, setID, layoutID str
 	return AccessNone, nil
 }
 
-// shadowTableAccess compares the row answer with the set's and logs a difference.
-func (s *Service) shadowTableAccess(ctx context.Context, userID, tableName, rowLevel string) {
+// TableRights are the record privileges an account has on a table it may read
+// and write: create, edit and delete. A table override gives its own; without
+// one, records_default gives all three when it is read-write. [Full Access]
+// gives all three on every table.
+func (s *Service) TableRights(ctx context.Context, userID, tableName string) (create, edit, del bool, err error) {
 	if IsServerAccountMirror(userID) {
-		return
+		return true, true, true, nil
 	}
-	setLevel, err := s.SetTableAccess(ctx, userID, tableName)
+	st := s.privilegeSetStore()
+	setID, err := st.accountSetID(ctx, userID)
 	if err != nil {
-		log.Printf("privilege set shadow: table access of account %s on %s not resolved: %v", userID, tableName, err)
-		return
+		return false, false, false, err
 	}
-	if setLevel != rowLevel {
-		log.Printf("privilege set shadow: table access of account %s on %s differs: rows %s, set %s", userID, tableName, rowLevel, setLevel)
+	var fullAccess bool
+	var recordsDefault string
+	if err := st.queryRow(ctx, `SELECT full_access, records_default FROM sys_privilege_sets WHERE id = ?`, setID).
+		Scan(&fullAccess, &recordsDefault); err != nil {
+		return false, false, false, fmt.Errorf("failed reading privilege set: %w", err)
 	}
+	if fullAccess {
+		return true, true, true, nil
+	}
+	var tableID string
+	err = st.queryRow(ctx, `SELECT id FROM sys_tables WHERE LOWER(name) = LOWER(?)`, tableName).Scan(&tableID)
+	if errors.Is(err, sql.ErrNoRows) {
+		all := recordsDefault == "read_write"
+		return all, all, all, nil
+	}
+	if err != nil {
+		return false, false, false, fmt.Errorf("failed reading table: %w", err)
+	}
+	var editAccess, deleteAccess string
+	var createAccess bool
+	err = st.queryRow(ctx, `SELECT edit_access, delete_access, create_access FROM sys_privilege_set_tables
+		WHERE set_id = ? AND table_id = ?`, setID, tableID).Scan(&editAccess, &deleteAccess, &createAccess)
+	if errors.Is(err, sql.ErrNoRows) {
+		all := recordsDefault == "read_write"
+		return all, all, all, nil
+	}
+	if err != nil {
+		return false, false, false, fmt.Errorf("failed reading table override: %w", err)
+	}
+	return createAccess, editAccess == "yes", deleteAccess == "yes", nil
 }
 
-// shadowLayoutAccess is shadowTableAccess for a layout.
-func (s *Service) shadowLayoutAccess(ctx context.Context, userID, layoutID, rowLevel string) {
+// AccountCapabilities lists the capabilities an account holds (5.2): those its
+// privilege set gives. An owner holds all of them, whatever its set says, as
+// the role always has.
+func (s *Service) AccountCapabilities(ctx context.Context, userID string) ([]string, error) {
+	out := []string{}
 	if IsServerAccountMirror(userID) {
-		return
+		return out, nil
 	}
-	setLevel, err := s.SetLayoutAccess(ctx, userID, layoutID)
+	st := s.privilegeSetStore()
+	var role string
+	if err := st.queryRow(ctx, `SELECT role FROM sys_users WHERE id = ?`, userID).Scan(&role); err != nil {
+		return nil, fmt.Errorf("failed reading account: %w", err)
+	}
+	if role == roleOwner {
+		return append(out, Capabilities()...), nil
+	}
+	setID, err := st.accountSetID(ctx, userID)
 	if err != nil {
-		log.Printf("privilege set shadow: layout access of account %s on layout %s not resolved: %v", userID, layoutID, err)
-		return
+		return nil, err
 	}
-	if setLevel != rowLevel {
-		log.Printf("privilege set shadow: layout access of account %s on layout %s differs: rows %s, set %s", userID, layoutID, rowLevel, setLevel)
+	var export, imports, rest bool
+	if err := st.queryRow(ctx, `SELECT bulk_export, bulk_import, fmrest FROM sys_privilege_sets WHERE id = ?`, setID).
+		Scan(&export, &imports, &rest); err != nil {
+		return nil, fmt.Errorf("failed reading privilege set: %w", err)
 	}
+	if export {
+		out = append(out, CapabilityBulkExport)
+	}
+	if imports {
+		out = append(out, CapabilityBulkImport)
+	}
+	if rest {
+		out = append(out, CapabilityFMRest)
+	}
+	return out, nil
+}
+
+// AccountAllows reports whether an account holds a capability through its
+// privilege set (AccountCapabilities).
+func (s *Service) AccountAllows(ctx context.Context, userID, capability string) (bool, error) {
+	if !isCapability(capability) {
+		return false, fmt.Errorf("%w: %s", ErrUnknownCapability, capability)
+	}
+	held, err := s.AccountCapabilities(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	for _, c := range held {
+		if c == capability {
+			return true, nil
+		}
+	}
+	return false, nil
 }

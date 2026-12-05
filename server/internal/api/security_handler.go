@@ -447,10 +447,10 @@ func (h *SecurityHandler) Login(w http.ResponseWriter, r *http.Request) {
 	clientIP, webContainer, userAgent := extractClientSessionMeta(r, h.clientIP)
 	h.sessions.TouchMeta(token, clientIP, webContainer, userAgent)
 
-	// The capabilities of the account's role travel with the sign-in so a
-	// client can tell a user what they may do before they try it. They are
-	// a courtesy: the server enforces them on every call (#39).
-	capabilities, err := svc.CapabilitiesOf(r.Context(), user.Role)
+	// The capabilities of the account's privilege set (5.2) travel with the
+	// sign-in so a client can tell a user what they may do before they try
+	// it. They are a courtesy: the server enforces them on every call (#39).
+	capabilities, err := svc.AccountCapabilities(r.Context(), user.ID)
 	if err != nil {
 		telemetry.WriteInternalError(w, r, errors.New("failed reading role privileges"))
 		return
@@ -501,7 +501,7 @@ func (h *SecurityHandler) CurrentSession(w http.ResponseWriter, r *http.Request)
 	var capabilities []string
 	if sess.ServerAccount != "" {
 		capabilities = serverGrantCapabilities(sess.Grant)
-	} else if capabilities, err = svc.CapabilitiesOf(r.Context(), sess.Role); err != nil {
+	} else if capabilities, err = svc.AccountCapabilities(r.Context(), sess.UserID); err != nil {
 		telemetry.WriteInternalError(w, r, err)
 		return
 	}
