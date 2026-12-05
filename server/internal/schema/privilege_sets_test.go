@@ -74,6 +74,13 @@ func queryString(t *testing.T, driver dbal.DatabaseDriver, q string, args ...any
 	return s
 }
 
+// tableGrant is the table access a row gives an account, with the explicit
+// permission when it is read-write (nil when there is none).
+type tableGrant struct {
+	level string
+	tp    *schema.UserTablePermission
+}
+
 // rights are the record privileges a table gives: the spec's view, edit and
 // delete, and create.
 type rights struct {
@@ -232,13 +239,51 @@ func TestPrivilegeSetsUpgradeKeepsEveryAccountsAccess(t *testing.T) {
 			_, _ = driver.DB().ExecContext(context.Background(), bindFor(driver, `DELETE FROM sys_users WHERE id = ?`), id)
 		}
 	})
+	// The rows the test grants, as they stand today: the sets must answer what
+	// they say.
+	tableRows := map[string]map[string]tableGrant{}
+	layoutRows := map[string]map[string]string{}
 	grantTable := func(user, table, level string, create, edit, del bool) {
 		execSQL(t, driver, `INSERT INTO sys_table_permissions (id, user_id, table_name, access_level, can_create, can_edit, can_delete, can_modify_schema, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, FALSE, ?)`, uuid.NewString(), user, table, level, create, edit, del, time.Now().UTC())
+		if tableRows[user] == nil {
+			tableRows[user] = map[string]tableGrant{}
+		}
+		tg := tableGrant{level: level}
+		if level == schema.AccessReadWrite {
+			tg.tp = &schema.UserTablePermission{CanCreate: create, CanEdit: edit, CanDelete: del}
+		}
+		tableRows[user][table] = tg
 	}
 	grantLayout := func(user, layout, level string) {
 		execSQL(t, driver, `INSERT INTO sys_user_permissions (id, user_id, layout_id, access_level, created_at) VALUES (?, ?, ?, ?, ?)`,
 			uuid.NewString(), user, layout, level, time.Now().UTC())
+		if layoutRows[user] == nil {
+			layoutRows[user] = map[string]string{}
+		}
+		layoutRows[user][layout] = level
+	}
+	// wantTable is the table access the rows give: the table row, else the
+	// layout row on the table (no row is read-write). A read-write row with no
+	// right is read-only.
+	wantTable := func(user, table, layout string) tableGrant {
+		if g, ok := tableRows[user][table]; ok {
+			if g.tp != nil && !g.tp.CanCreate && !g.tp.CanEdit && !g.tp.CanDelete {
+				return tableGrant{level: schema.AccessReadOnly}
+			}
+			return g
+		}
+		if l, ok := layoutRows[user][layout]; ok {
+			return tableGrant{level: l}
+		}
+		return tableGrant{level: schema.AccessReadWrite}
+	}
+	// wantLayout is the layout access the rows give: the row, else read-write.
+	wantLayout := func(user, layout string) string {
+		if l, ok := layoutRows[user][layout]; ok {
+			return l
+		}
+		return schema.AccessReadWrite
 	}
 
 	newAccount("plain", "user")
@@ -283,23 +328,20 @@ func TestPrivilegeSetsUpgradeKeepsEveryAccountsAccess(t *testing.T) {
 	require.Equal(t, "[Full Access]", nameOf(setOf(accounts["owner"])))
 
 	for label, user := range accounts {
-		for _, table := range []struct{ name, id string }{{staffName, staff.ID}, {ordersName, orders.ID}} {
+		for _, table := range []struct{ name, id, layout string }{
+			{staffName, staff.ID, staffLayout.ID}, {ordersName, orders.ID, ordersLayout.ID},
+		} {
+			want := wantTable(user, table.name, table.layout)
 			level, err := svc.TableAccess(ctx, user, table.name)
 			require.NoError(t, err)
-			tp, err := svc.TablePermissionFor(ctx, user, table.name)
-			require.NoError(t, err)
-			require.Equal(t, expectedRights(level, tp), setRights(t, driver, setOf(user), table.id),
-				"%s on %s (today %s)", label, table.name, level)
-			setLevel, err := svc.SetTableAccess(ctx, user, table.name)
-			require.NoError(t, err)
-			require.Equal(t, level, setLevel, "%s on %s: the set's table access (today %s)", label, table.name, level)
+			require.Equal(t, want.level, level, "%s on %s: the set's table access", label, table.name)
+			require.Equal(t, expectedRights(want.level, want.tp), setRights(t, driver, setOf(user), table.id),
+				"%s on %s (today %s)", label, table.name, want.level)
 		}
 		for _, layout := range []string{staffLayout.ID, ordersLayout.ID} {
 			level, err := svc.LayoutAccess(ctx, user, layout)
 			require.NoError(t, err)
-			setLayout, err := svc.SetLayoutAccess(ctx, user, layout)
-			require.NoError(t, err)
-			require.Equal(t, level, setLayout, "%s on layout %s: the set's layout access (today %s)", label, layout, level)
+			require.Equal(t, wantLayout(user, layout), level, "%s on layout %s: the set's layout access", label, layout)
 			want, got := expectedLayoutAccess(level), setLayoutAccess(t, driver, setOf(user), layout)
 			if want.layout != "" {
 				require.Equal(t, want.layout, got.layout, "%s on layout %s (today %s)", label, layout, level)
@@ -320,15 +362,15 @@ func TestPrivilegeSetsUpgradeKeepsEveryAccountsAccess(t *testing.T) {
 	}
 	require.Equal(t, setCount, queryString(t, driver, `SELECT COUNT(*) FROM sys_privilege_sets`))
 
-	// A row written outside the API changes TableAccess and not the set; the
-	// routes that write rows keep the set in step (TestPrivilegeSetsFollowTheRowWrites).
+	// A row written outside the API changes neither the set nor the access the
+	// set gives: the set answers, and the routes that write rows keep it in step
+	// (TestPrivilegeSetsFollowTheRowWrites).
+	setBefore := setOf(accounts["plain"])
 	grantTable(accounts["plain"], staffName, "read_only", false, false, false)
-	rowLevel, err := svc.TableAccess(ctx, accounts["plain"], staffName)
+	level, err := svc.TableAccess(ctx, accounts["plain"], staffName)
 	require.NoError(t, err)
-	setLevel, err := svc.SetTableAccess(ctx, accounts["plain"], staffName)
-	require.NoError(t, err)
-	require.Equal(t, schema.AccessReadOnly, rowLevel)
-	require.Equal(t, schema.AccessReadWrite, setLevel)
+	require.Equal(t, schema.AccessReadWrite, level)
+	require.Equal(t, setBefore, setOf(accounts["plain"]))
 }
 
 // TestPrivilegeSetsFollowTheRowWrites checks that the rows the existing routes
@@ -372,18 +414,14 @@ func TestPrivilegeSetsFollowTheRowWrites(t *testing.T) {
 	setCount := func() string {
 		return queryString(t, driver, `SELECT COUNT(*) FROM sys_privilege_sets`)
 	}
-	sameAnswers := func(label, user string) {
+	sameAnswers := func(label, user, wantTable, wantLayout string) {
 		t.Helper()
-		rowTable, err := svc.TableAccess(ctx, user, tableName)
+		table, err := svc.TableAccess(ctx, user, tableName)
 		require.NoError(t, err)
-		setTable, err := svc.SetTableAccess(ctx, user, tableName)
+		require.Equal(t, wantTable, table, "%s: table", label)
+		lay, err := svc.LayoutAccess(ctx, user, layout.ID)
 		require.NoError(t, err)
-		require.Equal(t, rowTable, setTable, "%s: table", label)
-		rowLayout, err := svc.LayoutAccess(ctx, user, layout.ID)
-		require.NoError(t, err)
-		setLayout, err := svc.SetLayoutAccess(ctx, user, layout.ID)
-		require.NoError(t, err)
-		require.Equal(t, rowLayout, setLayout, "%s: layout", label)
+		require.Equal(t, wantLayout, lay, "%s: layout", label)
 	}
 
 	require.Equal(t, setOf(a), setOf(b), "accounts with no rows share a set")
@@ -396,25 +434,22 @@ func TestPrivilegeSetsFollowTheRowWrites(t *testing.T) {
 	require.NoError(t, svc.SetUserPermissions(ctx, a, []schema.UserLayoutPermission{
 		{LayoutID: layout.ID, AccessLevel: schema.AccessNone},
 	}))
-	sameAnswers("A with rows", a)
+	sameAnswers("A with rows", a, schema.AccessReadOnly, schema.AccessNone)
 	require.NotEqual(t, setOf(a), setOf(b))
-	bTable, err := svc.SetTableAccess(ctx, b, tableName)
-	require.NoError(t, err)
-	require.Equal(t, schema.AccessReadWrite, bTable, "B keeps the answer of its set")
-	sameAnswers("B beside A", b)
+	sameAnswers("B beside A", b, schema.AccessReadWrite, schema.AccessReadWrite)
 
 	// Without rows A has its role's set again, and the set it had is gone.
 	require.NoError(t, svc.SetUserTablePermissions(ctx, a, nil))
 	require.NoError(t, svc.SetUserPermissions(ctx, a, nil))
 	require.Equal(t, setOf(b), setOf(a))
 	require.Equal(t, sets, setCount())
-	sameAnswers("A without rows", a)
+	sameAnswers("A without rows", a, schema.AccessReadWrite, schema.AccessReadWrite)
 
 	// C has a row and is promoted: the row keeps its answer under the new role.
 	require.NoError(t, svc.SetUserTablePermissions(ctx, c, []schema.UserTablePermission{
 		{TableName: tableName, AccessLevel: schema.AccessReadOnly},
 	}))
 	require.NoError(t, svc.UpdateUser(ctx, c, "", "admin"))
-	sameAnswers("C promoted to admin", c)
+	sameAnswers("C promoted to admin", c, schema.AccessReadOnly, schema.AccessReadWrite)
 	require.True(t, strings.HasPrefix(queryString(t, driver, `SELECT name FROM sys_privilege_sets WHERE id = ?`, setOf(c)), "Administrators"))
 }

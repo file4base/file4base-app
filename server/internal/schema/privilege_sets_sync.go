@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
+	"time"
 )
 
 // syncAccountSet points an account at the set its rows give (privilege_sets.md
@@ -95,4 +97,82 @@ func (st privilegeSetStore) deleteIfUnused(ctx context.Context, setID string) er
 	return st.exec(ctx, `DELETE FROM sys_privilege_sets WHERE id = ? AND builtin = '' AND name NOT IN (?, ?)
 		AND NOT EXISTS (SELECT 1 FROM sys_users WHERE privilege_set_id = ?)`,
 		setID, privilegeSetAdministrators, privilegeSetUsers, setID)
+}
+
+// roleSetBase is the name of the sets 5.1 made for a role's accounts. The
+// owner's sets are not synced: an owner holds every capability whatever its
+// set says.
+func roleSetBase(role string) string {
+	switch role {
+	case roleAdmin:
+		return privilegeSetAdministrators
+	case roleUser:
+		return privilegeSetUsers
+	}
+	return ""
+}
+
+// isConvertedSetName reports whether name is the base name of a role's
+// converted sets, or that name with a number, as nextSetName gives them.
+func isConvertedSetName(name, base string) bool {
+	if name == base {
+		return true
+	}
+	rest, ok := strings.CutPrefix(name, base+" ")
+	if !ok || rest == "" {
+		return false
+	}
+	for _, r := range rest {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// syncRoleSets gives the converted sets of a role the role's capabilities (5.2),
+// so that the sets answer what the role's privileges say after a write of
+// SetRolePrivileges. It runs in the transaction of that write. Only the sets
+// whose capabilities differ are written, and each write counts as a change (3.3).
+func (st privilegeSetStore) syncRoleSets(ctx context.Context, role string, now time.Time) error {
+	base := roleSetBase(role)
+	if base == "" {
+		return nil
+	}
+	caps, err := st.rolePrivileges(ctx, role)
+	if err != nil {
+		return err
+	}
+	type convertedSet struct {
+		id, name                 string
+		export, imports, restAPI bool
+	}
+	var sets []convertedSet
+	err = st.eachRow(ctx, `SELECT id, name, bulk_export, bulk_import, fmrest FROM sys_privilege_sets`,
+		func(rows *sql.Rows) error {
+			var c convertedSet
+			if err := rows.Scan(&c.id, &c.name, &c.export, &c.imports, &c.restAPI); err != nil {
+				return fmt.Errorf("failed reading privilege sets: %w", err)
+			}
+			if isConvertedSetName(c.name, base) {
+				sets = append(sets, c)
+			}
+			return nil
+		})
+	if err != nil {
+		return err
+	}
+	for _, c := range sets {
+		if c.export == caps.bulkExport && c.imports == caps.bulkImport && c.restAPI == caps.fmrest {
+			continue
+		}
+		if err := st.exec(ctx, `UPDATE sys_privilege_sets SET bulk_export = ?, bulk_import = ?, fmrest = ?
+			WHERE id = ?`, caps.bulkExport, caps.bulkImport, caps.fmrest, c.id); err != nil {
+			return fmt.Errorf("failed updating privilege set %s: %w", c.name, err)
+		}
+		if err := st.bumpRevision(ctx, c.id, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
