@@ -29,7 +29,9 @@ FROM alpine:3.20
 LABEL org.opencontainers.image.documentation="Third-party license notices: /usr/share/doc/file4base/THIRD_PARTY_NOTICES"
 
 WORKDIR /app
-RUN apk --no-cache add ca-certificates tzdata curl && mkdir -p /app/data
+# The engine's dump tools for engine-backup: pg_dumpall for the PostgreSQL 16
+# server the compose stack runs, and mariadb-dump for MariaDB.
+RUN apk --no-cache add ca-certificates tzdata curl postgresql16-client mariadb-client && mkdir -p /app/data
 
 COPY --from=builder /app/server /app/server
 COPY --from=builder /app/THIRD_PARTY_NOTICES /usr/share/doc/file4base/THIRD_PARTY_NOTICES

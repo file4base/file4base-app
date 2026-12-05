@@ -259,6 +259,9 @@ func envBytes(name string, def int64) int64 {
 }
 
 func main() {
+	if runEngineTool(os.Args[1:]) {
+		return
+	}
 	// The host's recovery commands (reset-password, create-admin) run and
 	// exit without starting the server.
 	if isAdminCommand(os.Args[1:]) {

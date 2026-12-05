@@ -216,6 +216,84 @@ only `docker compose down -v` or `docker volume rm` delete it.
 ./scripts/backup_postgres.sh restore backups/<file>.sql.gz
 ```
 
+#### Whole-server dump with the engine's own tools
+`engine-backup` writes one gzip file with every database and every role
+(PostgreSQL) or account (MariaDB) on the server. It uses the engine's own dump
+tool: `pg_dumpall --clean --if-exists`, or
+`mariadb-dump --all-databases --single-transaction --routines --events --triggers`.
+It works on both stacks. The file is written under a `.partial` name, renamed
+only when the dump has finished, and created with mode `0600`. The command
+refuses to overwrite an existing file.
+
+```bash
+# 1. Create the dump inside the API container (replace <name>, for example file4base-2026-12-02)
+docker exec file4base-api /app/server engine-backup /app/data/backups/<name>.sql.gz
+
+# 2. Copy it out of the container (the target folder must exist)
+mkdir -p backups
+docker cp file4base-api:/app/data/backups/<name>.sql.gz ./backups/
+
+# 3. Delete the copy that is left on the server
+docker exec file4base-api rm /app/data/backups/<name>.sql.gz
+```
+
+With `docker-compose.yml`, `/app/data/backups` is bind-mounted to
+`./data/backups`, so the dump also appears there; step 3 removes it from that
+folder too. The MariaDB stack has no such mount, so steps 2 and 3 are the only
+way to get the file out of the container.
+
+**What the dump contains:** every database, every table, routines, events and
+triggers, and every PostgreSQL role or MariaDB account with its privileges.
+Accounts come with their password hashes. The MariaDB 10.11 client writes a
+sandbox comment that MariaDB 11 cannot read; the tool drops that line so the dump
+restores on the current image.
+
+**What it does not contain:**
+- The control store, `file4base_control.db` in `/app/data`: server accounts,
+  grants, schedules, mail profiles, projects and permission tables. It is a
+  SQLite file, not part of the database engine, so the dump does not include it.
+  Copying it is a manual step for now, with the API stopped.
+- The TLS files in `/app/data/tls`.
+- Your `.env` file.
+- The per-solution backups made from the app (`.f4b.json`, `BackupsDir`).
+
+**What to keep, and where:**
+- **The dump file**, in at least one place outside the server. It holds your data
+  and the password hashes of every account.
+- **Your `.env` from the same install.** A restore brings back the database
+  accounts and their passwords as they were when the dump was made, so the
+  passwords in `.env` must match them.
+- **The control-store file**, copied separately (see above) until the dump covers it.
+- **`FILE4BASE_BACKUP_KEY` (planned, not implemented yet).** When the control
+  store joins the dump, it will be encrypted with this key. Keep the key outside
+  the server and apart from the dump file: without it, the control-store part
+  cannot be restored. Nothing needs to be set until that change ships.
+
+**Restore**
+
+PostgreSQL: place the file in `backups/` and run the script. It asks for
+confirmation and stops the API while it restores:
+
+```bash
+./scripts/backup_postgres.sh restore backups/<name>.sql.gz
+```
+
+MariaDB: stop the API, load the dump into the server, start the API again:
+
+```bash
+docker compose -f docker-compose.mariadb.yml stop api
+gunzip -c backups/<name>.sql.gz | docker exec -i file4base-mariadb sh -c 'exec mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"'
+docker compose -f docker-compose.mariadb.yml start api
+```
+
+The password is read inside the container from `MARIADB_ROOT_PASSWORD`, so it
+never appears in the host's command line. Because the dump includes accounts, a
+restore also resets the database passwords to those in effect at dump time. If
+`MARIADB_PASSWORD` or `MARIADB_ROOT_PASSWORD` changed after the dump, set them
+again with `ALTER USER` after the restore, and keep `.env` matching.
+
+`scripts/backup_postgres.sh` stays in place for now; this change does not replace it.
+
 #### MariaDB instead of PostgreSQL
 `docker-compose.mariadb.yml` is the same stack on MariaDB 11: the API runs with
 `DB_ENGINE=mariadb` and a MySQL-format DSN, and `deploy/mariadb/init.sql` grants
