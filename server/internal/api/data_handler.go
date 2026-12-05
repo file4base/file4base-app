@@ -111,7 +111,7 @@ var allPrivileges = RecordPrivileges{Read: true, Create: true, Edit: true, Delet
 
 // recordPrivileges works out a non-administrator's privileges on a table:
 // the access level of the table, and, when it is read-write, the record
-// privileges its explicit permission row grants.
+// privileges its privilege set gives (TableRights).
 func recordPrivileges(ctx context.Context, svc *schema.Service, userID, table string) (RecordPrivileges, error) {
 	level, err := svc.TableAccess(ctx, userID, table)
 	if err != nil {
@@ -124,14 +124,11 @@ func recordPrivileges(ctx context.Context, svc *schema.Service, userID, table st
 	default:
 		return RecordPrivileges{Read: true}, nil
 	}
-	tp, err := svc.TablePermissionFor(ctx, userID, table)
+	create, edit, del, err := svc.TableRights(ctx, userID, table)
 	if err != nil {
 		return RecordPrivileges{}, err
 	}
-	if tp == nil {
-		return allPrivileges, nil
-	}
-	return RecordPrivileges{Read: true, Create: tp.CanCreate, Edit: tp.CanEdit, Delete: tp.CanDelete}, nil
+	return RecordPrivileges{Read: true, Create: create, Edit: edit, Delete: del}, nil
 }
 
 // sessionPrivileges are a session's privileges on a table of its solution.

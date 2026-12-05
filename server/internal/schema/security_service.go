@@ -336,40 +336,6 @@ func (s *Service) countActiveOwners(ctx context.Context) int {
 	return count
 }
 
-// LayoutAccess returns the access level a user holds on a layout.
-// A layout without an explicit permission row defaults to read_write.
-func (s *Service) LayoutAccess(ctx context.Context, userID, layoutID string) (string, error) {
-	level, err := s.layoutAccessFromRows(ctx, userID, layoutID)
-	if err != nil {
-		return level, err
-	}
-	s.shadowLayoutAccess(ctx, userID, layoutID, level)
-	return level, nil
-}
-
-// layoutAccessFromRows is LayoutAccess as the explicit rows give it.
-func (s *Service) layoutAccessFromRows(ctx context.Context, userID, layoutID string) (string, error) {
-	if IsServerAccountMirror(userID) {
-		return mirrorAccess(ctx, userID), nil
-	}
-	q := `SELECT access_level FROM sys_user_permissions WHERE user_id = $1 AND layout_id = $2`
-	if s.driver.Dialect().Engine() != dbal.EnginePostgres {
-		q = `SELECT access_level FROM sys_user_permissions WHERE user_id = ? AND layout_id = ?`
-	}
-	var level string
-	err := s.driver.DB().QueryRowContext(ctx, q, userID, layoutID).Scan(&level)
-	if errors.Is(err, sql.ErrNoRows) {
-		return AccessReadWrite, nil
-	}
-	if err != nil {
-		return AccessNone, fmt.Errorf("failed resolving layout access: %w", err)
-	}
-	if !isValidAccessLevel(level) {
-		return AccessNone, nil
-	}
-	return level, nil
-}
-
 // TablePermissionFor returns the explicit table permission row for userID on
 // tableName, or (nil, nil) if no explicit per-table rule has been set.
 func (s *Service) TablePermissionFor(ctx context.Context, userID, tableName string) (*UserTablePermission, error) {
@@ -401,86 +367,6 @@ func (s *Service) TablePermissionFor(ctx context.Context, userID, tableName stri
 		return nil, fmt.Errorf("failed reading table permission: %w", err)
 	}
 	return &p, nil
-}
-
-// TableAccess returns the access level a user holds on a base table.
-// If an explicit row exists in sys_table_permissions for (user_id, table_name),
-// it takes precedence; otherwise access is derived from the most permissive
-// layout built on the table (defaulting to read_write).
-func (s *Service) TableAccess(ctx context.Context, userID, tableName string) (string, error) {
-	level, err := s.tableAccessFromRows(ctx, userID, tableName)
-	if err != nil {
-		return level, err
-	}
-	s.shadowTableAccess(ctx, userID, tableName, level)
-	return level, nil
-}
-
-// tableAccessFromRows is TableAccess as the explicit rows give it.
-func (s *Service) tableAccessFromRows(ctx context.Context, userID, tableName string) (string, error) {
-	if IsServerAccountMirror(userID) {
-		return mirrorAccess(ctx, userID), nil
-	}
-	tp, err := s.TablePermissionFor(ctx, userID, tableName)
-	if err != nil {
-		return AccessNone, err
-	}
-	if tp != nil {
-		if !isValidAccessLevel(tp.AccessLevel) {
-			return AccessNone, nil
-		}
-		if tp.AccessLevel == AccessReadWrite && !tp.CanCreate && !tp.CanEdit && !tp.CanDelete {
-			return AccessReadOnly, nil
-		}
-		return tp.AccessLevel, nil
-	}
-	q := `SELECT p.access_level
-	      FROM sys_layouts l
-	      JOIN sys_table_occurrences o ON o.id = l.table_occurrence_id
-	      JOIN sys_tables t ON t.id = o.base_table_id
-	      LEFT JOIN sys_user_permissions p ON p.layout_id = l.id AND p.user_id = $1
-	      WHERE t.name = $2`
-	if s.driver.Dialect().Engine() != dbal.EnginePostgres {
-		q = `SELECT p.access_level
-		      FROM sys_layouts l
-		      JOIN sys_table_occurrences o ON o.id = l.table_occurrence_id
-		      JOIN sys_tables t ON t.id = o.base_table_id
-		      LEFT JOIN sys_user_permissions p ON p.layout_id = l.id AND p.user_id = ?
-		      WHERE t.name = ?`
-	}
-	rows, err := s.driver.DB().QueryContext(ctx, q, userID, tableName)
-	if err != nil {
-		return AccessNone, fmt.Errorf("failed resolving table access: %w", err)
-	}
-	defer rows.Close()
-
-	rank := map[string]int{AccessNone: 0, AccessReadOnly: 1, AccessReadWrite: 2}
-	best := -1
-	for rows.Next() {
-		var level sql.NullString
-		if err := rows.Scan(&level); err != nil {
-			return AccessNone, err
-		}
-		current := rank[AccessReadWrite]
-		if level.Valid {
-			current = rank[level.String] // unknown values rank as "none"
-		}
-		if current > best {
-			best = current
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return AccessNone, err
-	}
-
-	switch best {
-	case -1, 2:
-		return AccessReadWrite, nil
-	case 1:
-		return AccessReadOnly, nil
-	default:
-		return AccessNone, nil
-	}
 }
 
 // ListUsers returns all registered users
