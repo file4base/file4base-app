@@ -111,17 +111,20 @@ func (o QueryOptions) SortOrder() []SortField {
 // against the table's registered fields so a caller cannot name a column that
 // is not there (or inject one).
 func orderByClause(dialect dbal.Dialect, fields fieldSet, tableName string, order []SortField) (string, error) {
-	return orderByColumns(dialect, fields, tableName, order, nil)
+	return orderByColumns(dialect, fields, tableName, order, nil, nil)
 }
 
 // orderByColumns is orderByClause in a statement that reads some fields
-// other than by their own column: column says how it reads a field, and is
-// nil when every field is read by its column. A find on an unstored
-// calculation reads its values bound for the statement (unstored_find.go).
-func orderByColumns(dialect dbal.Dialect, fields fieldSet, tableName string, order []SortField, column func(string) string) (string, error) {
-	if column == nil {
-		column = dialect.QuoteIdentifier
-	}
+// other than by their own column: column says how it reads a field, nil when
+// every field is read by its column. keyed, when set, tells the SQLite text
+// fields that have their sort index (dbal.SQLiteSortIndex): such a field
+// sorts by its sort key, which reads the index, in the same order as by the
+// F4B collation. A find on an unstored calculation reads its values bound for
+// the statement (unstored_find.go).
+func orderByColumns(
+	dialect dbal.Dialect, fields fieldSet, tableName string, order []SortField,
+	column func(string) string, keyed func(field string) bool,
+) (string, error) {
 	if len(order) == 0 {
 		return "", nil
 	}
@@ -140,7 +143,20 @@ func orderByColumns(dialect dbal.Dialect, fields fieldSet, tableName string, ord
 		if level.Descending {
 			dir = "DESC"
 		}
-		parts = append(parts, fmt.Sprintf("%s %s", column(level.Field), dir))
+		expr := dialect.QuoteIdentifier(level.Field)
+		if column != nil {
+			expr = column(level.Field)
+		}
+		if dialect.Engine() == dbal.EngineSQLite && fields[level.Field] == dbal.FieldTypeText {
+			// SQLite sorts text by its bytes unless told otherwise; F4B sorts
+			// it as calculations and unstored fields do (dbal.SQLiteSortCollation).
+			if column == nil && keyed != nil && keyed(level.Field) {
+				expr = dbal.SQLiteSortKeySQL(expr)
+			} else {
+				expr += " COLLATE " + dbal.SQLiteSortCollation
+			}
+		}
+		parts = append(parts, fmt.Sprintf("%s %s", expr, dir))
 	}
 	if len(parts) == 0 {
 		return "", nil
@@ -775,6 +791,11 @@ func criterionClause(
 	if clause, ok, err := temporalCriterionClause(dialect, colIdent, fieldType, crit, place, values); err != nil || ok {
 		return clause, err
 	}
+	if fieldType == dbal.FieldTypeBoolean && dialect.Engine() == dbal.EngineSQLite {
+		// SQLite holds a Boolean as 0 or 1: it is compared as the text
+		// PostgreSQL casts one to, so "==true" finds the true ones.
+		colIdent = fmt.Sprintf("(CASE WHEN %[1]s THEN 'true' WHEN NOT %[1]s THEN 'false' END)", colIdent)
+	}
 	if clause, ok := numericEqualityClause(dialect, colIdent, fieldType, crit, place, values); ok {
 		return clause, nil
 	}
@@ -1051,6 +1072,9 @@ type preparedFind struct {
 	fields      fieldSet
 	find        findClauses
 	orderClause string
+	// index is, on SQLite, the sort index an unfiltered list reads, in the
+	// order keyedOrder, "" when it reads none (sortIndexOrder).
+	index, keyedOrder string
 	// anyRequest says whether a find was given, for the error of a failed
 	// read.
 	anyRequest bool
@@ -1079,26 +1103,41 @@ func (s *Service) prepareFind(
 	if err != nil {
 		return nil, err
 	}
-	return &preparedFind{s: s, table: tableName, fields: fields, find: find, orderClause: orderClause,
-		anyRequest: len(requests) > 0}, nil
+	found := &preparedFind{s: s, table: tableName, fields: fields, find: find, orderClause: orderClause,
+		anyRequest: len(requests) > 0}
+	// An unfiltered list may read the SQLite sort index of its first text
+	// field (sortIndexOrder).
+	if find.with == "" && find.join == "" && find.where == "" {
+		if found.index, found.keyedOrder, err = s.sortIndexOrder(ctx, fields, tableName, order); err != nil {
+			return nil, err
+		}
+	}
+	return found, nil
 }
 
 // page reads limit records of the found set from offset on.
 func (p *preparedFind) page(ctx context.Context, limit, offset int) ([]map[string]interface{}, error) {
 	dialect := p.s.driver.Dialect()
-	sqlQuery := fmt.Sprintf(
-		"%sSELECT %s FROM %s%s %s %s LIMIT %d OFFSET %d",
-		p.find.with,
-		selectList(dialect, p.fields),
-		dialect.QuoteIdentifier(p.table),
-		p.find.join,
-		p.find.where,
-		p.orderClause,
-		limit,
-		offset,
-	)
-
-	rows, err := p.s.driver.DB().QueryContext(ctx, sqlQuery, p.find.values...)
+	list := func(from, orderBy string) (*sql.Rows, error) {
+		return p.s.driver.DB().QueryContext(ctx, fmt.Sprintf(
+			"%sSELECT %s FROM %s%s %s %s LIMIT %d OFFSET %d",
+			p.find.with, selectList(dialect, p.fields), from, p.find.join, p.find.where, orderBy, limit, offset),
+			p.find.values...)
+	}
+	from := dialect.QuoteIdentifier(p.table)
+	var rows *sql.Rows
+	var err error
+	if p.index != "" {
+		rows, err = list(from+" INDEXED BY "+dialect.QuoteIdentifier(p.index), p.keyedOrder)
+		if err != nil && strings.Contains(err.Error(), "no such index") {
+			// A change of the field dropped the index meanwhile: the next
+			// pages are read without it too.
+			p.index = ""
+		}
+	}
+	if p.index == "" {
+		rows, err = list(from, p.orderClause)
+	}
 	if err != nil {
 		if !p.anyRequest {
 			return nil, fmt.Errorf("query failed for table %s: %w", p.table, err)

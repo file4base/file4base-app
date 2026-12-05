@@ -9,6 +9,7 @@ import (
 	"github.com/file4base/file4base-app/server/internal/data"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/schema"
+	"github.com/file4base/file4base-app/server/internal/testdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/vmihailenco/msgpack/v5"
@@ -355,22 +356,29 @@ func TestCreationOrder_ColumnAddedElsewhereIsNoticed(t *testing.T) {
 	ctx, a, _ := twoSolutions(t, "xelsewhere", "xelsewhere_unused")
 	a.table(t, ctx, "later", [2]string{"label", "TEXT"})
 	dialect := a.driver.Dialect()
+	// On SQLite the creation order is the rowid, which a table can neither
+	// lose nor gain, so the column that comes and goes there is the
+	// modification count.
+	column, lookup, addSQL := dbal.CreationOrderColumn, data.HasCreationOrder, dbal.AddCreationOrderSQL
+	if dialect.Engine() == dbal.EngineSQLite {
+		column, lookup, addSQL = dbal.ModCountColumn, data.HasModCount, dbal.AddModCountSQL
+	}
 	_, err := a.driver.DB().ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s",
-		dialect.QuoteIdentifier("later"), dialect.QuoteIdentifier(dbal.CreationOrderColumn)))
+		dialect.QuoteIdentifier("later"), dialect.QuoteIdentifier(column)))
 	require.NoError(t, err)
 	data.ForgetCreationOrder(a.driver.DB())
-	has, err := data.HasCreationOrder(ctx, a.driver, "later")
+	has, err := lookup(ctx, a.driver, "later")
 	require.NoError(t, err)
 	require.False(t, has)
 
-	_, err = a.driver.DB().ExecContext(ctx, dbal.AddCreationOrderSQL(dialect, "later", 0))
+	_, err = a.driver.DB().ExecContext(ctx, addSQL(dialect, "later", 0))
 	require.NoError(t, err)
-	has, err = data.HasCreationOrder(ctx, a.driver, "later")
+	has, err = lookup(ctx, a.driver, "later")
 	require.NoError(t, err)
 	assert.False(t, has, "a table found without the column is believed so for a while")
 
 	defer data.SetMissingCreationOrderTTL(0)()
-	has, err = data.HasCreationOrder(ctx, a.driver, "later")
+	has, err = lookup(ctx, a.driver, "later")
 	require.NoError(t, err)
 	assert.True(t, has, "and then looked up again, without the catalog upgrade forgetting it")
 }
@@ -382,8 +390,14 @@ func TestCreationOrder_ExistingTableIsUpgraded(t *testing.T) {
 	ctx, a, _ := twoSolutions(t, "xupgrade", "xupgrade_unused")
 	a.table(t, ctx, "older", [2]string{"label", "TEXT"})
 	dialect := a.driver.Dialect()
+	// On SQLite the column that can be missing is the modification count (the
+	// creation order is the rowid); the records are then counted as none.
+	column, lookup := dbal.CreationOrderColumn, data.HasCreationOrder
+	if dialect.Engine() == dbal.EngineSQLite {
+		column, lookup = dbal.ModCountColumn, data.HasModCount
+	}
 	_, err := a.driver.DB().ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s",
-		dialect.QuoteIdentifier("older"), dialect.QuoteIdentifier(dbal.CreationOrderColumn)))
+		dialect.QuoteIdentifier("older"), dialect.QuoteIdentifier(column)))
 	require.NoError(t, err)
 	data.ForgetCreationOrder(a.driver.DB())
 	svc := data.NewService(a.driver)
@@ -393,7 +407,7 @@ func TestCreationOrder_ExistingTableIsUpgraded(t *testing.T) {
 		require.NoError(t, err)
 		ids = append(ids, fmt.Sprint(row["id"]))
 	}
-	has, err := data.HasCreationOrder(ctx, a.driver, "older")
+	has, err := lookup(ctx, a.driver, "older")
 	require.NoError(t, err)
 	require.False(t, has)
 	rows, err := svc.ListRows(ctx, "older", data.QueryOptions{})
@@ -417,9 +431,14 @@ func TestCreationOrder_ExistingTableIsUpgraded(t *testing.T) {
 	assert.Equal(t, listed, exportedIDs(), "an export lists them as they are read, so a restore keeps their order")
 
 	require.NoError(t, a.schema.EnsureSystemTables(ctx))
-	has, err = data.HasCreationOrder(ctx, a.driver, "older")
+	has, err = lookup(ctx, a.driver, "older")
 	require.NoError(t, err)
 	require.True(t, has)
+	if dialect.Engine() == dbal.EngineSQLite {
+		var counted int64
+		require.NoError(t, a.driver.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM "older" WHERE "f4b$mod_count" <> 0`).Scan(&counted))
+		assert.Zero(t, counted, "an upgrade gives every record a count of none")
+	}
 	require.NoError(t, a.schema.EnsureSystemTables(ctx), "an upgraded catalog is only read")
 
 	newest, err := svc.InsertRow(ctx, "older", map[string]interface{}{"label": "newest"})
@@ -570,13 +589,54 @@ func TestMultiKeys_DatesAgainstLines(t *testing.T) {
 			map[string]interface{}{"ats": "2026-03-06 00:00:00", "label": "k2"}) // midnight is a date alone
 		ids := k.insert(t, ctx, "holders",
 			map[string]interface{}{"at": time.Date(2026, 3, 5, 10, 30, 0, 0, time.UTC), "label": "h1"},
-			map[string]interface{}{"at": time.Date(2026, 3, 6, 0, 0, 0, 0, time.UTC), "label": "h2"})
+			map[string]interface{}{"at": time.Date(2026, 3, 6, 0, 0, 0, 0, time.UTC), "label": "h2"},
+			// Past midnight by less than a millisecond: not a date alone.
+			map[string]interface{}{"at": time.Date(2026, 3, 6, 0, 0, 0, 100_000, time.UTC), "label": "h3"})
 		portal, batch, find := k.related(t, ctx, ids)
-		want := map[string][]string{ids[0]: {"k1"}, ids[1]: {"k1"}}
+		want := map[string][]string{ids[0]: {"k1"}, ids[1]: {"k1"}, ids[2]: {"k2"}}
 		assert.Equal(t, want, portal)
 		assert.Equal(t, want, batch)
 		assert.Equal(t, []string{"h1", "h2"}, find("k1"))
+		assert.Equal(t, []string{"h3"}, find("k2"))
+	})
+	t.Run("date against a timestamp", func(t *testing.T) {
+		// Not lines: a date is promoted to midnight of its day, in the
+		// portal as in a find.
+		ctx, k := newKeyedTables(t, "xdatestamp", [2]string{"day", "DATE"}, [2]string{"at", "TIMESTAMP"})
+		k.insert(t, ctx, "keyed",
+			map[string]interface{}{"at": time.Date(2026, 3, 5, 0, 0, 0, 0, time.UTC), "label": "k1"},
+			map[string]interface{}{"at": time.Date(2026, 3, 5, 12, 0, 0, 0, time.UTC), "label": "k2"})
+		ids := k.insert(t, ctx, "holders",
+			map[string]interface{}{"day": "2026-03-05", "label": "h1"})
+		portal, batch, find := k.related(t, ctx, ids)
+		want := map[string][]string{ids[0]: {"k1"}}
+		assert.Equal(t, want, portal)
+		assert.Equal(t, want, batch)
+		assert.Equal(t, []string{"h1"}, find("k1"))
 		assert.Empty(t, find("k2"))
+	})
+	t.Run("number", func(t *testing.T) {
+		if testdb.Engine() == dbal.EngineMariaDB {
+			t.Skip("MariaDB reads a number key with its column's zeros (12.000000), which no line holds")
+		}
+		ctx, k := newKeyedTables(t, "xnumkeys", [2]string{"n", "NUMBER"}, [2]string{"ns", "TEXT"})
+		k.insert(t, ctx, "keyed",
+			map[string]interface{}{"ns": "12\n13", "label": "k1"},
+			map[string]interface{}{"ns": "12", "label": "k2"},
+			map[string]interface{}{"ns": "0.000015", "label": "k3"})
+		// A small number's text is written out, not as an exponent
+		// (SQLite's CAST gives 1.5e-05).
+		ids := k.insert(t, ctx, "holders",
+			map[string]interface{}{"n": 12, "label": "h1"},
+			map[string]interface{}{"n": 13, "label": "h2"},
+			map[string]interface{}{"n": 0.000015, "label": "h3"})
+		portal, batch, find := k.related(t, ctx, ids)
+		want := map[string][]string{ids[0]: {"k1", "k2"}, ids[1]: {"k1"}, ids[2]: {"k3"}}
+		assert.Equal(t, want, portal)
+		assert.Equal(t, want, batch)
+		assert.Equal(t, []string{"h1", "h2"}, find("k1"))
+		assert.Equal(t, []string{"h1"}, find("k2"))
+		assert.Equal(t, []string{"h3"}, find("k3"))
 	})
 }
 

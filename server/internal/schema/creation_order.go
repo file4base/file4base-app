@@ -33,14 +33,10 @@ import (
 func (s *Service) ensureRecordIdentity(ctx context.Context) error {
 	db := s.driver.DB()
 	dialect := s.driver.Dialect()
-	schema := "current_schema()"
-	if dialect.Engine() == dbal.EngineMariaDB {
-		schema = "DATABASE()"
-	}
 	// Each physical table, and whether it has each column.
 	rows, err := db.QueryContext(ctx, `SELECT table_name, MAX(CASE WHEN column_name = `+dialect.Placeholder(1)+
 		` THEN 1 ELSE 0 END), MAX(CASE WHEN column_name = `+dialect.Placeholder(2)+
-		` THEN 1 ELSE 0 END) FROM information_schema.columns WHERE table_schema = `+schema+` GROUP BY table_name`,
+		` THEN 1 ELSE 0 END) FROM `+dbal.CatalogColumnsSQL(dialect.Engine())+` AS c GROUP BY table_name`,
 		dbal.CreationOrderColumn, dbal.ModCountColumn)
 	if err != nil {
 		return fmt.Errorf("failed reading the tables' columns: %w", err)
@@ -76,7 +72,9 @@ func (s *Service) ensureRecordIdentity(ctx context.Context) error {
 		if !exists || dbal.IsReservedTableName(name) {
 			continue
 		}
-		if !columns.creationOrder {
+		// Every SQLite table is created with its creation order, which SQLite
+		// cannot add to an existing table (it is the table's rowid).
+		if !columns.creationOrder && dialect.Engine() != dbal.EngineSQLite {
 			missingOrder = append(missingOrder, name)
 		}
 		if !columns.modCount {
@@ -134,8 +132,11 @@ func (s *Service) addIdentityColumn(ctx context.Context, add func(dbal.Dialect, 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL lock_timeout = '%ds'", creationOrderLockWait)); err != nil {
-		return err
+	// SET LOCAL lock_timeout is PostgreSQL's; SQLite has no lock wait to bound.
+	if dialect.Engine() == dbal.EnginePostgres {
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL lock_timeout = '%ds'", creationOrderLockWait)); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, add(dialect, name, 0)); err != nil {
 		return err
