@@ -6585,6 +6585,46 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
     return _drawOffscreen(rows);
   }
 
+  /// The workbook of [records] (#197), written by the server the way the
+  /// export dialog writes one: the found set's requests and sort order, the
+  /// current record by its id. The server reads the records from the find,
+  /// so a record omitted in this window stays in the workbook; the PDF
+  /// steps draw only the records in the window.
+  @override
+  Future<Uint8List?> actionRenderRecordsWorkbook(String records) async {
+    if (!await _saveCurrentRecord() || !mounted) return null;
+    // A blank layout has no data to write.
+    if (records == 'blank') return Uint8List(0);
+    final List<Map<String, dynamic>> requests;
+    if (records == 'current') {
+      if (_records.isEmpty) return Uint8List(0);
+      final id = _currentRecord['id']?.toString() ?? '';
+      if (id.isEmpty) return null;
+      requests = [
+        {'criteria': {'id': '==$id'}, 'omit': false},
+      ];
+    } else {
+      if (!await _readWholeFoundSet() || !mounted) return null;
+      if (_isFoundSet && _foundSetFind == null) return null;
+      requests = _isFoundSet ? _foundSetFind! : const [];
+    }
+    if (_records.isEmpty) return Uint8List(0);
+    final columns = widget.table.columns.where((c) => c.fieldType != 'SUMMARY').toList();
+    try {
+      return await widget.apiClient.exportRecords(
+        widget.table.name,
+        format: 'xlsx',
+        name: widget.table.displayName,
+        requests: requests,
+        fields: [for (final c in columns) c.name],
+        headings: [for (final c in columns) c.displayName],
+        sort: [for (final level in _sortOrder) level.ascending ? level.field : '-${level.field}'],
+      );
+    } on Exception {
+      return null;
+    }
+  }
+
   /// Draws [rows] with the Preview mode sheet, out of sight, and captures
   /// its pages: the window stays in Browse mode, as in FileMaker.
   Future<List<PdfSheetPage>?> _drawOffscreen(List<Map<String, dynamic>> rows) async {
