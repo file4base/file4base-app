@@ -229,12 +229,16 @@ func (s *Service) CopyOwnerAccount(ctx context.Context, dst *Service, userID str
 	); err != nil {
 		return fmt.Errorf("failed reading source owner account: %w", err)
 	}
+	setID, err := dst.privilegeSetFor(ctx, dst.driver.DB(), role)
+	if err != nil {
+		return fmt.Errorf("failed assigning the privilege set of the account: %w", err)
+	}
 	insertQ := fmt.Sprintf(
-		`INSERT INTO sys_users (id, username, password_hash, role, is_active, created_at, updated_at)
-		 VALUES (%s, %s, %s, %s, %s, %s, %s)`,
-		dst.metaPlaceholder(1), dst.metaPlaceholder(2), dst.metaPlaceholder(3),
-		dst.metaPlaceholder(4), dst.metaPlaceholder(5), dst.metaPlaceholder(6), dst.metaPlaceholder(7),
+		`INSERT INTO sys_users (id, username, password_hash, role, privilege_set_id, is_active, created_at, updated_at)
+		 VALUES (%s, %s, %s, %s, %s, %s, %s, %s)`,
+		dst.metaPlaceholder(1), dst.metaPlaceholder(2), dst.metaPlaceholder(3), dst.metaPlaceholder(4),
+		dst.metaPlaceholder(5), dst.metaPlaceholder(6), dst.metaPlaceholder(7), dst.metaPlaceholder(8),
 	)
-	_, err := dst.driver.DB().ExecContext(ctx, insertQ, id, username, hash, role, active, createdAt, updatedAt)
+	_, err = dst.driver.DB().ExecContext(ctx, insertQ, id, username, hash, role, setID, active, createdAt, updatedAt)
 	return err
 }

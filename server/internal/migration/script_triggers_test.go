@@ -173,15 +173,14 @@ func TestScriptTriggers_KeptDisabledAndBound(t *testing.T) {
 			}
 		}
 	}
-	// OnObjectSave, OnObjectExit and OnRecordLoad are events File4Base
-	// runs, so only OnObjectKeystroke is reported as one it does not.
+	// OnObjectSave, OnObjectExit, OnRecordLoad and OnObjectKeystroke are
+	// events File4Base runs, so none is reported as one it does not.
 	expect := []string{
 		"7 script trigger(s) were imported disabled (4 on layouts, 3 on layout objects)",
 		`The script "Gone" this trigger runs was not found`,
 		`The script parameter "Elsewhere::Nothing"`,
 		"1 script trigger(s) name no script",
 		"FileMaker runs this trigger in Find mode only, and File4Base runs OnRecordCommit triggers in Browse mode",
-		"1 OnObjectKeystroke trigger(s) kept, disabled",
 		`1 file script trigger(s) were not imported (OnFirstWindowOpen -> "Greet")`,
 	}
 	if len(triggers) != len(expect) {

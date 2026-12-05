@@ -1,0 +1,29 @@
+-- File4Base System Catalog Migration 013 (PostgreSQL and MariaDB)
+--
+-- Privilege sets, phase P1 part A (docs/specs/privilege_sets.md, 2 and 5.1).
+-- The statements are in internal/schema/privilege_sets.go, run at every
+-- start after the other system tables; this file records what they add.
+--
+--   sys_privilege_sets               a set: its name (unique ignoring case),
+--                                    its record, layout, value list and
+--                                    script defaults, its manage-accounts
+--                                    level and its other privileges.
+--   sys_privilege_set_tables         a table override: view, edit and delete
+--                                    (yes/no/limited, as the spec says),
+--                                    create, and the default for the fields.
+--                                    Keyed by catalog id.
+--   sys_privilege_set_fields         a field override.
+--   sys_privilege_set_layouts        a layout override: the layout and its
+--                                    records.
+--   sys_privilege_set_value_lists    a value list override.
+--   sys_privilege_set_scripts        a script override, with full access.
+--   sys_users.privilege_set_id       the set of an account. NULL only for a
+--                                    server account mirror, which has none.
+--
+-- The upgrade of existing accounts (5.1) gives every account with no set
+-- one: owners [Full Access], admins Administrators, and users a set per
+-- group of identical rows, reproducing today's answers with overrides.
+-- Nothing reads a set to decide access before phase B, so no answer changes.
+--
+-- The spec's view, edit and delete columns are view_access, edit_access and
+-- delete_access here, since delete is a keyword on PostgreSQL.

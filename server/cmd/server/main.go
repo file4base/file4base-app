@@ -261,7 +261,7 @@ func envBytes(name string, def int64) int64 {
 }
 
 func main() {
-	if runSQLiteTool(os.Args[1:]) {
+	if runEngineTool(os.Args[1:]) || runSQLiteTool(os.Args[1:]) {
 		return
 	}
 	// The host's recovery commands (reset-password, create-admin) run and

@@ -776,6 +776,102 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
     });
   }
 
+  // ─── Tooltips (#192) ───────────────────────────────────────────────────────
+
+  /// The tooltip text of each object whose tooltip is a calculation, by
+  /// object, record and how fresh the answer is (see [_tooltipOf]).
+  final Map<String, String> _tooltipTexts = {};
+  final Map<String, ({LayoutDefinitionModel layout, LayoutObjectModel obj, String recordId})> _tooltipQueue = {};
+  final Set<String> _tooltipPending = {};
+
+  /// The tooltip [obj] shows on [record]: its plain text, or the text its
+  /// tooltip calculation gives on that record. The calculation is evaluated
+  /// by the server from the layout's occurrence, as a hide condition is; until
+  /// it is answered the object has no tooltip yet.
+  String? _tooltipOf(LayoutDefinitionModel layout, LayoutObjectModel obj, Map<String, dynamic> record) {
+    final formula = obj.tooltipFormula;
+    if (formula == null || formula.trim().isEmpty) return obj.tooltip;
+    final recordId = record['id']?.toString() ?? '';
+    if (recordId.isEmpty || record[_draftKey] == true) return null;
+    final key = '${obj.id}|$recordId|$_hiddenGeneration|${_hiddenRecordGeneration[recordId] ?? 0}';
+    final known = _tooltipTexts[key];
+    if (known != null) return known;
+    if (_tooltipPending.add(key)) {
+      if (_tooltipQueue.isEmpty) scheduleMicrotask(() => unawaited(_evaluateTooltips()));
+      _tooltipQueue[key] = (layout: layout, obj: obj, recordId: recordId);
+    }
+    return null;
+  }
+
+  /// [child] with [obj]'s tooltip on [record], as FileMaker shows it when the
+  /// pointer rests on the object. Find mode shows only a plain tooltip.
+  Widget _withTooltip(LayoutDefinitionModel layout, LayoutObjectModel obj, Map<String, dynamic> record, Widget child,
+      {bool isFindMode = false}) {
+    final tip = isFindMode ? obj.tooltip : _tooltipOf(layout, obj, record);
+    return tip != null && tip.trim().isNotEmpty ? Tooltip(message: tip, child: child) : child;
+  }
+
+  /// Evaluates what [_tooltipOf] queued: each tooltip calculation of a layout
+  /// against each record waiting, as few requests as the endpoint allows.
+  Future<void> _evaluateTooltips() async {
+    final queued = Map.of(_tooltipQueue);
+    _tooltipQueue.clear();
+    final answers = <String, String>{};
+    final byLayout = <String, List<String>>{};
+    for (final e in queued.entries) {
+      byLayout.putIfAbsent(e.value.layout.id, () => []).add(e.key);
+    }
+    for (final keys in byLayout.values) {
+      final layout = queued[keys.first]!.layout;
+      // Each distinct calculation once, against each record waiting.
+      final formulas = {for (final k in keys) queued[k]!.obj.tooltipFormula!}.toList();
+      final formulaIndex = {for (final (i, f) in formulas.indexed) f: i};
+      final recordIds = {for (final k in keys) queued[k]!.recordId}.toList();
+      // The text of each formula, by record and formula's index.
+      final texts = <String, Map<int, String>>{};
+      for (var f = 0; f < formulas.length; f += 50) {
+        final chunk = formulas.sublist(f, math.min(f + 50, formulas.length));
+        for (var r = 0; r < recordIds.length; r += ApiClient.maxEvaluatedRecords) {
+          final chunkIds = recordIds.sublist(r, math.min(r + ApiClient.maxEvaluatedRecords, recordIds.length));
+          try {
+            final results = await widget.apiClient.evaluateForRecords(
+              widget.table.name,
+              expressions: chunk,
+              self: [for (final _ in chunk) null],
+              recordIds: chunkIds,
+              occurrence: layout.tableOccurrence,
+              resultType: 'Text',
+            );
+            for (final id in chunkIds) {
+              final answered = results[id] ?? const <EvaluationModel>[];
+              for (final (j, result) in answered.indexed) {
+                if (j < chunk.length) {
+                  (texts[id] ??= {})[f + j] = result.error.isEmpty ? result.text : '';
+                }
+              }
+            }
+          } on Exception catch (_) {
+            // Unanswered, the tooltips of these records stay blank until the next try.
+          }
+          if (!mounted) return;
+        }
+      }
+      for (final k in keys) {
+        final entry = queued[k]!;
+        final i = formulaIndex[entry.obj.tooltipFormula!]!;
+        answers[k] = texts[entry.recordId]?[i] ?? '';
+      }
+    }
+    if (!mounted) return;
+    if (_tooltipTexts.length > 2000) _tooltipTexts.clear();
+    setState(() {
+      for (final e in answers.entries) {
+        _tooltipPending.remove(e.key);
+        _tooltipTexts[e.key] = e.value;
+      }
+    });
+  }
+
   // ─── Reports (#32) ─────────────────────────────────────────────────────────
 
   /// True when the layout in hand groups or totals rather than just listing
@@ -1485,6 +1581,49 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
     });
   }
 
+  /// The value of each field box before its latest edit, recorded by
+  /// [TriggerEditRecorder] as the edit is made (#195), so that the change can
+  /// tell what was typed.
+  final Map<String, TextEditingValue> _valueBeforeEdit = {};
+
+  /// A field box was edited to [after] by the user: OnObjectKeystroke runs
+  /// for the text typed, and a False result puts the value back (#195).
+  void _fieldEdited(String key, String after, LayoutObjectModel? object, TextEditingController? ctrl) {
+    if (object != null && ctrl != null) _keystrokeTyped(key, object, ctrl, after);
+    _onFieldChanged(key, after, object: object);
+  }
+
+  /// Runs OnObjectKeystroke of [object] for the characters typed into it,
+  /// before they are kept. Keystrokes with Alt or Control (Windows) or
+  /// Command (macOS) do not run it, as in FileMaker. A False result, or a
+  /// keystroke whose script stops, cancels what was typed: the value goes
+  /// back, unless another edit came in meanwhile, which keeps its own text.
+  void _keystrokeTyped(String key, LayoutObjectModel object, TextEditingController ctrl, String after) {
+    final trigger = _trigger('OnObjectKeystroke', objectId: object.id);
+    final before = _valueBeforeEdit[key];
+    if (trigger == null || before == null) return;
+    final typed = insertedText(before.text, after);
+    final modifiers = _modifierBits();
+    if (typed.isEmpty || !keystrokeActivates(modifiers, macOS: defaultTargetPlatform == TargetPlatform.macOS)) {
+      return;
+    }
+    final values = {'TriggerKeystroke': typed, 'TriggerModifierKeys': '$modifiers'};
+    unawaited(_triggers.fireKeystroke(trigger, values).then((goes) {
+      if (goes || !mounted || ctrl.text != after) return;
+      ctrl.value = before;
+    }));
+  }
+
+  /// The modifier keys held now, summed as FileMaker sums them.
+  int _modifierBits() {
+    final keys = HardwareKeyboard.instance;
+    return (keys.isShiftPressed ? kModifierShift : 0) |
+        (keys.lockModesEnabled.contains(KeyboardLockMode.capsLock) ? kModifierCapsLock : 0) |
+        (keys.isControlPressed ? kModifierControl : 0) |
+        (keys.isAltPressed ? kModifierAlt : 0) |
+        (keys.isMetaPressed ? kModifierCommand : 0);
+  }
+
   void _onFieldChanged(String colName, String newVal, {LayoutObjectModel? object}) {
     if (object != null) _triggers.post(_trigger('OnObjectModify', objectId: object.id));
     _fieldDebounceTimers[colName]?.cancel();
@@ -1766,7 +1905,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
   // ─── Script triggers of the layout and of its fields (#26) ────────────────
 
   late final ScriptTriggerRuntime _triggers = ScriptTriggerRuntime(
-    perform: (trigger) => _actionRunner().run(trigger),
+    perform: (trigger) => _actionRunner().run(trigger, triggerValues: ScriptTriggerRuntime.currentValues),
     onStopped: (message) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1782,6 +1921,38 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
     final m = mode ?? _mode;
     if (m != OperationalMode.browse && m != OperationalMode.find) return null;
     return widget.layout?.runningTrigger(event, objectId: objectId, mode: m == OperationalMode.find ? 'find' : 'browse');
+  }
+
+  /// The user picked panel [to] of the tab or slide control [obj] (#195).
+  /// OnPanelSwitch runs first, with the panel it is on and the one it goes
+  /// to, and a False result keeps the panel it is on. Without the trigger,
+  /// the panel changes at once.
+  void _panelSwitched(LayoutObjectModel obj, int to) {
+    final from = _selectedPanels[obj.id] ?? obj.defaultPanel;
+    final trigger = _trigger('OnPanelSwitch', objectId: obj.id);
+    if (trigger == null || from == to) {
+      setState(() => _selectedPanels[obj.id] = to);
+      return;
+    }
+    final values = {
+      'TriggerCurrentPanel': _panelValue(obj, from),
+      'TriggerTargetPanel': _panelValue(obj, to),
+    };
+    unawaited(_triggers.fire(trigger, values: values).then((goes) {
+      if (!goes || !mounted) return;
+      setState(() => _selectedPanels[obj.id] = to);
+    }));
+  }
+
+  /// A panel as FileMaker's Get(TriggerCurrentPanel) answers it: its index,
+  /// from 1, and its name, on its own line. A slide control's panels have no
+  /// names, and an index out of range is 0 (as FileMaker answers an invalid
+  /// panel).
+  String _panelValue(LayoutObjectModel obj, int index) {
+    final isTab = obj.type == 'tab_control';
+    if (index < 0 || (isTab && index >= obj.tabs.length)) return '0';
+    final name = index < obj.tabs.length ? obj.tabs[index] : '';
+    return '${index + 1}\n$name';
   }
 
   @override
@@ -2308,6 +2479,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
       _noteRecordShown(again: true);
     }));
     HardwareKeyboard.instance.addHandler(_handleRecordShortcut);
+    HardwareKeyboard.instance.addHandler(_handleLayoutKeystroke);
   }
 
   bool _runningLayoutTrigger = false;
@@ -2356,6 +2528,44 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
       return true;
     }
     return false;
+  }
+
+  /// A character key pressed while no field takes it: OnLayoutKeystroke runs
+  /// for it (#195). Flutter answers a key press at once, before the script
+  /// can answer, so a False result cannot stop the key here: the keystroke
+  /// goes ahead, as no field takes it.
+  bool _handleLayoutKeystroke(KeyEvent event) {
+    if (event is! KeyDownEvent || !mounted || widget.mode != OperationalMode.browse) return false;
+    if (_aFieldIsFocused) return false;
+    if (ModalRoute.of(context)?.isCurrent == false) return false; // a dialog is open
+    final character = event.character;
+    if (character == null || character.isEmpty || character.codeUnitAt(0) < 32) return false;
+    final trigger = _trigger('OnLayoutKeystroke');
+    if (trigger == null) return false;
+    final modifiers = _modifierBits();
+    if (!keystrokeActivates(modifiers, macOS: defaultTargetPlatform == TargetPlatform.macOS)) return false;
+    unawaited(_triggers
+        .fireKeystroke(trigger, {'TriggerKeystroke': character, 'TriggerModifierKeys': '$modifiers'})
+        .then((_) {}, onError: (Object _) {}));
+    return false;
+  }
+
+  /// The window size last seen, to tell a resize from the first layout.
+  Size? _lastWindowSize;
+  Timer? _windowResizeTimer;
+
+  /// OnLayoutSizeChange runs in Browse mode once the window has stopped being
+  /// resized (#195): a drag of its edge is one change, not one per pixel.
+  void _noteWindowSize(Size size) {
+    final last = _lastWindowSize;
+    _lastWindowSize = size;
+    if (last == null || last == size) return;
+    _windowResizeTimer?.cancel();
+    _windowResizeTimer = Timer(const Duration(milliseconds: 250), () {
+      if (mounted && widget.mode == OperationalMode.browse) {
+        _triggers.post(_trigger('OnLayoutSizeChange'));
+      }
+    });
   }
 
   @override
@@ -2452,6 +2662,8 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
   void dispose() {
     _externalAccess.removeListener(_onExternalSignedIn);
     HardwareKeyboard.instance.removeHandler(_handleRecordShortcut);
+    HardwareKeyboard.instance.removeHandler(_handleLayoutKeystroke);
+    _windowResizeTimer?.cancel();
     _recordNumberCtrl.dispose();
     _recordNumberFocus.dispose();
     for (final c in _findControllers.values) {
@@ -2600,11 +2812,38 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
     );
   }
 
+  /// The key a criterion on a field along a path of occurrences is held under
+  /// (#194): the layout's occurrence, the occurrences followed and the field,
+  /// as JSON after "path:", which no field name starts with.
+  static String pathCriterionKey(String context, List<String> path, String field) =>
+      'path:${jsonEncode({'context': context, 'path': path, 'field': field})}';
+
+  /// Reads back what [pathCriterionKey] wrote, or null for any other key.
+  static ({String context, List<String> path, String field})? parsePathCriterionKey(String key) {
+    if (!key.startsWith('path:')) return null;
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(key.substring('path:'.length));
+    } on FormatException {
+      return null;
+    }
+    if (decoded is! Map) return null;
+    final path = decoded['path'];
+    final field = decoded['field'];
+    if (path is! List || field is! String) return null;
+    return (
+      context: '${decoded['context'] ?? ''}',
+      path: [for (final occurrence in path) '$occurrence'],
+      field: field,
+    );
+  }
+
   static List<Map<String, dynamic>> criteriaFor(Map<String, String> values) {
     final criteria = <Map<String, dynamic>>[];
     values.forEach((key, raw) {
-      final related = parseRelatedCriterionKey(key);
-      final fieldName = related?.field ?? key;
+      final along = parsePathCriterionKey(key);
+      final related = along == null ? parseRelatedCriterionKey(key) : null;
+      final fieldName = along?.field ?? related?.field ?? key;
       var text = raw.trim();
       if (text.isEmpty) return;
 
@@ -2658,6 +2897,14 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
         if (related.side != null) {
           criteria.last['side'] = related.side;
         }
+      }
+      // A criterion along a path names the layout's occurrence it is read
+      // from and the occurrences followed (#194).
+      if (along != null && criteria.isNotEmpty) {
+        if (along.context.isNotEmpty) {
+          criteria.last['occurrence'] = along.context;
+        }
+        criteria.last['occurrence_path'] = along.path;
       }
     });
     return criteria;
@@ -2787,6 +3034,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
 
   @override
   Widget build(BuildContext context) {
+    _noteWindowSize(MediaQuery.sizeOf(context));
     final hasCustomLayoutForm = widget.layout != null &&
         widget.layout!.objects.isNotEmpty &&
         _viewMode == 'form';
@@ -3507,8 +3755,8 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
                             top: obj.y - headerHeight,
                             width: obj.width,
                             height: obj.height,
-                            child: _buildListRowObject(obj, rec, i, isDark,
-                                portalContents: portalContents[obj.id] ?? const []),
+                            child: _withTooltip(layout, obj, rec,
+                                _buildListRowObject(obj, rec, i, isDark, portalContents: portalContents[obj.id] ?? const [])),
                           ),
                         Positioned(
                           right: 2,
@@ -4216,6 +4464,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
                       ...topLevel.map((obj) {
                         var child = _buildLayoutObject(obj, record, isDark, isFindMode,
                             portalContents: portalContents[obj.id] ?? const []);
+                        child = _withTooltip(layout, obj, record, child, isFindMode: isFindMode);
                         final rank = tabRank[obj.id];
                         if (rank != null) {
                           child = FocusTraversalOrder(order: NumericFocusOrder(rank.toDouble()), child: child);
@@ -4287,26 +4536,24 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
         // Customers layout (#36). It is read through the relationship, not
         // from the record in hand, so none of what follows applies.
         if (obj.fieldBinding?.readsRelated ?? false) {
-          if (isFindMode && obj.fieldBinding!.isAlongPath) {
-            // A find follows one relationship; a field several away is not
-            // a criterion yet.
-            return relatedNotice('${obj.fieldBinding!.qualifiedName} takes no criteria',
-                isDark: isDark, radius: obj.style.cornerRadius);
-          }
           if (isFindMode) {
             // A criterion here finds the records whose *related* records
-            // match it (#46), so the box is a real criterion box.
+            // match it (#46), so the box is a real criterion box. A field
+            // several relationships away is the same kind of box, along its
+            // path (#194).
             final binding = obj.fieldBinding!;
             if (!binding.allowFindEntry) {
               return relatedNotice('${binding.qualifiedName} takes no criteria',
                   isDark: isDark, radius: obj.style.cornerRadius);
             }
-            final key = relatedCriterionKey(
-              binding.relationshipId ?? '',
-              binding.tableOccurrence ?? '',
-              binding.fieldName,
-              side: binding.relationshipSide,
-            );
+            final key = binding.isAlongPath
+                ? pathCriterionKey(widget.layout?.tableOccurrence ?? '', binding.occurrencePath, binding.fieldName)
+                : relatedCriterionKey(
+                    binding.relationshipId ?? '',
+                    binding.tableOccurrence ?? '',
+                    binding.fieldName,
+                    side: binding.relationshipSide,
+                  );
             final controller = _findControllers.putIfAbsent(key, () {
               return TextEditingController(text: _currentFindRequest.values[key] ?? '');
             });
@@ -4602,7 +4849,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
         return LayoutPanelControlView(
           obj: obj,
           selected: _selectedPanels[obj.id] ?? obj.defaultPanel,
-          onSelect: (i) => setState(() => _selectedPanels[obj.id] = i),
+          onSelect: (i) => _panelSwitched(obj, i),
         );
 
       case 'portal':
@@ -4764,6 +5011,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
       controller: ctrl,
       focusNode: fn,
       readOnly: computed,
+      inputFormatters: [TriggerEditRecorder((before) => _valueBeforeEdit[key] = before)],
       maxLines: isMultilineField ? null : 1,
       expands: isMultilineField,
       textAlign: _parseTextAlign(effStyle.textAlign),
@@ -4819,7 +5067,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
                         ? _valueListProblemIcon(listProblem)
                         : calendar,
       ),
-      onChanged: computed ? null : (v) => _onFieldChanged(key, v, object: trigger),
+      onChanged: computed ? null : (v) => _fieldEdited(key, v, trigger, ctrl),
       onEditingComplete: computed
           ? null
           : () {
@@ -6583,6 +6831,46 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
     }
     if (rows.isEmpty) return const [];
     return _drawOffscreen(rows);
+  }
+
+  /// The workbook of [records] (#197), written by the server the way the
+  /// export dialog writes one: the found set's requests and sort order, the
+  /// current record by its id. The server reads the records from the find,
+  /// so a record omitted in this window stays in the workbook; the PDF
+  /// steps draw only the records in the window.
+  @override
+  Future<Uint8List?> actionRenderRecordsWorkbook(String records) async {
+    if (!await _saveCurrentRecord() || !mounted) return null;
+    // A blank layout has no data to write.
+    if (records == 'blank') return Uint8List(0);
+    final List<Map<String, dynamic>> requests;
+    if (records == 'current') {
+      if (_records.isEmpty) return Uint8List(0);
+      final id = _currentRecord['id']?.toString() ?? '';
+      if (id.isEmpty) return null;
+      requests = [
+        {'criteria': {'id': '==$id'}, 'omit': false},
+      ];
+    } else {
+      if (!await _readWholeFoundSet() || !mounted) return null;
+      if (_isFoundSet && _foundSetFind == null) return null;
+      requests = _isFoundSet ? _foundSetFind! : const [];
+    }
+    if (_records.isEmpty) return Uint8List(0);
+    final columns = widget.table.columns.where((c) => c.fieldType != 'SUMMARY').toList();
+    try {
+      return await widget.apiClient.exportRecords(
+        widget.table.name,
+        format: 'xlsx',
+        name: widget.table.displayName,
+        requests: requests,
+        fields: [for (final c in columns) c.name],
+        headings: [for (final c in columns) c.displayName],
+        sort: [for (final level in _sortOrder) level.ascending ? level.field : '-${level.field}'],
+      );
+    } on Exception {
+      return null;
+    }
   }
 
   /// Draws [rows] with the Preview mode sheet, out of sight, and captures

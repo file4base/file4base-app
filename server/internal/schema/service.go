@@ -535,6 +535,9 @@ func (s *Service) EnsureSystemTablesWithCredentials(ctx context.Context, initial
 	// older one end up with the same columns and foreign keys.
 	queries = append(queries, valueListOptionsSQL(s.driver.Dialect().Engine())...)
 	queries = append(queries, customFunctionNameIndexSQL(s.driver.Dialect().Engine())...)
+	// Privilege sets and the account column that points at one (see
+	// privilege_sets.go and docs/specs/privilege_sets.md).
+	queries = append(queries, privilegeSetDDL(ts, s.driver.Dialect().Engine())...)
 	// The record ID allocators of MariaDB and SQLite (see dbal.RecordIDsTable).
 	if e := s.driver.Dialect().Engine(); e == dbal.EngineMariaDB || e == dbal.EngineSQLite {
 		queries = append(queries, dbal.RecordIDsTableSQL)
@@ -557,7 +560,11 @@ func (s *Service) EnsureSystemTablesWithCredentials(ctx context.Context, initial
 	if err := s.ensureRecordIdentity(ctx); err != nil {
 		return err
 	}
+	if err := s.ensurePrivilegeSets(ctx); err != nil {
+		return err
+	}
 
+	var provisionErr error
 	provisionUser := func(username, password, role string) {
 		username = strings.ToLower(strings.TrimSpace(username))
 		if username == "" {
@@ -575,15 +582,20 @@ func (s *Service) EnsureSystemTablesWithCredentials(ctx context.Context, initial
 			if err == nil {
 				ownerID := uuid.NewString()
 				now := time.Now().UTC()
+				setID, setErr := s.privilegeSetFor(ctx, db, role)
+				if setErr != nil {
+					provisionErr = setErr
+					return
+				}
 				if s.driver.Dialect().Engine() == dbal.EnginePostgres {
 					_, _ = db.ExecContext(ctx,
-						`INSERT INTO sys_users (id, username, password_hash, role, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (username) DO NOTHING`,
-						ownerID, username, string(hash), role, now, now,
+						`INSERT INTO sys_users (id, username, password_hash, role, privilege_set_id, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (username) DO NOTHING`,
+						ownerID, username, string(hash), role, setID, now, now,
 					)
 				} else {
 					_, _ = db.ExecContext(ctx,
-						`INSERT INTO sys_users (id, username, password_hash, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-						ownerID, username, string(hash), role, now, now,
+						`INSERT INTO sys_users (id, username, password_hash, role, privilege_set_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+						ownerID, username, string(hash), role, setID, now, now,
 					)
 				}
 			}
@@ -593,8 +605,7 @@ func (s *Service) EnsureSystemTablesWithCredentials(ctx context.Context, initial
 	if strings.TrimSpace(initialOwnerUser) != "" && initialOwnerPassword != "" {
 		provisionUser(initialOwnerUser, initialOwnerPassword, "owner")
 	}
-
-	return nil
+	return provisionErr
 }
 
 // CreateTable registers metadata and dynamically generates the physical table via DBAL

@@ -1100,6 +1100,8 @@ class PortalConfigModel {
     String? occurrence,
     String? relationshipSide,
     bool clearRelationship = false,
+    // The occurrences a portal several relationships away follows (#194).
+    List<String>? occurrencePath,
     int? initialRow,
     int? rowCount,
     double? rowHeight,
@@ -1115,7 +1117,8 @@ class PortalConfigModel {
     final rowsChanged = clearRelationship ||
         (relationshipId != null && relationshipId != this.relationshipId) ||
         (occurrence != null && occurrence != this.occurrence) ||
-        (relationshipSide != null && relationshipSide != this.relationshipSide);
+        (relationshipSide != null && relationshipSide != this.relationshipSide) ||
+        (occurrencePath != null && occurrencePath.join('\u0000') != this.occurrencePath.join('\u0000'));
     final sortChanged = rowsChanged || (sort != null && sort != this.sort);
     final filterChanged = rowsChanged || (filter != null && filter != this.filter);
     return PortalConfigModel(
@@ -1130,8 +1133,11 @@ class PortalConfigModel {
       allowDeletion: allowDeletion ?? this.allowDeletion,
       sort: sort ?? this.sort,
       filter: filter ?? this.filter,
-      // Choosing a relationship, or none, replaces the path.
-      occurrencePath: clearRelationship || relationshipId != null ? const [] : occurrencePath,
+      // Choosing a relationship, or none, replaces the path; a path replaces
+      // the relationship (see the caller's clearRelationship).
+      occurrencePath: clearRelationship || relationshipId != null
+          ? const []
+          : (occurrencePath ?? this.occurrencePath),
       extra: {
         for (final e in extra.entries)
           if (!(sortChanged && e.key == 'sort_fields') && !(filterChanged && e.key == 'filter_problem'))
@@ -1153,6 +1159,7 @@ class LayoutObjectModel { // picture / document shown inside the object
     this.text = '',
     this.name,
     this.tooltip,
+    this.tooltipFormula,
     this.fieldBinding,
     this.style = const LayoutObjectStyle(),
     this.anchors,
@@ -1183,6 +1190,7 @@ class LayoutObjectModel { // picture / document shown inside the object
       text: json['text'] as String? ?? '',
       name: json['name'] as String?,
       tooltip: json['tooltip'] as String?,
+      tooltipFormula: json['tooltip_formula'] as String?,
       fieldBinding: json['field_binding'] != null
           ? FieldBindingModel.fromJson(json['field_binding'] as Map<String, dynamic>)
           : null,
@@ -1216,7 +1224,7 @@ class LayoutObjectModel { // picture / document shown inside the object
   }
 
   static const _knownKeys = {
-    'id', 'type', 'x', 'y', 'width', 'height', 'text', 'name', 'tooltip', 'field_binding', 'style',
+    'id', 'type', 'x', 'y', 'width', 'height', 'text', 'name', 'tooltip', 'tooltip_formula', 'field_binding', 'style',
     'anchors', 'is_locked', 'portal_config', 'chart_config', 'action', 'tab_order', 'media', 'hide_when',
     'hide_in_find', 'tabs', 'default_panel', 'tab_height', 'panel',
   };
@@ -1236,6 +1244,10 @@ class LayoutObjectModel { // picture / document shown inside the object
   final String text; // label or button text
   final String? name; // object name / identifier
   final String? tooltip;
+
+  /// A tooltip that is a calculation, evaluated against the record shown
+  /// (FileMaker's tooltip calculation). Set when [tooltip] is not.
+  final String? tooltipFormula;
   final FieldBindingModel? fieldBinding;
   final LayoutObjectStyle style;
   final Map<String, bool>? anchors; // top, bottom, left, right
@@ -1330,6 +1342,7 @@ class LayoutObjectModel { // picture / document shown inside the object
         'text': text,
         if (name != null) 'name': name,
         if (tooltip != null) 'tooltip': tooltip,
+        if (tooltipFormula != null) 'tooltip_formula': tooltipFormula,
         if (fieldBinding != null) 'field_binding': fieldBinding!.toJson(),
         'style': style.toJson(),
         if (anchors != null) 'anchors': anchors,
@@ -1359,6 +1372,7 @@ class LayoutObjectModel { // picture / document shown inside the object
     String? text,
     String? name,
     String? tooltip,
+    String? tooltipFormula,
     FieldBindingModel? fieldBinding,
     LayoutObjectStyle? style,
     Map<String, bool>? anchors,
@@ -1394,6 +1408,7 @@ class LayoutObjectModel { // picture / document shown inside the object
       text: text ?? this.text,
       name: name ?? this.name,
       tooltip: tooltip ?? this.tooltip,
+      tooltipFormula: tooltipFormula ?? this.tooltipFormula,
       fieldBinding: fieldBinding ?? this.fieldBinding,
       style: style ?? this.style,
       anchors: anchors ?? this.anchors,

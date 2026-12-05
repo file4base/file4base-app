@@ -169,6 +169,11 @@ abstract class DocumentActionHost {
   /// null when the layout cannot be drawn.
   Future<List<PdfSheetPage>?> actionRenderRecordsPdf(String records);
 
+  /// The workbook (.xlsx bytes) of [records], as `actionRenderRecordsPdf`
+  /// reads them. Empty bytes when there is no record to write; null when
+  /// the records cannot be read.
+  Future<Uint8List?> actionRenderRecordsWorkbook(String records);
+
   /// Makes each record of the found set the current one in turn, in order,
   /// and calls [visit] with its 1-based position and the found count; stops
   /// when [visit] answers false. The current record is the same afterwards.
@@ -531,7 +536,10 @@ class LayoutActionRunner {
     };
   }
 
-  Future<LayoutActionResult> run(ButtonActionModel action) async {
+  /// Runs [action]. [triggerValues] are what the trigger that started it
+  /// was (`TriggerKeystroke` and the like), for the script and the scripts it
+  /// calls to read with Get(...).
+  Future<LayoutActionResult> run(ButtonActionModel action, {Map<String, String> triggerValues = const {}}) async {
     if (action.isPerformScript) {
       if (action.scriptId == null && (action.scriptName == null || action.scriptName!.isEmpty)) {
         return const LayoutActionResult.stopped('This button has no script selected.');
@@ -540,7 +548,13 @@ class LayoutActionRunner {
       if (parameter == null) {
         return const LayoutActionResult.stopped('Cannot evaluate the script parameter.');
       }
-      return _performScript(id: action.scriptId, name: action.scriptName, depth: 0, parameter: parameter);
+      return _performScript(
+        id: action.scriptId,
+        name: action.scriptName,
+        depth: 0,
+        parameter: parameter,
+        session: triggerValues.isEmpty ? null : (ScriptSessionState()..triggerValues = triggerValues),
+      );
     }
     final step = action.stepType;
     if (step == null) return const LayoutActionResult.stopped('This button has no step selected.');
@@ -1100,14 +1114,7 @@ class LayoutActionRunner {
       case 'save_records_as_pdf':
         return _runSaveRecordsAsPdf(params, vars, context, failOrCapture, boolParam, currentLayoutName());
       case 'save_records_as_excel':
-        session.lastError = 0;
-        if (ext != null) {
-          await ext.actionSaveRecordsAsPdf(
-            path: params['path']?.toString(),
-            dialog: boolParam('dialog', defaultValue: true),
-            append: boolParam('append'),
-          );
-        }
+        return _runSaveRecordsAsExcel(params, vars, context, failOrCapture, boolParam, currentLayoutName());
       case 'install_menu_set':
         session.activeMenuSet = p('menu_set');
         session.lastError = 0;
@@ -1948,6 +1955,62 @@ class LayoutActionRunner {
     return const LayoutActionResult.ok();
   }
 
+  /// Save Records as Excel (#197): the found set (or the current record, or
+  /// the blank layout) written as a workbook at the step's path. The
+  /// workbook is made by the server, from the table's columns as the export
+  /// dialog writes them, not from the layout's fields. A workbook cannot be
+  /// appended to yet, so `append` fails with error 3 rather than rewriting
+  /// the file with other records.
+  Future<LayoutActionResult> _runSaveRecordsAsExcel(
+    Map<String, dynamic> params,
+    Map<String, String> vars,
+    ScriptCallContext context,
+    LayoutActionResult Function(int code, String message) failOrCapture,
+    bool Function(String key, {bool defaultValue}) boolParam,
+    String layoutName,
+  ) async {
+    final session = context.session;
+    final docs = host is DocumentActionHost ? host as DocumentActionHost : null;
+    if (params['save_to'] == 'variable') {
+      return failOrCapture(3, _migrationNote(params, 'Save Records as Excel cannot save into a variable (error 3).'));
+    }
+    if (docs == null) {
+      return failOrCapture(3, 'Save Records as Excel needs a window to read the records from (error 3).');
+    }
+    if (boolParam('append')) {
+      return failOrCapture(3, _migrationNote(params,
+          'Save Records as Excel cannot append to a workbook yet, and does not change one it did not write (error 3).'));
+    }
+    final paths = params['paths'] is List ? (params['paths'] as List).join('\n') : params['path']?.toString() ?? '';
+    var text = _pathText(paths, vars, context);
+    if (text.trim().isEmpty) {
+      final name = (layoutName.isEmpty ? 'Untitled' : layoutName).replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+      text = '${files.documentsPath}$name.xlsx';
+    }
+    final path = files.resolve(text);
+    if (path == null) {
+      return failOrCapture(800, 'Save Records as Excel cannot create "$text" (error 800): $_pathModel.');
+    }
+    final records = switch (params['records']?.toString()) {
+      'current' => 'current',
+      'blank' => 'blank',
+      _ => 'browsed',
+    };
+    final Uint8List? bytes = await docs.actionRenderRecordsWorkbook(records);
+    if (bytes == null) return failOrCapture(3, 'Save Records as Excel could not read the records (error 3).');
+    if (bytes.isEmpty) return failOrCapture(401, 'Save Records as Excel has no record to save (error 401).');
+    try {
+      await files.write(path, bytes);
+    } on Object catch (e) {
+      return failOrCapture(800, 'Save Records as Excel could not write "$path" (error 800): $e');
+    }
+    session.lastError = 0;
+    if (boolParam('auto_open')) {
+      await docs.actionOpenDocument(path, files.nativePath(path), bytes);
+    }
+    return const LayoutActionResult.ok();
+  }
+
   /// Send Mail (#133).
   ///
   /// With its dialog and via the e-mail client, the step opens a draft in
@@ -2633,6 +2696,10 @@ class LayoutActionRunner {
     'RecordNumber',
     'TotalRecordCount',
     'AccountName',
+    'TriggerKeystroke',
+    'TriggerModifierKeys',
+    'TriggerCurrentPanel',
+    'TriggerTargetPanel',
   ];
 
   /// [formula] evaluated by the server with the script's variables and the
@@ -2825,6 +2892,15 @@ class LayoutActionRunner {
           return (ext?.actionCurrentRecordNumber ?? 0).toString();
         case 'totalrecordcount':
           return (ext?.actionTotalRecordCount ?? 0).toString();
+        // What the trigger that started the script was (#195); empty outside one.
+        case 'triggerkeystroke':
+          return session.triggerValues['TriggerKeystroke'] ?? '';
+        case 'triggermodifierkeys':
+          return session.triggerValues['TriggerModifierKeys'] ?? '';
+        case 'triggercurrentpanel':
+          return session.triggerValues['TriggerCurrentPanel'] ?? '';
+        case 'triggertargetpanel':
+          return session.triggerValues['TriggerTargetPanel'] ?? '';
         case 'accountname':
           final acc = host.actionResolveText('{{AccountName}}');
           return acc == '{{AccountName}}' ? '' : acc;
