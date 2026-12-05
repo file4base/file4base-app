@@ -95,6 +95,75 @@ List<RelatedTarget> reachableTargets({
   return targets;
 }
 
+/// The occurrences a layout's occurrence reaches through two or more
+/// relationships, up to [maxHops] of them (#194), each as a target whose
+/// [RelatedTarget.path] names the occurrences reached in turn, the last being
+/// its own. The one relationship alone reaches is [reachableTargets]'.
+///
+/// A path is offered only where every step joins two occurrences by exactly
+/// one relationship: where two are joined by more than one, the path could
+/// not say which the portal follows, so the server would refuse it. A path
+/// never goes through another solution's occurrence, nor over an occurrence
+/// it has been to, nor through a relationship joining an occurrence to itself.
+List<RelatedTarget> reachablePaths({
+  required String fromOccurrence,
+  required Iterable<RelationshipModel> relationships,
+  required Map<String, TableOccurrenceModel> occurrencesById,
+  required Map<String, TableModel> tablesById,
+  int maxHops = 3,
+}) {
+  TableOccurrenceModel? start;
+  for (final o in occurrencesById.values) {
+    if (o.id == fromOccurrence || o.name == fromOccurrence) {
+      start = o;
+      break;
+    }
+  }
+  if (start == null || start.isExternal) return const [];
+
+  // Each step out of an occurrence, and how many relationships join each pair.
+  final steps = <String, List<RelatedTarget>>{};
+  final joins = <String, int>{};
+  String pairOf(String a, String b) => a.compareTo(b) <= 0 ? '$a\x00$b' : '$b\x00$a';
+  for (final rel in relationships) {
+    final left = occurrencesById[rel.leftOccurrenceId];
+    final right = occurrencesById[rel.rightOccurrenceId];
+    if (left == null || right == null || left.isExternal || right.isExternal) continue;
+    if (left.id == right.id) continue;
+    final leftTable = tablesById[left.baseTableId];
+    final rightTable = tablesById[right.baseTableId];
+    if (leftTable == null || rightTable == null) continue;
+    joins.update(pairOf(left.id, right.id), (n) => n + 1, ifAbsent: () => 1);
+    steps.putIfAbsent(left.id, () => []).add(
+        RelatedTarget(relationship: rel, occurrence: right, table: rightTable));
+    steps.putIfAbsent(right.id, () => []).add(
+        RelatedTarget(relationship: rel, occurrence: left, table: leftTable, side: 'left'));
+  }
+
+  final out = <RelatedTarget>[];
+  void walk(String at, Set<String> visited, List<String> names) {
+    if (names.length >= maxHops) return;
+    for (final step in steps[at] ?? const <RelatedTarget>[]) {
+      final next = step.occurrence.id;
+      if (visited.contains(next) || joins[pairOf(at, next)] != 1) continue;
+      final path = [...names, step.occurrence.name];
+      if (path.length >= 2) {
+        out.add(RelatedTarget(
+          relationship: step.relationship,
+          occurrence: step.occurrence,
+          table: step.table,
+          side: step.side,
+          path: path,
+        ));
+      }
+      walk(next, {...visited, next}, path);
+    }
+  }
+
+  walk(start.id, {start.id}, const []);
+  return out;
+}
+
 /// The catalog a portal or a related field needs to reach the other side of a
 /// relationship, and the record it starts from.
 class RelatedContext {

@@ -1100,6 +1100,8 @@ class PortalConfigModel {
     String? occurrence,
     String? relationshipSide,
     bool clearRelationship = false,
+    // The occurrences a portal several relationships away follows (#194).
+    List<String>? occurrencePath,
     int? initialRow,
     int? rowCount,
     double? rowHeight,
@@ -1115,7 +1117,8 @@ class PortalConfigModel {
     final rowsChanged = clearRelationship ||
         (relationshipId != null && relationshipId != this.relationshipId) ||
         (occurrence != null && occurrence != this.occurrence) ||
-        (relationshipSide != null && relationshipSide != this.relationshipSide);
+        (relationshipSide != null && relationshipSide != this.relationshipSide) ||
+        (occurrencePath != null && occurrencePath.join('\u0000') != this.occurrencePath.join('\u0000'));
     final sortChanged = rowsChanged || (sort != null && sort != this.sort);
     final filterChanged = rowsChanged || (filter != null && filter != this.filter);
     return PortalConfigModel(
@@ -1130,8 +1133,11 @@ class PortalConfigModel {
       allowDeletion: allowDeletion ?? this.allowDeletion,
       sort: sort ?? this.sort,
       filter: filter ?? this.filter,
-      // Choosing a relationship, or none, replaces the path.
-      occurrencePath: clearRelationship || relationshipId != null ? const [] : occurrencePath,
+      // Choosing a relationship, or none, replaces the path; a path replaces
+      // the relationship (see the caller's clearRelationship).
+      occurrencePath: clearRelationship || relationshipId != null
+          ? const []
+          : (occurrencePath ?? this.occurrencePath),
       extra: {
         for (final e in extra.entries)
           if (!(sortChanged && e.key == 'sort_fields') && !(filterChanged && e.key == 'filter_problem'))

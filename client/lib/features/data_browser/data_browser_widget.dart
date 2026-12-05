@@ -2716,11 +2716,38 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
     );
   }
 
+  /// The key a criterion on a field along a path of occurrences is held under
+  /// (#194): the layout's occurrence, the occurrences followed and the field,
+  /// as JSON after "path:", which no field name starts with.
+  static String pathCriterionKey(String context, List<String> path, String field) =>
+      'path:${jsonEncode({'context': context, 'path': path, 'field': field})}';
+
+  /// Reads back what [pathCriterionKey] wrote, or null for any other key.
+  static ({String context, List<String> path, String field})? parsePathCriterionKey(String key) {
+    if (!key.startsWith('path:')) return null;
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(key.substring('path:'.length));
+    } on FormatException {
+      return null;
+    }
+    if (decoded is! Map) return null;
+    final path = decoded['path'];
+    final field = decoded['field'];
+    if (path is! List || field is! String) return null;
+    return (
+      context: '${decoded['context'] ?? ''}',
+      path: [for (final occurrence in path) '$occurrence'],
+      field: field,
+    );
+  }
+
   static List<Map<String, dynamic>> criteriaFor(Map<String, String> values) {
     final criteria = <Map<String, dynamic>>[];
     values.forEach((key, raw) {
-      final related = parseRelatedCriterionKey(key);
-      final fieldName = related?.field ?? key;
+      final along = parsePathCriterionKey(key);
+      final related = along == null ? parseRelatedCriterionKey(key) : null;
+      final fieldName = along?.field ?? related?.field ?? key;
       var text = raw.trim();
       if (text.isEmpty) return;
 
@@ -2774,6 +2801,14 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
         if (related.side != null) {
           criteria.last['side'] = related.side;
         }
+      }
+      // A criterion along a path names the layout's occurrence it is read
+      // from and the occurrences followed (#194).
+      if (along != null && criteria.isNotEmpty) {
+        if (along.context.isNotEmpty) {
+          criteria.last['occurrence'] = along.context;
+        }
+        criteria.last['occurrence_path'] = along.path;
       }
     });
     return criteria;
@@ -4404,26 +4439,24 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
         // Customers layout (#36). It is read through the relationship, not
         // from the record in hand, so none of what follows applies.
         if (obj.fieldBinding?.readsRelated ?? false) {
-          if (isFindMode && obj.fieldBinding!.isAlongPath) {
-            // A find follows one relationship; a field several away is not
-            // a criterion yet.
-            return relatedNotice('${obj.fieldBinding!.qualifiedName} takes no criteria',
-                isDark: isDark, radius: obj.style.cornerRadius);
-          }
           if (isFindMode) {
             // A criterion here finds the records whose *related* records
-            // match it (#46), so the box is a real criterion box.
+            // match it (#46), so the box is a real criterion box. A field
+            // several relationships away is the same kind of box, along its
+            // path (#194).
             final binding = obj.fieldBinding!;
             if (!binding.allowFindEntry) {
               return relatedNotice('${binding.qualifiedName} takes no criteria',
                   isDark: isDark, radius: obj.style.cornerRadius);
             }
-            final key = relatedCriterionKey(
-              binding.relationshipId ?? '',
-              binding.tableOccurrence ?? '',
-              binding.fieldName,
-              side: binding.relationshipSide,
-            );
+            final key = binding.isAlongPath
+                ? pathCriterionKey(widget.layout?.tableOccurrence ?? '', binding.occurrencePath, binding.fieldName)
+                : relatedCriterionKey(
+                    binding.relationshipId ?? '',
+                    binding.tableOccurrence ?? '',
+                    binding.fieldName,
+                    side: binding.relationshipSide,
+                  );
             final controller = _findControllers.putIfAbsent(key, () {
               return TextEditingController(text: _currentFindRequest.values[key] ?? '');
             });

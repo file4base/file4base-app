@@ -39,11 +39,24 @@ type FindCriterion struct {
 	RelationshipID string `json:"relationship_id,omitempty"`
 	Occurrence     string `json:"occurrence,omitempty"`
 	Side           string `json:"side,omitempty"`
+
+	// OccurrencePath searches a field of an occurrence several relationships
+	// away from the one Occurrence names (#194): the occurrences are followed in
+	// turn, as a layout's field along the same path reads them. It takes no
+	// RelationshipID.
+	OccurrencePath []string `json:"occurrence_path,omitempty"`
 }
 
-// isRelated reports whether the criterion searches a related record.
+// isRelated reports whether the criterion searches a related record, through
+// one relationship or along a path.
 func (c FindCriterion) isRelated() bool {
-	return strings.TrimSpace(c.RelationshipID) != ""
+	return strings.TrimSpace(c.RelationshipID) != "" || len(c.OccurrencePath) > 0
+}
+
+// isAlongPath reports whether the criterion searches along a path of
+// occurrences rather than through one relationship.
+func (c FindCriterion) isAlongPath() bool {
+	return strings.TrimSpace(c.RelationshipID) == "" && len(c.OccurrencePath) > 0
 }
 
 // FindRequest represents one disjunctive search request (OR unit)

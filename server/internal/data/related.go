@@ -1211,6 +1211,9 @@ type relatedFindTarget struct {
 	// External is set when the related table is another solution's: each
 	// criterion on it is run there first (see externalFind).
 	External *externalFind
+	// Path is set for a criterion along a path of occurrences (#194): the
+	// walk of its hops, and TableName the last table of the path.
+	Path *pathWalk
 }
 
 // resolveFindRelations resolves every relationship the criteria reach
@@ -1226,6 +1229,14 @@ func (s *Service) resolveFindRelations(
 			}
 			key := relatedFindKey(crit)
 			if _, done := targets[key]; done {
+				continue
+			}
+			if crit.isAlongPath() {
+				target, err := pathFindTarget(ctx, s, tableName, crit)
+				if err != nil {
+					return nil, err
+				}
+				targets[key] = target
 				continue
 			}
 
@@ -1268,6 +1279,10 @@ func (s *Service) resolveFindRelations(
 // relatedFindKey identifies a resolved relationship: the same relationship
 // read from the same side resolves once.
 func relatedFindKey(crit FindCriterion) string {
+	if crit.isAlongPath() {
+		return "path\x00" + strings.TrimSpace(crit.Occurrence) + "\x00" +
+			strings.ToLower(strings.Join(trimmedPath(crit.OccurrencePath), "\x01"))
+	}
 	return strings.TrimSpace(crit.RelationshipID) + "\x00" + strings.TrimSpace(crit.Occurrence) + "\x00" +
 		strings.ToLower(strings.TrimSpace(crit.Side))
 }
@@ -1301,6 +1316,9 @@ func relatedCriterionClause(
 	target, ok := targets[relatedFindKey(crit)]
 	if !ok {
 		return "", fmt.Errorf("%w: %s", ErrRelationshipNotFound, crit.RelationshipID)
+	}
+	if target.Path != nil {
+		return pathCriterionClause(dialect, tableName, fields, crit, target, idx, values)
 	}
 	if target.External != nil {
 		return target.External.clause(dialect, tableName, fields, target, crit, idx, values)

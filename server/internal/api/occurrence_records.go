@@ -154,7 +154,7 @@ func refuseRelatedCriteria(w http.ResponseWriter, r *http.Request, requests []da
 	}
 	for _, req := range requests {
 		for _, crit := range req.Criteria {
-			if strings.TrimSpace(crit.RelationshipID) != "" {
+			if strings.TrimSpace(crit.RelationshipID) != "" || len(crit.OccurrencePath) > 0 {
 				writeExternalUnavailable(w, r, external.Unsupported("a find on a field of a related record"))
 				return true
 			}
