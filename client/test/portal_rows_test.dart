@@ -84,14 +84,14 @@ class _Api extends ApiClient {
       ];
 
   @override
-  Future<List<Map<String, dynamic>>> listRelatedRows(String table, String id,
+  Future<RelatedRowsPage> listRelatedRows(String table, String id,
           {required String relationshipId,
           String? occurrence,
           String? side,
           List<String>? sort,
           int limit = 100,
           int offset = 0}) async =>
-      [for (final r in id == 'p-2' ? others : children) Map<String, dynamic>.of(r)];
+      (records: [for (final r in id == 'p-2' ? others : children) Map<String, dynamic>.of(r)], more: false);
 
   /// Whether a portal along a path was given only its first records.
   bool alongMore = false;

@@ -91,7 +91,7 @@ class _Api extends ApiClient {
       listRows(table);
 
   @override
-  Future<List<Map<String, dynamic>>> listRelatedRows(String table, String id,
+  Future<RelatedRowsPage> listRelatedRows(String table, String id,
           {required String relationshipId,
           String? occurrence,
           String? side,
@@ -99,13 +99,13 @@ class _Api extends ApiClient {
           int limit = 100,
           int offset = 0}) async {
     if (logging) log.add('related $id');
-    return _related(id);
+    return (records: _related(id), more: false);
   }
 
   @override
-  Future<Map<String, List<Map<String, dynamic>>>> listRelatedRowsBatch(String table, List<String> ids,
+  Future<Map<String, RelatedRowsPage>> listRelatedRowsBatch(String table, List<String> ids,
           {required String relationshipId, String? occurrence, String? side, List<String>? sort, int limit = 100}) async =>
-      {for (final id in ids) id: _related(id)};
+      {for (final id in ids) id: (records: _related(id), more: false)};
 
   /// The server knows `Tag ( text )`; the client does not.
   @override

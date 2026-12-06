@@ -6521,9 +6521,9 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
               side: target.requestSide,
               limit: ApiClient.maxPageSize);
           for (final id in chunk) {
-            final rowsOf = batch[id] ?? const <Map<String, dynamic>>[];
-            if (rowsOf.length >= ApiClient.maxPageSize) more = true;
-            for (final r in rowsOf) {
+            final page = batch[id] ?? (records: const <Map<String, dynamic>>[], more: false);
+            if (page.more) more = true;
+            for (final r in page.records) {
               if (seen.add(r['id']?.toString() ?? '')) found.add(r);
             }
           }
