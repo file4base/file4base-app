@@ -6643,12 +6643,13 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
         row = n;
     }
     // A portal that read only its first related records does not have its
-    // last one: a row past those it has, or the last one, is refused (any
-    // row when the page read is not in the portal's order), and
+    // last one: a row past those it has, or the last one, is refused, and
     // no row is left active, so a step after it (Delete Portal Row) never
     // acts on another row than the one asked for. Next past them ends a
-    // loop like the last row does.
-    if (rows.unordered || (rows.truncated && (t == 'last' || row > count))) {
+    // loop like the last row does. The first records read are the first of
+    // the portal's order: a portal along a path sorts them all before it
+    // takes the page (#206).
+    if (rows.truncated && (t == 'last' || row > count)) {
       _deactivatePortal();
       return GoToRecordOutcome(moved: false, atBoundary: t == 'next', errorCode: 3);
     }
