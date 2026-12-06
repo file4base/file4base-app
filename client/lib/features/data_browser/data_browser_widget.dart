@@ -51,6 +51,7 @@ class DataBrowserWidget extends StatefulWidget {
     this.onExitApplication,
     this.onAdjustWindow,
     this.onGoHome,
+    this.onInstallMenuSet,
     this.externalOccurrences = const {},
     this.externalDatabase,
     this.privileges,
@@ -85,6 +86,11 @@ class DataBrowserWidget extends StatefulWidget {
   final VoidCallback? onExitApplication;
   final ValueChanged<String>? onAdjustWindow;
   final VoidCallback? onGoHome;
+
+  /// Installs the menu set named in a script's Install Menu Set step (#267),
+  /// making it the solution's default when `fileDefault` is true. Null when the
+  /// shell has no menu-set support; the step then keeps the set in the session only.
+  final Future<bool> Function({required String name, required bool fileDefault})? onInstallMenuSet;
 
   /// Lowercased names and ids of the occurrences of another solution's table
   /// (#107). A field object of one of them is shown as unavailable, never
@@ -154,6 +160,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
     implements
         LayoutActionHost,
         ExtendedLayoutActionHost,
+        InstalledMenuSetHost,
         AutoEnterActionHost,
         CalculationContextHost,
         RelatedFieldHost,
@@ -5940,6 +5947,15 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
       return;
     }
     await launchUrl(uri, mode: LaunchMode.externalApplication);
+  }
+
+  // ---- InstalledMenuSetHost (#267) ----
+
+  @override
+  Future<bool> actionInstallMenuSet({required String name, required bool fileDefault}) async {
+    final install = widget.onInstallMenuSet;
+    if (install == null) return false;
+    return install(name: name, fileDefault: fileDefault);
   }
 
   // ---- ExtendedLayoutActionHost (#133) ----
