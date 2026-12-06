@@ -58,6 +58,9 @@ const (
 	dateLayout      = "2006-01-02"
 	timeLayout      = "15:04:05"
 	timestampLayout = "2006-01-02 15:04:05"
+	// timestampOffsetLayout reads a timestamp that names its offset from UTC,
+	// as SQLite writes one from a computed column.
+	timestampOffsetLayout = "2006-01-02 15:04:05Z07:00"
 	// formats write the fraction of a second only when there is one.
 	timeFormat      = "15:04:05.999999999"
 	timestampFormat = "2006-01-02 15:04:05.999999999"
@@ -180,7 +183,13 @@ func Format(kind Kind, raw any) (string, error) {
 		case int64:
 			return strconv.FormatInt(v, 10), nil
 		case float64:
-			return decimal.NewFromFloat(v).String(), nil
+			// A REAL reads to the 15 significant digits a SQLite number keeps:
+			// 0.3/0.1 reads 3, not the binary neighbour of 3.
+			d, err := decimal.NewFromString(strconv.FormatFloat(v, 'g', 15, 64))
+			if err != nil {
+				return "", err
+			}
+			return d.String(), nil
 		case bool:
 			if v {
 				return "1", nil
@@ -210,11 +219,15 @@ func Format(kind Kind, raw any) (string, error) {
 		case time.Time:
 			at = v.UTC()
 		case string:
-			parsed, err := time.Parse(timestampLayout, strings.Replace(strings.TrimSpace(v), "T", " ", 1))
+			text := strings.Replace(strings.TrimSpace(v), "T", " ", 1)
+			parsed, err := time.Parse(timestampLayout, text)
+			if err != nil {
+				parsed, err = time.Parse(timestampOffsetLayout, text)
+			}
 			if err != nil {
 				return "", fmt.Errorf("%q is not a timestamp", v)
 			}
-			at = parsed
+			at = parsed.UTC()
 		default:
 			return "", fmt.Errorf("%v is not a timestamp", raw)
 		}

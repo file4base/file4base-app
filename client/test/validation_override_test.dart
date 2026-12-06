@@ -118,4 +118,13 @@ void main() {
     expect(find.textContaining('Allow this value?'), findsNothing);
     expect(api.updates, ['ABCD override=false']);
   });
+
+  testWidgets('a rejected save fails the commit, so what follows does not run on an unsaved record (#206)', (tester) async {
+    final api = _Api(overridable: false);
+    final state = await _browse(tester, api);
+    await _type(tester, state, 'ABCD');
+    expect(await state.actionCommitBeforeImport(), isFalse);
+    expect(api.rows.first['code'], 'ABC');
+    expect(find.textContaining('Error saving'), findsWidgets, reason: 'the person is told why');
+  });
 }

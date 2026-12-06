@@ -951,6 +951,10 @@ func AnalyzeAndConvert(req MigrationRequest) (*ConvertedSolution, error) {
 	}
 	bundle.Catalog = append(bundle.Catalog, scriptMenu.entries...)
 	report.Counts.Scripts = len(bundle.Scripts)
+	// The scripts' fields and formulas are bound to the imported names (#206).
+	for _, it := range bindScriptSteps(bundle, binding) {
+		addReportItem(report, it)
+	}
 	// Only now are the scripts known, which the layouts' triggers run.
 	for _, it := range bindLayoutTriggers(bundle, scripts, binding, report.SolutionName) {
 		addReportItem(report, it)

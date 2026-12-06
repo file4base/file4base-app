@@ -215,6 +215,12 @@ class ScriptSessionState {
   /// Active custom menu set recorded by `Install Menu Set`.
   String activeMenuSet = '';
 
+  /// What the trigger that started this script was: `TriggerKeystroke`,
+  /// `TriggerModifierKeys`, `TriggerCurrentPanel` and `TriggerTargetPanel`,
+  /// read by Get(...) in the script and in the scripts it calls. Empty when
+  /// the script was not started by a trigger, as FileMaker answers.
+  Map<String, String> triggerValues = const {};
+
   /// Most recent `Print Setup` configuration.
   Map<String, dynamic> printSettings = <String, dynamic>{};
 
@@ -233,6 +239,16 @@ class ScriptSessionState {
   }
 
   String get currentWindowName => windows.isEmpty ? 'Main' : windows.last.name;
+}
+
+/// A host that can install a custom menu set (#267). A host without it keeps
+/// the set in the script's session only.
+abstract class InstalledMenuSetHost {
+  /// Makes the set named [name] the one the menu bar shows, for the session;
+  /// with [fileDefault], also the solution's default, kept by the server and
+  /// shown from the next open. False when there is no set of that name, or the
+  /// server does not keep it.
+  Future<bool> actionInstallMenuSet({required String name, required bool fileDefault});
 }
 
 /// Optional extended host capabilities for full FileMaker script execution

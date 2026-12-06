@@ -63,19 +63,37 @@ var LayoutTriggerSlots = []LayoutTriggerSlot{
 // False keeps it uncommitted), OnRecordRevert before it is reverted (False
 // keeps the changes), OnModeEnter after the window enters a mode and
 // OnModeExit before it leaves one (False stays in the mode).
-var ListTriggerEvents = []string{"OnRecordLoad", "OnRecordCommit", "OnRecordRevert", "OnModeEnter", "OnModeExit"}
+//
+// OnLayoutKeystroke runs before a keystroke that no field takes, and
+// OnLayoutSizeChange after the window is resized; a False result of the
+// first cancels the keystroke.
+var ListTriggerEvents = []string{
+	"OnRecordLoad", "OnRecordCommit", "OnRecordRevert", "OnModeEnter", "OnModeExit",
+	"OnLayoutKeystroke", "OnLayoutSizeChange",
+}
 
 // ObjectTriggerEvents are the events of a field object's triggers File4Base
 // runs: OnObjectEnter after the field becomes active, OnObjectModify after
 // its content changes, OnObjectValidate before a changed value is validated
 // and saved (False keeps it unsaved, in the active field), OnObjectSave after
-// it is saved (False keeps the field active) and OnObjectExit before the
-// field is left (False keeps it active).
-var ObjectTriggerEvents = []string{"OnObjectEnter", "OnObjectExit", "OnObjectModify", "OnObjectValidate", "OnObjectSave"}
+// it is saved (False keeps the field active), OnObjectExit before the field
+// is left (False keeps it active) and OnObjectKeystroke before a character
+// typed into the field (False cancels it).
+var ObjectTriggerEvents = []string{
+	"OnObjectEnter", "OnObjectExit", "OnObjectModify", "OnObjectValidate", "OnObjectSave", "OnObjectKeystroke",
+}
+
+// PanelTriggerEvents are the events of a tab or slide control File4Base
+// runs: OnPanelSwitch before the control changes its panel (False keeps the
+// panel it is on).
+var PanelTriggerEvents = []string{"OnPanelSwitch"}
 
 // findModeTriggerEvents are the events File4Base runs in Find mode as well,
 // for a trigger FileMaker runs there.
-var findModeTriggerEvents = []string{"OnObjectEnter", "OnObjectExit", "OnObjectModify", "OnModeEnter", "OnModeExit"}
+var findModeTriggerEvents = []string{
+	"OnObjectEnter", "OnObjectExit", "OnObjectModify", "OnModeEnter", "OnModeExit",
+	"OnObjectKeystroke", "OnLayoutKeystroke",
+}
 
 // LayoutTriggerEventRuns reports whether File4Base runs a layout trigger of
 // the given FileMaker event.
@@ -95,11 +113,23 @@ func ObjectTriggerEventRuns(event string) bool {
 	return containsFold(ObjectTriggerEvents, event)
 }
 
+// PanelTriggerEventRuns reports whether File4Base runs a trigger of the
+// event set on a tab or slide control.
+func PanelTriggerEventRuns(event string) bool {
+	return containsFold(PanelTriggerEvents, event)
+}
+
+// isPanelControl reports whether a layout object type is a tab or slide
+// control, the objects OnPanelSwitch is set on.
+func isPanelControl(objectType string) bool {
+	return strings.EqualFold(objectType, "tab_control") || strings.EqualFold(objectType, "slide_control")
+}
+
 // TriggerEventRuns reports whether File4Base runs a trigger of the event,
 // set on a layout object or on the layout itself.
 func TriggerEventRuns(event string, onObject bool) bool {
 	if onObject {
-		return ObjectTriggerEventRuns(event)
+		return ObjectTriggerEventRuns(event) || PanelTriggerEventRuns(event)
 	}
 	return LayoutTriggerEventRuns(event)
 }
@@ -658,7 +688,19 @@ func describeTrigger(l *layoutDefinition, id, event string, entry map[string]int
 		}
 	}
 	switch {
-	case onObject && !ObjectTriggerEventRuns(event):
+	case onObject && PanelTriggerEventRuns(event) && t.ObjectID == "":
+		t.Problems = append(t.Problems, ScriptTriggerProblem{
+			Code:    TriggerProblemObjectMissing,
+			Message: fmt.Sprintf("The object it was set on (%s) is not on the File4Base layout.", t.ObjectLabel),
+			Remedy:  "Add the object to the layout in Layout mode, and set the trigger on it there.",
+		})
+	case onObject && PanelTriggerEventRuns(event) && !isPanelControl(t.ObjectType):
+		t.Problems = append(t.Problems, ScriptTriggerProblem{
+			Code:    TriggerProblemObjectType,
+			Message: fmt.Sprintf("File4Base runs OnPanelSwitch on tab and slide controls; this one is set on a %s.", firstNonBlank(t.ObjectType, "layout object")),
+			Remedy:  "Leave it disabled, or set the trigger on a tab or slide control of the layout instead.",
+		})
+	case onObject && !PanelTriggerEventRuns(event) && !ObjectTriggerEventRuns(event):
 		t.Problems = append(t.Problems, ScriptTriggerProblem{
 			Code: TriggerProblemUnsupportedEvent,
 			Message: fmt.Sprintf("File4Base does not run %s triggers set on layout objects yet; it runs %s on fields. The trigger is kept so it is not lost.",
@@ -671,7 +713,7 @@ func describeTrigger(l *layoutDefinition, id, event string, entry map[string]int
 			Message: fmt.Sprintf("The object it was set on (%s) is not on the File4Base layout.", t.ObjectLabel),
 			Remedy:  "Add the object to the layout in Layout mode, and set the trigger on it there.",
 		})
-	case onObject && !strings.EqualFold(t.ObjectType, "field"):
+	case onObject && !PanelTriggerEventRuns(event) && !strings.EqualFold(t.ObjectType, "field"):
 		t.Problems = append(t.Problems, ScriptTriggerProblem{
 			Code:    TriggerProblemObjectType,
 			Message: fmt.Sprintf("File4Base runs object triggers on fields; this one is set on a %s.", firstNonBlank(t.ObjectType, "layout object")),
@@ -738,7 +780,7 @@ func layoutObjects(def map[string]interface{}) map[string]map[string]interface{}
 func (s *Service) layoutDefinitions(ctx context.Context, q queryer, forUpdate bool) ([]*layoutDefinition, error) {
 	query := `SELECT id, name, definition FROM sys_layouts`
 	if forUpdate {
-		query += ` FOR UPDATE`
+		query += dbal.RowLockClause(s.driver.Dialect().Engine())
 	}
 	rows, err := q.QueryContext(ctx, query)
 	if err != nil {

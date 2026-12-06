@@ -414,10 +414,10 @@ func RequireCapability(capability string) func(http.Handler) http.Handler {
 
 // sessionAllows reports whether a session holds a capability. A
 // server-account session holds what its grant gives (export, import) and
-// never the database's role privileges, which its owner could change.
+// never the privileges of its account's set, which its owner could change.
 func sessionAllows(r *http.Request, sess auth.Session, capability string) (bool, error) {
 	if sess.ServerAccount == "" {
-		return schemaService(r).RoleAllows(r.Context(), sess.Role, capability)
+		return schemaService(r).AccountAllows(r.Context(), sess.UserID, capability)
 	}
 	return serverGrantAllows(sess.Grant, capability), nil
 }

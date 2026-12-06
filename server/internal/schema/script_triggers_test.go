@@ -63,7 +63,7 @@ func TestScriptTriggers_ReviewEnableAndDisable(t *testing.T) {
 			quarantined(ids["object"], "OnObjectSave", map[string]interface{}{"object_id": "obj-1"}),
 			quarantined(ids["missing"], "OnLayoutExit", map[string]interface{}{"script_name": "No Such Script"}),
 			quarantined(ids["param"], "OnLayoutExit", map[string]interface{}{"parameter_problem": `reads "Gone::field", which the imported tables do not have`}),
-			quarantined(ids["keys"], "OnLayoutKeystroke", nil),
+			quarantined(ids["keys"], "OnTabSwitch", nil),
 			quarantined(ids["button"], "OnObjectEnter", map[string]interface{}{"object_id": "obj-2"}),
 			quarantined(ids["findonly"], "OnRecordCommit", map[string]interface{}{"modes": []interface{}{"find"}}),
 			quarantined(ids["save2"], "OnObjectSave", map[string]interface{}{"object_id": "obj-1"}),

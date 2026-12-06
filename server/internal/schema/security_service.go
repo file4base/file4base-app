@@ -336,30 +336,6 @@ func (s *Service) countActiveOwners(ctx context.Context) int {
 	return count
 }
 
-// LayoutAccess returns the access level a user holds on a layout.
-// A layout without an explicit permission row defaults to read_write.
-func (s *Service) LayoutAccess(ctx context.Context, userID, layoutID string) (string, error) {
-	if IsServerAccountMirror(userID) {
-		return mirrorAccess(ctx, userID), nil
-	}
-	q := `SELECT access_level FROM sys_user_permissions WHERE user_id = $1 AND layout_id = $2`
-	if s.driver.Dialect().Engine() != dbal.EnginePostgres {
-		q = `SELECT access_level FROM sys_user_permissions WHERE user_id = ? AND layout_id = ?`
-	}
-	var level string
-	err := s.driver.DB().QueryRowContext(ctx, q, userID, layoutID).Scan(&level)
-	if errors.Is(err, sql.ErrNoRows) {
-		return AccessReadWrite, nil
-	}
-	if err != nil {
-		return AccessNone, fmt.Errorf("failed resolving layout access: %w", err)
-	}
-	if !isValidAccessLevel(level) {
-		return AccessNone, nil
-	}
-	return level, nil
-}
-
 // TablePermissionFor returns the explicit table permission row for userID on
 // tableName, or (nil, nil) if no explicit per-table rule has been set.
 func (s *Service) TablePermissionFor(ctx context.Context, userID, tableName string) (*UserTablePermission, error) {
@@ -391,76 +367,6 @@ func (s *Service) TablePermissionFor(ctx context.Context, userID, tableName stri
 		return nil, fmt.Errorf("failed reading table permission: %w", err)
 	}
 	return &p, nil
-}
-
-// TableAccess returns the access level a user holds on a base table.
-// If an explicit row exists in sys_table_permissions for (user_id, table_name),
-// it takes precedence; otherwise access is derived from the most permissive
-// layout built on the table (defaulting to read_write).
-func (s *Service) TableAccess(ctx context.Context, userID, tableName string) (string, error) {
-	if IsServerAccountMirror(userID) {
-		return mirrorAccess(ctx, userID), nil
-	}
-	tp, err := s.TablePermissionFor(ctx, userID, tableName)
-	if err != nil {
-		return AccessNone, err
-	}
-	if tp != nil {
-		if !isValidAccessLevel(tp.AccessLevel) {
-			return AccessNone, nil
-		}
-		if tp.AccessLevel == AccessReadWrite && !tp.CanCreate && !tp.CanEdit && !tp.CanDelete {
-			return AccessReadOnly, nil
-		}
-		return tp.AccessLevel, nil
-	}
-	q := `SELECT p.access_level
-	      FROM sys_layouts l
-	      JOIN sys_table_occurrences o ON o.id = l.table_occurrence_id
-	      JOIN sys_tables t ON t.id = o.base_table_id
-	      LEFT JOIN sys_user_permissions p ON p.layout_id = l.id AND p.user_id = $1
-	      WHERE t.name = $2`
-	if s.driver.Dialect().Engine() != dbal.EnginePostgres {
-		q = `SELECT p.access_level
-		      FROM sys_layouts l
-		      JOIN sys_table_occurrences o ON o.id = l.table_occurrence_id
-		      JOIN sys_tables t ON t.id = o.base_table_id
-		      LEFT JOIN sys_user_permissions p ON p.layout_id = l.id AND p.user_id = ?
-		      WHERE t.name = ?`
-	}
-	rows, err := s.driver.DB().QueryContext(ctx, q, userID, tableName)
-	if err != nil {
-		return AccessNone, fmt.Errorf("failed resolving table access: %w", err)
-	}
-	defer rows.Close()
-
-	rank := map[string]int{AccessNone: 0, AccessReadOnly: 1, AccessReadWrite: 2}
-	best := -1
-	for rows.Next() {
-		var level sql.NullString
-		if err := rows.Scan(&level); err != nil {
-			return AccessNone, err
-		}
-		current := rank[AccessReadWrite]
-		if level.Valid {
-			current = rank[level.String] // unknown values rank as "none"
-		}
-		if current > best {
-			best = current
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return AccessNone, err
-	}
-
-	switch best {
-	case -1, 2:
-		return AccessReadWrite, nil
-	case 1:
-		return AccessReadOnly, nil
-	default:
-		return AccessNone, nil
-	}
 }
 
 // ListUsers returns all registered users
@@ -528,17 +434,20 @@ func (s *Service) createUser(ctx context.Context, username, password, role strin
 	id := uuid.NewString()
 	now := time.Now().UTC()
 
-	q := `INSERT INTO sys_users (id, username, password_hash, role, is_active, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`
-	if dialect.Engine() != dbal.EnginePostgres {
-		q = `INSERT INTO sys_users (id, username, password_hash, role, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
+	setID, err := s.privilegeSetFor(ctx, db, role)
+	if err != nil {
+		return nil, fmt.Errorf("failed assigning the privilege set of user: %w", err)
 	}
-	args := []interface{}{id, username, string(hash), role, active, now, now}
+	cols, marks := "id, username, password_hash, role, privilege_set_id, is_active", "?, ?, ?, ?, ?, ?"
+	args := []interface{}{id, username, string(hash), role, setID, active}
 	if pending {
-		q = `INSERT INTO sys_users (id, username, password_hash, role, is_active, password_pending, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7)`
-		if dialect.Engine() != dbal.EnginePostgres {
-			q = `INSERT INTO sys_users (id, username, password_hash, role, is_active, password_pending, created_at, updated_at) VALUES (?, ?, ?, ?, ?, TRUE, ?, ?)`
-		}
+		cols += ", password_pending"
+		marks += ", TRUE"
 	}
+	cols += ", created_at, updated_at"
+	marks += ", ?, ?"
+	args = append(args, now, now)
+	q := rebindPlaceholders(dialect.Engine(), "INSERT INTO sys_users ("+cols+") VALUES ("+marks+")")
 
 	_, err = db.ExecContext(ctx, q, args...)
 	if err != nil {
@@ -557,8 +466,22 @@ func (s *Service) createUser(ctx context.Context, username, password, role strin
 }
 
 // UpdateUser updates password and/or role and is_active. Setting a password
-// clears the account's pending-password flag (#198).
+// clears the account's pending-password flag (#198). A role change re-derives the
+// account's privilege set from its rows (privilege_sets.go).
 func (s *Service) UpdateUser(ctx context.Context, id, password, role string, isActive ...*bool) error {
+	before, beforeErr := s.GetUser(ctx, id)
+	if err := s.updateUserRow(ctx, id, password, role, isActive...); err != nil {
+		return err
+	}
+	if beforeErr != nil || role == "" || role == before.Role || IsServerAccountMirror(id) {
+		return nil
+	}
+	// The rows decide the set, so a role change keeps the answers of the rows.
+	return s.syncAccountSet(ctx, id)
+}
+
+// updateUserRow is the account row part of UpdateUser.
+func (s *Service) updateUserRow(ctx context.Context, id, password, role string, isActive ...*bool) error {
 	db := s.driver.DB()
 	dialect := s.driver.Dialect()
 	now := time.Now().UTC()
@@ -772,7 +695,10 @@ func (s *Service) SetUserPermissions(ctx context.Context, userID string, perms [
 		}
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return s.syncAccountSet(ctx, userID)
 }
 
 // GetUserTablePermissions returns all explicit per-table permissions for a user.
@@ -867,5 +793,8 @@ func (s *Service) SetUserTablePermissions(ctx context.Context, userID string, pe
 		}
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return s.syncAccountSet(ctx, userID)
 }

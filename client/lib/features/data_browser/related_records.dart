@@ -95,6 +95,75 @@ List<RelatedTarget> reachableTargets({
   return targets;
 }
 
+/// The occurrences a layout's occurrence reaches through two or more
+/// relationships, up to [maxHops] of them (#194), each as a target whose
+/// [RelatedTarget.path] names the occurrences reached in turn, the last being
+/// its own. The one relationship alone reaches is [reachableTargets]'.
+///
+/// A path is offered only where every step joins two occurrences by exactly
+/// one relationship: where two are joined by more than one, the path could
+/// not say which the portal follows, so the server would refuse it. A path
+/// never goes through another solution's occurrence, nor over an occurrence
+/// it has been to, nor through a relationship joining an occurrence to itself.
+List<RelatedTarget> reachablePaths({
+  required String fromOccurrence,
+  required Iterable<RelationshipModel> relationships,
+  required Map<String, TableOccurrenceModel> occurrencesById,
+  required Map<String, TableModel> tablesById,
+  int maxHops = 3,
+}) {
+  TableOccurrenceModel? start;
+  for (final o in occurrencesById.values) {
+    if (o.id == fromOccurrence || o.name == fromOccurrence) {
+      start = o;
+      break;
+    }
+  }
+  if (start == null || start.isExternal) return const [];
+
+  // Each step out of an occurrence, and how many relationships join each pair.
+  final steps = <String, List<RelatedTarget>>{};
+  final joins = <String, int>{};
+  String pairOf(String a, String b) => a.compareTo(b) <= 0 ? '$a\x00$b' : '$b\x00$a';
+  for (final rel in relationships) {
+    final left = occurrencesById[rel.leftOccurrenceId];
+    final right = occurrencesById[rel.rightOccurrenceId];
+    if (left == null || right == null || left.isExternal || right.isExternal) continue;
+    if (left.id == right.id) continue;
+    final leftTable = tablesById[left.baseTableId];
+    final rightTable = tablesById[right.baseTableId];
+    if (leftTable == null || rightTable == null) continue;
+    joins.update(pairOf(left.id, right.id), (n) => n + 1, ifAbsent: () => 1);
+    steps.putIfAbsent(left.id, () => []).add(
+        RelatedTarget(relationship: rel, occurrence: right, table: rightTable));
+    steps.putIfAbsent(right.id, () => []).add(
+        RelatedTarget(relationship: rel, occurrence: left, table: leftTable, side: 'left'));
+  }
+
+  final out = <RelatedTarget>[];
+  void walk(String at, Set<String> visited, List<String> names) {
+    if (names.length >= maxHops) return;
+    for (final step in steps[at] ?? const <RelatedTarget>[]) {
+      final next = step.occurrence.id;
+      if (visited.contains(next) || joins[pairOf(at, next)] != 1) continue;
+      final path = [...names, step.occurrence.name];
+      if (path.length >= 2) {
+        out.add(RelatedTarget(
+          relationship: step.relationship,
+          occurrence: step.occurrence,
+          table: step.table,
+          side: step.side,
+          path: path,
+        ));
+      }
+      walk(next, {...visited, next}, path);
+    }
+  }
+
+  walk(start.id, {start.id}, const []);
+  return out;
+}
+
 /// The catalog a portal or a related field needs to reach the other side of a
 /// relationship, and the record it starts from.
 class RelatedContext {
@@ -266,19 +335,18 @@ class RelatedContext {
   Future<List<Map<String, dynamic>>> rows(RelatedTarget target, {List<String>? sort, int limit = 100}) =>
       rowsPage(target, sort: sort, limit: limit).then((page) => page.records);
 
-  /// [rows], and whether there may be more related records than those
-  /// read: what the server says along a path, and a full page otherwise.
+  /// [rows], and whether related records go on past those read: exact, as the
+  /// server says it along a path and one away alike (#206).
   Future<({List<Map<String, dynamic>> records, bool more})> rowsPage(RelatedTarget target,
       {List<String>? sort, int limit = 100}) async {
     final recordId = this.recordId!;
     if (target.isAlongPath) {
       return apiClient.listRelatedAlong(fromTable, recordId, path: target.path, context: layoutOccurrence, sort: sort);
     }
-    final records = await _rowsOneAway(target, recordId, sort: sort, limit: limit);
-    return (records: records, more: records.length >= limit);
+    return _rowsOneAway(target, recordId, sort: sort, limit: limit);
   }
 
-  Future<List<Map<String, dynamic>>> _rowsOneAway(RelatedTarget target, String recordId,
+  Future<RelatedRowsPage> _rowsOneAway(RelatedTarget target, String recordId,
       {List<String>? sort, int limit = 100}) {
     if (batched) {
       return RelatedBatcher.of(apiClient).rows(fromTable, recordId, target, sort: sort, limit: limit);
@@ -379,7 +447,7 @@ class RelatedBatcher {
   static final Expando<RelatedBatcher> _byClient = Expando();
 
   final ApiClient apiClient;
-  final Map<_BatchKey, Map<String, Completer<List<Map<String, dynamic>>>>> _pending = {};
+  final Map<_BatchKey, Map<String, Completer<RelatedRowsPage>>> _pending = {};
   final Map<({String table, String context, String path}), Map<String, Completer<Map<String, dynamic>?>>> _pendingAlong = {};
 
   /// The first record at the end of [path] related to [recordId], read with
@@ -393,7 +461,7 @@ class RelatedBatcher {
 
   /// At most [limit] related records of [recordId] that [target] shows, in
   /// the order [sort] gives (the relationship's own when empty).
-  Future<List<Map<String, dynamic>>> rows(String table, String recordId, RelatedTarget target,
+  Future<RelatedRowsPage> rows(String table, String recordId, RelatedTarget target,
       {List<String>? sort, int limit = 100}) {
     if (_pending.isEmpty && _pendingAlong.isEmpty) scheduleMicrotask(() => unawaited(_flush()));
     final key = (
@@ -435,14 +503,14 @@ class RelatedBatcher {
       for (var start = 0; start < ids.length; start += ApiClient.maxRelatedBatch) {
         final chunk = ids.sublist(start, (start + ApiClient.maxRelatedBatch).clamp(0, ids.length));
         try {
-          final rows = await apiClient.listRelatedRowsBatch(key.table, chunk,
+          final pages = await apiClient.listRelatedRowsBatch(key.table, chunk,
               relationshipId: key.relationship,
               occurrence: key.occurrence,
               side: key.side,
               sort: key.sort.isEmpty ? null : [key.sort],
               limit: key.limit);
           for (final id in chunk) {
-            waiting[id]!.complete(rows[id] ?? const []);
+            waiting[id]!.complete(pages[id] ?? (records: const <Map<String, dynamic>>[], more: false));
           }
         } catch (e, st) {
           for (final id in chunk) {
@@ -889,17 +957,11 @@ class PortalRowController extends ChangeNotifier {
   RelatedTarget? _target;
   String? _parentId;
   bool _truncated = false;
-  bool _unordered = false;
   Completer<void> _loaded = Completer<void>();
 
   /// Whether the portal has more related records than [rows]: it read at
   /// most a page of them. Its last row is then not the last record.
   bool get truncated => _truncated;
-
-  /// Whether the rows read are not the first ones in the portal's order:
-  /// a portal along a path reads its first page in the path's order, then
-  /// sorts that page. No row is then at its place.
-  bool get unordered => _unordered;
 
   /// The related records the portal shows, its first row first (past the
   /// rows its "initial row" skips).
@@ -938,12 +1000,11 @@ class PortalRowController extends ChangeNotifier {
   /// Called by the view with the rows it shows. The active row stays the
   /// same record's while it is still in the portal.
   void showRows(List<Map<String, dynamic>> rows,
-      {RelatedTarget? target, String? parentId, bool truncated = false, bool unordered = false}) {
+      {RelatedTarget? target, String? parentId, bool truncated = false}) {
     final activeId = activeRecord?['id']?.toString();
     final sameParent = parentId == _parentId;
     _rows = rows;
     _truncated = truncated;
-    _unordered = unordered;
     _target = target;
     _parentId = parentId;
     if (_active > 0) {
@@ -1118,8 +1179,7 @@ class _PortalViewState extends State<PortalView> {
   void _publishRows() => widget.rowController?.showRows(_visibleRows,
       target: _target,
       parentId: widget.related.recordId,
-      truncated: _truncated,
-      unordered: _truncated && _config.isAlongPath && _config.sortFields.isNotEmpty);
+      truncated: _truncated);
 
   void _reload() => unawaited(_load());
 

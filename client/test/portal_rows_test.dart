@@ -84,14 +84,14 @@ class _Api extends ApiClient {
       ];
 
   @override
-  Future<List<Map<String, dynamic>>> listRelatedRows(String table, String id,
+  Future<RelatedRowsPage> listRelatedRows(String table, String id,
           {required String relationshipId,
           String? occurrence,
           String? side,
           List<String>? sort,
           int limit = 100,
           int offset = 0}) async =>
-      [for (final r in id == 'p-2' ? others : children) Map<String, dynamic>.of(r)];
+      (records: [for (final r in id == 'p-2' ? others : children) Map<String, dynamic>.of(r)], more: false);
 
   /// Whether a portal along a path was given only its first records.
   bool alongMore = false;
@@ -196,13 +196,15 @@ void main() {
     expect((next.moved, next.atBoundary, next.errorCode), (false, true, 3), reason: 'Next past the rows read ends a loop');
     expect((await _settled(tester, state.actionGoToPortalRow('7'))).errorCode, 3);
 
-    // A sorted portal of more records than were read: the server pages them
-    // before the portal's sort, so no row read is known to be the first.
+    // A sorted portal of more records than were read: the server sorts them
+    // all before it takes the page (#206), so the first row read is the first
+    // by the sort, and only the last one is not among those read.
     final sorted = await _pump(tester, api, layout: _layout(portal: along.copyWith(sort: 'label')));
-    final first = await _settled(tester, sorted.actionGoToPortalRow('first'));
-    expect((first.moved, first.errorCode), (false, 3), reason: 'the first row read may not be the first by the sort');
-    expect((await _settled(tester, sorted.actionGoToPortalRow('1'))).errorCode, 3);
-    expect(await _settled(tester, sorted.actionDeletePortalRow(confirm: false)), 101);
+    expect((await _settled(tester, sorted.actionGoToPortalRow('first'))).errorCode, 0,
+        reason: 'the first row read is the first by the sort');
+    expect((await _settled(tester, sorted.actionGoToPortalRow('last'))).errorCode, 3,
+        reason: 'the last record is not among those read');
+    expect((await _settled(tester, sorted.actionGoToPortalRow('7'))).errorCode, 3);
     expect(api.deletes, isEmpty);
 
     // All the related records: the last row is the last one.
