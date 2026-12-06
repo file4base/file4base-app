@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:file4base_client/core/api/api_client.dart';
+import 'package:file4base_client/features/data_browser/related_records.dart';
 import 'package:file4base_client/features/layout_engine/layout_object_visuals.dart';
 import 'package:file4base_client/features/layout_engine/models/layout_definition.dart';
 import 'package:flutter/material.dart';
@@ -233,6 +234,7 @@ class ReportView extends StatelessWidget {
     this.isDark = false,
     this.forPrint = false,
     this.fitWidth,
+    this.relatedFor,
   });
   final LayoutDefinitionModel layout;
   final TableModel table;
@@ -266,6 +268,12 @@ class ReportView extends StatelessWidget {
   /// layout. A report wider than the paper is scaled down rather than having
   /// its rightmost columns fall off the sheet (#32).
   final double? fitWidth;
+
+  /// The record a field that reads through a relationship shows, for each
+  /// body record: the record of the related table that the relationship
+  /// leads to, as a layout's related field reads it (#206). A report of
+  /// the found set has no such column, so without it the field is a notice.
+  final RelatedContext? Function(Map<String, dynamic> record)? relatedFor;
 
   ColumnModel? _column(String name) =>
       table.columns.where((c) => c.name.toLowerCase() == name.toLowerCase()).firstOrNull;
@@ -473,6 +481,26 @@ class ReportView extends StatelessWidget {
   /// a summary band the value the group broke on — which is how a sub-summary
   /// names the group it is totalling.
   Widget _field(LayoutObjectModel obj, ReportBand band) {
+    final binding = obj.fieldBinding;
+    final record = band.record;
+    if (binding != null && binding.readsRelated && record != null) {
+      // A field of another record is read through its relationship, never
+      // from a column of the found set with the same name (#206).
+      final unreadable = layoutFieldUnreadableNotice(binding);
+      if (unreadable != null) {
+        return relatedNotice(unreadable, isDark: isDark, radius: obj.style.cornerRadius);
+      }
+      final related = relatedFor?.call(record);
+      if (related == null) {
+        return relatedNotice('<${binding.qualifiedName}>', isDark: isDark, radius: obj.style.cornerRadius);
+      }
+      return RelatedFieldView(
+        key: ValueKey('report-related-${obj.id}-${record['id']}'),
+        object: obj,
+        related: related,
+        isDark: isDark,
+      );
+    }
     final name = obj.fieldBinding?.fieldName ?? '';
     final column = _column(name);
     final spec = specs[name];
