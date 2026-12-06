@@ -1676,6 +1676,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
     if (id == null) return true;
 
     _recordWritten = true;
+    final previous = record[colName];
     _records[_currentIndex][colName] = valueToSave;
     if (mounted) setState(() => _fieldSaving[colName] = true);
     try {
@@ -1704,6 +1705,9 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
       if (mounted && identical(record, _records.elementAtOrNull(_currentIndex))) _resolveRelatedValueLists();
       return true;
     } catch (e) {
+      // The server kept the stored value: the record in hand holds it too,
+      // so the next commit sends the field again instead of taking it as saved.
+      record[colName] = previous;
       if (mounted) {
         setState(() => _fieldSaving[colName] = false);
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1835,7 +1839,9 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
           }
           return false;
         }
-        await _saveField(key, ctrl.text);
+        // A rejected field keeps the record uncommitted: _saveField has shown
+        // why, and the record must not look saved (#206).
+        if (!await _saveField(key, ctrl.text)) return false;
       }
     }
     if (_onDraft) return _commitDraft();
