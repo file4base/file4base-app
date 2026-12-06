@@ -6032,7 +6032,23 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
     }
   }
 
-  List<Map<String, dynamic>> _buildApiFindRequests(List<Map<String, dynamic>>? requests) {
+  /// How a restored step reads a field of [table] (#206): in the layout's own
+  /// table (`related` null), in another occurrence related to the layout
+  /// through [RelatedTarget], or in neither (the whole record is null). A
+  /// blank [table] is the layout's own. The relationship graph must be read.
+  ({RelatedTarget? related})? _restoredOccurrence(String table) {
+    final name = table.trim();
+    if (name.isEmpty || _isOwnOccurrence(name)) return (related: null);
+    final named = _occurrenceNamed(name);
+    final target = named == null ? null : _relationshipTo(named);
+    return target == null ? null : (related: target);
+  }
+
+  /// The find requests a step restores. A criterion on another occurrence
+  /// reads its field through the relationship to it, as a criterion typed on
+  /// the layout does (#206). Null when a criterion names an occurrence the
+  /// layout cannot reach.
+  List<Map<String, dynamic>>? _buildApiFindRequests(List<Map<String, dynamic>>? requests) {
     if (requests == null || requests.isEmpty) return const [];
     final out = <Map<String, dynamic>>[];
     for (final req in requests) {
@@ -6044,7 +6060,17 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
           final field = item['field']?.toString().trim() ?? '';
           final val = item['value']?.toString() ?? '';
           if (field.isEmpty) continue;
-          criteria.add({'field_name': field, 'operator': '=', 'value': val});
+          final where = _restoredOccurrence(item['table']?.toString() ?? '');
+          if (where == null) return null;
+          final criterion = <String, dynamic>{'field_name': field, 'operator': '=', 'value': val};
+          final related = where.related;
+          if (related != null) {
+            criterion['relationship_id'] = related.relationship.id;
+            criterion['occurrence'] = related.occurrence.id;
+            final side = related.requestSide;
+            if (side != null) criterion['side'] = side;
+          }
+          criteria.add(criterion);
         }
       }
       if (criteria.isNotEmpty) {
@@ -6058,6 +6084,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
   Future<void> actionEnterFindModeEx({List<Map<String, dynamic>>? requests, bool restore = false}) async {
     if (!await _requestMode(OperationalMode.find)) return;
     if (restore && requests != null && requests.isNotEmpty) {
+      if (_occurrences.isEmpty) await _loadRelationshipGraph();
       final drafts = <FindRequestDraft>[];
       for (final req in requests) {
         final omit = req['action']?.toString().toLowerCase() == 'omit' || req['omit'] == true;
@@ -6066,9 +6093,19 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
         if (rawCriteria is List) {
           for (final item in rawCriteria.whereType<Map<dynamic, dynamic>>()) {
             final field = item['field']?.toString().trim() ?? '';
-            if (field.isNotEmpty) {
-              values[field] = item['value']?.toString() ?? '';
+            if (field.isEmpty) continue;
+            final where = _restoredOccurrence(item['table']?.toString() ?? '');
+            if (where == null) {
+              _notify('Enter Find Mode: "$field" is left out, its table occurrence is not related to this layout.');
+              continue;
             }
+            // The box of a related field is keyed as the layout's own boxes are (#194).
+            final related = where.related;
+            final key = related == null
+                ? field
+                : relatedCriterionKey(related.relationship.id, related.occurrence.id, field,
+                    side: related.requestSide);
+            values[key] = item['value']?.toString() ?? '';
           }
         }
         drafts.add(FindRequestDraft(values: values, omit: omit));
@@ -6086,9 +6123,18 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
 
   @override
   Future<int> actionPerformFindEx({List<Map<String, dynamic>>? requests, bool restore = false}) async {
-    final payload = (restore && requests != null && requests.isNotEmpty)
-        ? _buildApiFindRequests(requests)
-        : _findRequestPayload();
+    final List<Map<String, dynamic>> payload;
+    if (restore && requests != null && requests.isNotEmpty) {
+      if (_occurrences.isEmpty) await _loadRelationshipGraph();
+      final restored = _buildApiFindRequests(requests);
+      if (restored == null) {
+        _notify('Perform Find: a criterion names a table occurrence this layout cannot reach.', error: true);
+        return -102;
+      }
+      payload = restored;
+    } else {
+      payload = _findRequestPayload();
+    }
     if (payload.isEmpty) {
       await _performFind();
       return _records.length;
@@ -6141,10 +6187,19 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
   @override
   Future<void> actionSortRecords({List<Map<String, dynamic>>? sortOrder, bool restore = false, bool dialog = true}) async {
     if (restore && sortOrder != null && sortOrder.isNotEmpty) {
+      if (_occurrences.isEmpty) await _loadRelationshipGraph();
       final levels = <SortLevel>[];
       for (final item in sortOrder) {
         final field = item['field']?.toString().trim() ?? '';
         if (field.isEmpty) continue;
+        // Records are sorted by this layout's own fields. A level on another
+        // occurrence is left out, not sorted by a same-named local column (#206).
+        final table = item['table']?.toString().trim() ?? '';
+        final where = _restoredOccurrence(table);
+        if (where == null || where.related != null) {
+          _notify('Sort by "$table::$field" is left out: a sort reads this layout\'s own fields.');
+          continue;
+        }
         final asc = item['order']?.toString().toLowerCase() != 'descending';
         levels.add(SortLevel(field, asc));
       }
