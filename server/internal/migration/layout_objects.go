@@ -1719,12 +1719,20 @@ func (l *nativeLayout) bindStepField(entry map[string]interface{}, label string)
 	if occName == "" {
 		occName = l.occName
 	}
-	o, found := l.ctx.binding.occByName[strings.ToLower(occName)]
+	return bindFieldIn(l.ctx.binding, entry, label, occName)
+}
+
+// bindFieldIn binds an entry naming the source field label, read through
+// the occurrence occName (a button's or a script's, see bindStepField and
+// bindScriptSteps). It answers false when the table of that occurrence has
+// no such field.
+func bindFieldIn(b formulaBinding, entry map[string]interface{}, label, occName string) bool {
+	o, found := b.occByName[strings.ToLower(occName)]
 	if !found {
 		// The sanitised name the DDR decoder writes: taken only when one
 		// occurrence has it.
 		matches := 0
-		for _, candidate := range l.ctx.binding.occByName {
+		for _, candidate := range b.occByName {
 			if sanitizeIdentifier(candidate.name) == occName {
 				o, matches = candidate, matches+1
 			}
@@ -1739,7 +1747,7 @@ func (l *nativeLayout) bindStepField(entry map[string]interface{}, label string)
 		entry["field"] = externalFieldName(label)
 		return true
 	}
-	names := l.ctx.binding.fields[o.table]
+	names := b.fields[o.table]
 	if names == nil {
 		return true
 	}
