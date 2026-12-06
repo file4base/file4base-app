@@ -334,6 +334,11 @@ func (s *Service) SetRolePrivileges(ctx context.Context, privileges []RolePrivil
 		if err != nil {
 			return fmt.Errorf("failed storing privileges of role %s: %w", role, err)
 		}
+		// The converted sets of the role answer the same privileges (5.2).
+		st := privilegeSetStore{db: tx, engine: s.driver.Dialect().Engine()}
+		if err := st.syncRoleSets(ctx, role, now); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

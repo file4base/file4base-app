@@ -125,10 +125,9 @@ func (h *Handler) login(w http.ResponseWriter, req *request) {
 		return
 	}
 	// FileMaker's fmrest extended privilege is the fmrest capability of the
-	// account's role (#39): held by owners, and by other roles only once an
-	// owner grants it. It is per role, not per privilege set as in FileMaker
-	// (#211, #213).
-	allowed, err := svc.RoleAllows(ctx, user.Role, schema.CapabilityFMRest)
+	// account's privilege set (privilege_sets.md 5.2): held by owners, and by
+	// other sets only once an owner grants it.
+	allowed, err := svc.AccountAllows(ctx, user.ID, schema.CapabilityFMRest)
 	if err != nil {
 		writeError(w, engineError("-1"))
 		return
@@ -257,10 +256,10 @@ func (h *Handler) session(req *request, token string, renew bool) (auth.Session,
 		h.deps.Sessions.Revoke(token)
 		return auth.Session{}, invalid
 	}
-	// So must its role's fmrest privilege, however it was withdrawn (in
-	// Manage Security, which also ends these sessions, or by a solution
+	// So must its privilege set's fmrest capability, however it was withdrawn
+	// (in Manage Security, which also ends these sessions, or by a solution
 	// import), and whenever: also during the sign-in that read it.
-	allowed, err := svc.RoleAllows(ctx, sess.Role, schema.CapabilityFMRest)
+	allowed, err := svc.AccountAllows(ctx, sess.UserID, schema.CapabilityFMRest)
 	if err != nil {
 		return auth.Session{}, engineError("-1")
 	}
