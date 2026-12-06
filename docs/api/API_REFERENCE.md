@@ -1263,6 +1263,8 @@ Records come back in the order they were created when nothing sorts them, and a 
 ]
 ```
 
+The body stays the bare array. The `X-More-Records` header says whether related records go on past this page: `true` or `false`, exact, as the server reads one record past the page to tell (#206).
+
 ---
 
 ### `POST /api/v1/data/{table}/{id}/related`
@@ -1295,8 +1297,10 @@ The related records of several records of `{table}` in one request: what a list 
 #### Response `200 OK`
 Every record asked for has an entry, empty when nothing is related to it or it does not exist:
 ```json
-{ "records": { "co-1": [{"id": "cu-1", "last_name": "Soto"}], "co-2": [] } }
+{ "records": { "co-1": [{"id": "cu-1", "last_name": "Soto"}], "co-2": [] },
+  "more": { "co-1": true, "co-2": false } }
 ```
+`more` says, for each record, whether its related records go on past its page (`limit`, `offset`), exactly as `X-More-Records` does for the single read; a record with nothing related is `false` (#206).
 
 The related side may be an occurrence of another solution's table (§ 18): its records are then read there, as the account the session holds in that solution, and never by a query joining the two databases. Creating a related record there answers `424`.
 

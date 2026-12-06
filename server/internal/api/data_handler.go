@@ -1080,7 +1080,7 @@ func (h *DataHandler) listRelated(w http.ResponseWriter, r *http.Request, svc *d
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 
-	rows, err := svc.RelatedRowsFrom(r.Context(), from, chi.URLParam(r, "id"), relationship, occurrence, data.QueryOptions{
+	rows, more, err := svc.RelatedRowsPage(r.Context(), from, chi.URLParam(r, "id"), relationship, occurrence, data.QueryOptions{
 		Limit:  limit,
 		Offset: offset,
 		Sort:   parseSortOrder(r.URL.Query()["sort"]),
@@ -1091,6 +1091,9 @@ func (h *DataHandler) listRelated(w http.ResponseWriter, r *http.Request, svc *d
 		return
 	}
 
+	// The body stays the bare array of records; whether more follow the
+	// page is said in a header (X-More-Records) and is exact.
+	w.Header().Set("X-More-Records", strconv.FormatBool(more))
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(rows)
 }
@@ -1145,14 +1148,15 @@ func (h *DataHandler) listRelatedBatch(w http.ResponseWriter, r *http.Request, s
 	if !h.authorizeRelatedFrom(w, r, svc, from, body.Relationship, body.Occurrence, end, false, "") {
 		return
 	}
-	records, err := svc.RelatedRowsBatch(r.Context(), from, body.RecordIDs, body.Relationship, body.Occurrence,
+	records, more, err := svc.RelatedRowsBatchPage(r.Context(), from, body.RecordIDs, body.Relationship, body.Occurrence,
 		data.QueryOptions{Limit: body.Limit, Offset: body.Offset, Sort: body.Sort, End: end})
 	if err != nil {
 		writeDataError(w, r, http.StatusBadRequest, "Related Records Error", err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{"records": records})
+	// more says, for each record, whether its related records go on past its page.
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{"records": records, "more": more})
 }
 
 // RelatedPathBody asks for the first record related to each of several

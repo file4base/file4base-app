@@ -75,7 +75,7 @@ class _Api extends ApiClient {
   }
 
   @override
-  Future<List<Map<String, dynamic>>> listRelatedRows(String table, String id,
+  Future<RelatedRowsPage> listRelatedRows(String table, String id,
       {required String relationshipId,
       String? occurrence,
       String? side,
@@ -83,7 +83,10 @@ class _Api extends ApiClient {
       int limit = 100,
       int offset = 0}) async {
     relatedReads.add((limit, sort));
-    return [for (final r in children.take(limit)) Map<String, dynamic>.of(r)];
+    return (
+      records: [for (final r in children.take(limit)) Map<String, dynamic>.of(r)],
+      more: children.length > limit,
+    );
   }
 
   @override

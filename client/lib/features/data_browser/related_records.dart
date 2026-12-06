@@ -335,19 +335,18 @@ class RelatedContext {
   Future<List<Map<String, dynamic>>> rows(RelatedTarget target, {List<String>? sort, int limit = 100}) =>
       rowsPage(target, sort: sort, limit: limit).then((page) => page.records);
 
-  /// [rows], and whether there may be more related records than those
-  /// read: what the server says along a path, and a full page otherwise.
+  /// [rows], and whether related records go on past those read: exact, as the
+  /// server says it along a path and one away alike (#206).
   Future<({List<Map<String, dynamic>> records, bool more})> rowsPage(RelatedTarget target,
       {List<String>? sort, int limit = 100}) async {
     final recordId = this.recordId!;
     if (target.isAlongPath) {
       return apiClient.listRelatedAlong(fromTable, recordId, path: target.path, context: layoutOccurrence, sort: sort);
     }
-    final records = await _rowsOneAway(target, recordId, sort: sort, limit: limit);
-    return (records: records, more: records.length >= limit);
+    return _rowsOneAway(target, recordId, sort: sort, limit: limit);
   }
 
-  Future<List<Map<String, dynamic>>> _rowsOneAway(RelatedTarget target, String recordId,
+  Future<RelatedRowsPage> _rowsOneAway(RelatedTarget target, String recordId,
       {List<String>? sort, int limit = 100}) {
     if (batched) {
       return RelatedBatcher.of(apiClient).rows(fromTable, recordId, target, sort: sort, limit: limit);
@@ -448,7 +447,7 @@ class RelatedBatcher {
   static final Expando<RelatedBatcher> _byClient = Expando();
 
   final ApiClient apiClient;
-  final Map<_BatchKey, Map<String, Completer<List<Map<String, dynamic>>>>> _pending = {};
+  final Map<_BatchKey, Map<String, Completer<RelatedRowsPage>>> _pending = {};
   final Map<({String table, String context, String path}), Map<String, Completer<Map<String, dynamic>?>>> _pendingAlong = {};
 
   /// The first record at the end of [path] related to [recordId], read with
@@ -462,7 +461,7 @@ class RelatedBatcher {
 
   /// At most [limit] related records of [recordId] that [target] shows, in
   /// the order [sort] gives (the relationship's own when empty).
-  Future<List<Map<String, dynamic>>> rows(String table, String recordId, RelatedTarget target,
+  Future<RelatedRowsPage> rows(String table, String recordId, RelatedTarget target,
       {List<String>? sort, int limit = 100}) {
     if (_pending.isEmpty && _pendingAlong.isEmpty) scheduleMicrotask(() => unawaited(_flush()));
     final key = (
@@ -504,14 +503,14 @@ class RelatedBatcher {
       for (var start = 0; start < ids.length; start += ApiClient.maxRelatedBatch) {
         final chunk = ids.sublist(start, (start + ApiClient.maxRelatedBatch).clamp(0, ids.length));
         try {
-          final rows = await apiClient.listRelatedRowsBatch(key.table, chunk,
+          final pages = await apiClient.listRelatedRowsBatch(key.table, chunk,
               relationshipId: key.relationship,
               occurrence: key.occurrence,
               side: key.side,
               sort: key.sort.isEmpty ? null : [key.sort],
               limit: key.limit);
           for (final id in chunk) {
-            waiting[id]!.complete(rows[id] ?? const []);
+            waiting[id]!.complete(pages[id] ?? (records: const <Map<String, dynamic>>[], more: false));
           }
         } catch (e, st) {
           for (final id in chunk) {

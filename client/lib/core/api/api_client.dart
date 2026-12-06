@@ -18,6 +18,10 @@ export '../models/script_models.dart';
 export '../models/script_trigger_models.dart';
 export '../models/transfer_models.dart';
 
+/// A page of related records, and whether more of them go on past it: exact,
+/// as the server reads one record past each page to say so (#206).
+typedef RelatedRowsPage = ({List<Map<String, dynamic>> records, bool more});
+
 /// Whether the solution's scripts can send mail through SMTP (#133).
 @immutable
 class MailStatus {
@@ -2932,8 +2936,9 @@ class ApiClient {
   /// side to infer. [side] (`left` or `right`) names the end instead, which a
   /// relationship joining an occurrence to itself needs. [sort] takes the
   /// same form as in [listRows]; without it the side's own "Sort records"
-  /// applies.
-  Future<List<Map<String, dynamic>>> listRelatedRows(
+  /// applies. The page says whether related records go on past it (the
+  /// server's X-More-Records header).
+  Future<RelatedRowsPage> listRelatedRows(
     String table,
     String id, {
     required String relationshipId,
@@ -2955,7 +2960,10 @@ class ApiClient {
     final response = await _httpClient.get(uri, headers: _headers());
     _checkResponse(response);
     final list = jsonDecode(response.body) as List<dynamic>;
-    return list.map((item) => Map<String, dynamic>.from(item as Map)).toList();
+    return (
+      records: [for (final item in list) Map<String, dynamic>.from(item as Map)],
+      more: response.headers.entries.any((h) => h.key.toLowerCase() == 'x-more-records' && h.value == 'true'),
+    );
   }
 
   /// Creates a record on the other side of a relationship, with its match
@@ -3056,8 +3064,9 @@ class ApiClient {
 
   /// [listRelatedRows] for several records of [table] in one request: what a
   /// list showing a related field needs, without a request per record. Every
-  /// record asked for has an entry, empty when nothing is related to it.
-  Future<Map<String, List<Map<String, dynamic>>>> listRelatedRowsBatch(
+  /// record asked for has an entry, empty and not more when nothing is related
+  /// to it; each page says whether its own records go on past it.
+  Future<Map<String, RelatedRowsPage>> listRelatedRowsBatch(
     String table,
     List<String> ids, {
     required String relationshipId,
@@ -3087,10 +3096,15 @@ class ApiClient {
       }),
     );
     _checkResponse(response);
-    final records = (jsonDecode(response.body) as Map<String, dynamic>)['records'] as Map<String, dynamic>? ?? {};
+    final body = jsonDecode(response.body) as Map<String, dynamic>;
+    final records = body['records'] as Map<String, dynamic>? ?? {};
+    final more = body['more'] as Map<String, dynamic>? ?? {};
     return {
       for (final e in records.entries)
-        e.key: [for (final row in e.value as List<dynamic>) Map<String, dynamic>.from(row as Map)],
+        e.key: (
+          records: [for (final row in e.value as List<dynamic>) Map<String, dynamic>.from(row as Map)],
+          more: more[e.key] == true,
+        ),
     };
   }
 
