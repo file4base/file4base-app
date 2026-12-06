@@ -249,6 +249,10 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
   bool _hasManualMenuSetOverride = false;
   MenuSetModel? _manualMenuSetOverride;
 
+  /// The set a script installed with Install Menu Set (#267), for this session
+  /// only; cleared when the solution opens again.
+  String? _installedMenuSetId;
+
   /// Whether the solution's design has been permanently locked (#53).
   bool _designLocked = false;
 
@@ -258,6 +262,11 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
       return _menuSets
           .where((s) => s.id == _manualMenuSetOverride!.id)
           .firstOrNull;
+    }
+    final installedId = _installedMenuSetId;
+    if (installedId != null) {
+      final installed = _menuSets.where((s) => s.id == installedId).firstOrNull;
+      if (installed != null) return installed;
     }
     final activeLayoutModel = _serverLayouts
         .where((l) => l.id == _activeLayout?.id)
@@ -796,6 +805,7 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
       try {
         occurrences = await client.listOccurrences();
       } catch (_) {}
+      _installedMenuSetId = null;
       unawaited(_loadMenuSets());
       unawaited(_loadSolutionMeta());
 
@@ -1025,6 +1035,34 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
     } catch (_) {
       if (mounted) setState(() => _menuSets = const []);
     }
+  }
+
+  /// Installs the menu set a script names (#267): the one the menu bar shows
+  /// for this session and, with [fileDefault], the solution's default, saved
+  /// on the server. False when no set has that name or the server refuses it.
+  Future<bool> _installMenuSet({required String name, required bool fileDefault}) async {
+    final set = _menuSets.where((s) => s.name == name).firstOrNull;
+    if (set == null) return false;
+    if (fileDefault && !set.isDefault) {
+      try {
+        await ref.read(apiClientProvider).updateMenuSet(
+              set.id,
+              name: set.name,
+              menus: set.menus,
+              isDefault: true,
+            );
+        await _loadMenuSets();
+      } catch (_) {
+        return false;
+      }
+    }
+    if (!mounted) return false;
+    setState(() {
+      _hasManualMenuSetOverride = false;
+      _manualMenuSetOverride = null;
+      _installedMenuSetId = set.id;
+    });
+    return true;
   }
 
   Future<void> _loadSolutionMeta() async {
@@ -3499,6 +3537,7 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
         onExitApplication: _handleQuit,
         onAdjustWindow: _handleAdjustWindow,
         onGoHome: _navigateToKioskHomeLayout,
+        onInstallMenuSet: _installMenuSet,
         onFoundSetChanged: (requests) => _foundSetRequests = requests,
         onRecordChanged: (idx, total) {
           if (mounted) {

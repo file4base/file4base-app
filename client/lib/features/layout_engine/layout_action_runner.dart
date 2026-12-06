@@ -1116,7 +1116,15 @@ class LayoutActionRunner {
       case 'save_records_as_excel':
         return _runSaveRecordsAsExcel(params, vars, context, failOrCapture, boolParam, currentLayoutName());
       case 'install_menu_set':
-        session.activeMenuSet = p('menu_set');
+        // The set the bar shows from now on, for the session; with the
+        // file-default option, the solution's default too (#267).
+        final setName = p('menu_set');
+        session.activeMenuSet = setName;
+        final installs = host is InstalledMenuSetHost ? host as InstalledMenuSetHost : null;
+        if (installs != null &&
+            !await installs.actionInstallMenuSet(name: setName, fileDefault: boolParam('file_default'))) {
+          return failOrCapture(3, 'Menu set "$setName" could not be installed.');
+        }
         session.lastError = 0;
       case 'show_hide_toolbars':
         final state = p('state', 'toggle').toLowerCase();
