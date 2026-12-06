@@ -4044,6 +4044,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
       sortedBy: [for (final level in _sortOrder) level.field],
       onSortForReport: _sortForReport,
       isDark: isDark,
+      relatedFor: (record) => _relatedContext?.forRecord(record['id']?.toString(), batched: true),
     );
   }
 
