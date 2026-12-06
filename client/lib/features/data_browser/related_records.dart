@@ -957,17 +957,11 @@ class PortalRowController extends ChangeNotifier {
   RelatedTarget? _target;
   String? _parentId;
   bool _truncated = false;
-  bool _unordered = false;
   Completer<void> _loaded = Completer<void>();
 
   /// Whether the portal has more related records than [rows]: it read at
   /// most a page of them. Its last row is then not the last record.
   bool get truncated => _truncated;
-
-  /// Whether the rows read are not the first ones in the portal's order:
-  /// a portal along a path reads its first page in the path's order, then
-  /// sorts that page. No row is then at its place.
-  bool get unordered => _unordered;
 
   /// The related records the portal shows, its first row first (past the
   /// rows its "initial row" skips).
@@ -1006,12 +1000,11 @@ class PortalRowController extends ChangeNotifier {
   /// Called by the view with the rows it shows. The active row stays the
   /// same record's while it is still in the portal.
   void showRows(List<Map<String, dynamic>> rows,
-      {RelatedTarget? target, String? parentId, bool truncated = false, bool unordered = false}) {
+      {RelatedTarget? target, String? parentId, bool truncated = false}) {
     final activeId = activeRecord?['id']?.toString();
     final sameParent = parentId == _parentId;
     _rows = rows;
     _truncated = truncated;
-    _unordered = unordered;
     _target = target;
     _parentId = parentId;
     if (_active > 0) {
@@ -1186,8 +1179,7 @@ class _PortalViewState extends State<PortalView> {
   void _publishRows() => widget.rowController?.showRows(_visibleRows,
       target: _target,
       parentId: widget.related.recordId,
-      truncated: _truncated,
-      unordered: _truncated && _config.isAlongPath && _config.sortFields.isNotEmpty);
+      truncated: _truncated);
 
   void _reload() => unawaited(_load());
 
