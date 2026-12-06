@@ -5648,15 +5648,26 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
       _occurrenceKey(layoutOccurrence),
       _occurrenceKey(_layoutOccurrence?.name ?? ''),
     }..remove('');
+    // With the graph read, the occurrence the name stands for decides: a name
+    // differing only in case or punctuation from the layout's is another one.
+    final named = _occurrenceNamed(occurrence);
+    final layout = _layoutOccurrence;
+    if (named != null && layout != null) return named.id == layout.id;
     if (own.contains(key)) return true;
     if (key != _occurrenceKey(widget.table.name)) return false;
     if (own.isEmpty) return true;
     return _occurrences.isNotEmpty && _occurrenceNamed(occurrence) == null;
   }
 
+  /// The graph's occurrence a step names: by its exact name first, since names
+  /// that differ only in case or punctuation are different occurrences (#206).
+  /// Failing that, by its normalised name, when exactly one occurrence has it.
   TableOccurrenceModel? _occurrenceNamed(String occurrence) {
+    final exact = _occurrences[occurrence] ?? _occurrences.values.where((o) => o.name == occurrence).firstOrNull;
+    if (exact != null) return exact;
     final key = _occurrenceKey(occurrence);
-    return _occurrences[occurrence] ?? _occurrences.values.where((o) => _occurrenceKey(o.name) == key).firstOrNull;
+    final loose = _occurrences.values.where((o) => _occurrenceKey(o.name) == key).toList();
+    return loose.length == 1 ? loose.single : null;
   }
 
   /// The occurrence this layout is on, once the graph is read.
@@ -5691,7 +5702,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
 
   @override
   Future<bool> actionIsOwnOccurrence(String occurrence) async {
-    if (_isOwnOccurrence(occurrence)) return true;
+    // The graph decides by exact name (#206), so it is read first.
     if (_occurrences.isEmpty) await _loadRelationshipGraph();
     return _isOwnOccurrence(occurrence);
   }
@@ -5844,8 +5855,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
         return _errorCodeOf(e);
       }
     }
-    final key = _occurrenceKey(occurrence);
-    final target = _occurrences.values.where((o) => _occurrenceKey(o.name) == key).firstOrNull;
+    final target = _occurrenceNamed(occurrence);
     if (target == null) {
       _notify('Set Next Serial Value: there is no table occurrence "$occurrence".', error: true);
       return 102;
@@ -6389,18 +6399,17 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
     if (!mounted) return 101;
     final context0 = _relatedContext;
     if (context0 == null || _records.isEmpty) return 101;
-    final key = _occurrenceKey(relatedTable);
+    final named = _occurrenceNamed(relatedTable);
     final rows = _activePortal;
     final rowTarget = rows?.target;
+    // The portal row's occurrence, as the name the step gives names it (#206).
     final fromRow = rows != null &&
             rows.activeRecord != null &&
             rowTarget != null &&
             _portalOfCurrentRecord(rows) &&
-            key.isNotEmpty &&
-            (key == _occurrenceKey(rowTarget.occurrence.name) || key == _occurrenceKey(rowTarget.occurrence.id))
+            ((named != null && named.id == rowTarget.occurrence.id) || relatedTable == rowTarget.occurrence.id)
         ? rows
         : null;
-    final named = _occurrenceNamed(relatedTable);
     final target = fromRow?.target ?? (named == null ? null : context0.resolve(null, named.id));
     if (target == null) return 101;
     if (target.isExternal) {
