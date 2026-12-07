@@ -5,6 +5,7 @@ import 'package:file4base_client/core/api/api_client.dart';
 import 'package:file4base_client/features/layout_engine/models/layout_definition.dart';
 import 'package:file4base_client/features/layout_engine/script_files.dart';
 import 'package:file4base_client/features/layout_engine/script_runtime_state.dart';
+import 'package:file4base_client/features/layout_engine/web_viewer_controller.dart';
 import 'package:http/http.dart' as http;
 
 export 'package:file4base_client/features/layout_engine/script_files.dart';
@@ -27,6 +28,7 @@ const kButtonActionSteps = <String, String>{
   'go_to_layout': 'Go to Layout',
   'set_field': 'Set Field',
   'show_dialog': 'Show Custom Dialog',
+  'set_web_viewer': 'Set Web Viewer',
   'open_url': 'Open URL',
   'adjust_window': 'Adjust Window',
   're_login': 'Re-Login (Switch User)',
@@ -40,6 +42,7 @@ Map<String, dynamic> defaultButtonStepParams(String stepType) => switch (stepTyp
       'show_dialog' => {'title': 'Message', 'message': ''},
       'set_field' => {'field': '', 'value': ''},
       'go_to_layout' => {'layout_name': ''},
+      'set_web_viewer' => {'object_name': '', 'action': 'reload'},
       'open_url' => {'url': 'https://'},
       'adjust_window' => {'window_action': 'Restore'},
       _ => <String, dynamic>{},
@@ -56,6 +59,7 @@ String describeButtonAction(ButtonActionModel a) {
     'go_to_record' => ' [${a.params['target'] ?? 'next'}]',
     'go_to_layout' => ' [${a.params['layout_name'] ?? ''}]',
     'set_field' => ' [${a.params['field'] ?? ''}]',
+    'set_web_viewer' => ' [${a.params['object_name'] ?? ''}]',
     'open_url' => ' [${a.params['url'] ?? ''}]',
     'adjust_window' => ' [${a.params['window_action'] ?? 'Restore'}]',
     _ => '',
@@ -374,6 +378,7 @@ class LayoutActionRunner {
     'go_to_field',
     'go_to_next_field',
     'go_to_object',
+    'set_web_viewer',
     'go_to_related_record',
     'go_to_portal_row',
     'enter_browse_mode',
@@ -474,6 +479,7 @@ class LayoutActionRunner {
   AutoEnterActionHost? get _autoEnterHost => host is AutoEnterActionHost ? host as AutoEnterActionHost : null;
 
   RelatedFieldHost? get _relatedHost => host is RelatedFieldHost ? host as RelatedFieldHost : null;
+  WebViewerActionHost? get _webViewerHost => host is WebViewerActionHost ? host as WebViewerActionHost : null;
 
   /// The field a step names: `Occurrence::Field`, or a bare name with the
   /// occurrence [table] (the step's `field_table`) gives. The occurrence is
@@ -857,6 +863,65 @@ class LayoutActionRunner {
         if (objName.isNotEmpty && ext != null) {
           final ok = await ext.actionGoToObject(objName);
           if (!ok) return failOrCapture(116, 'Layout object "$objName" not found.');
+        }
+        session.lastError = 0;
+      case 'set_web_viewer':
+        final rawObj = params['object_name']?.toString() ?? '';
+        final objName = (params['object_name_is_calculation'] == true
+                ? resolveValue(rawObj, vars, callContext: context)
+                : (resolveValue(rawObj, vars, callContext: context) ??
+                    _resolveParamsText(rawObj, vars)))
+            ?.trim();
+        if (objName == null || objName.isEmpty) {
+          return failOrCapture(116, 'Set Web Viewer object name "$rawObj" could not be resolved.');
+        }
+        final rawAction = params['action']?.toString().trim().toLowerCase() ?? '';
+        final action = switch (rawAction) {
+          '' || 'reset' => 'reset',
+          'reload' => 'reload',
+          'go_back' || 'back' => 'go_back',
+          'go_forward' || 'forward' => 'go_forward',
+          'go_to_url' || 'url' => 'go_to_url',
+          _ => null,
+        };
+        if (action == null) {
+          return failOrCapture(5, 'Set Web Viewer action "$rawAction" is not supported.');
+        }
+        String? targetUrl;
+        if (action == 'go_to_url') {
+          final rawUrl = (params['url'] ?? params['expression'])?.toString() ?? '';
+          final evaluated = resolveValue(rawUrl, vars, callContext: context);
+          final trimmedRaw = rawUrl.trim();
+          final literalSafe = !trimmedRaw.startsWith('"') &&
+              (trimmedRaw.toLowerCase().startsWith('http://') ||
+                  trimmedRaw.toLowerCase().startsWith('https://') ||
+                  trimmedRaw.toLowerCase() == 'about:blank' ||
+                  trimmedRaw.toLowerCase().startsWith('data:text/html'));
+          targetUrl = evaluated ?? (literalSafe ? _resolveParamsText(trimmedRaw, vars) : null);
+          if (targetUrl == null || targetUrl.trim().isEmpty) {
+            return failOrCapture(5, 'Set Web Viewer [Go to URL] could not evaluate URL "$rawUrl".');
+          }
+          if (!WebViewerController.isSafeScheme(targetUrl)) {
+            return failOrCapture(5, 'Set Web Viewer refused unsafe URL scheme.');
+          }
+        }
+        final wvHost = _webViewerHost;
+        if (wvHost != null) {
+          final code = await wvHost.actionSetWebViewer(
+            objectName: objName,
+            action: action,
+            url: targetUrl,
+          );
+          if (code != 0) {
+            return failOrCapture(
+              code,
+              code == 116
+                  ? 'Web Viewer "$objName" not found.'
+                  : 'Set Web Viewer "$objName" failed (error $code).',
+            );
+          }
+        } else if (ext != null) {
+          return failOrCapture(116, 'Web Viewer "$objName" is not available in this window.');
         }
         session.lastError = 0;
       case 'go_to_related_record':
@@ -2766,6 +2831,24 @@ class LayoutActionRunner {
         add(params['value'] ?? params['expression']);
       case 'go_to_layout':
         add(params['layout_calculation'] ?? params['expression']);
+      case 'set_web_viewer':
+        final rawObj = params['object_name']?.toString().trim() ?? '';
+        if (rawObj.startsWith('"') ||
+            rawObj.startsWith(r'$') ||
+            rawObj.contains('(') ||
+            rawObj.contains('&') ||
+            rawObj.contains('::')) {
+          add(rawObj);
+        }
+        final rawUrl = (params['url'] ?? params['expression'])?.toString().trim() ?? '';
+        final lowerUrl = rawUrl.toLowerCase();
+        final isLiteralScheme = lowerUrl.startsWith('http://') ||
+            lowerUrl.startsWith('https://') ||
+            lowerUrl == 'about:blank' ||
+            lowerUrl.startsWith('data:text/html');
+        if (rawUrl.isNotEmpty && !isLiteralScheme) {
+          add(rawUrl);
+        }
       case 'replace_field_contents':
         // Evaluated for each record of the found set, with that record in
         // hand (see _replaceFoundSet), not once before the step.

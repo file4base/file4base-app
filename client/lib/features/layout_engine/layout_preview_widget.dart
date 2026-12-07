@@ -260,10 +260,23 @@ class LayoutPreviewWidgetState extends State<LayoutPreviewWidget> {
   /// The figures each chart on the sheet draws, by object id (#37).
   final Map<String, SummaryResultModel> _chartFigures = {};
 
+  bool _usesSummaryEndpoint(ChartConfigModel config) =>
+      config.dataSource == ChartDataSource.foundSet &&
+      config.summarizeGroups &&
+      ChartType.isGrouped(config.chartType) &&
+      (config.categoryField?.isNotEmpty ?? false) &&
+      config.drawnSeries.isNotEmpty &&
+      config.drawnSeries.every(
+        (s) => s.field.isNotEmpty &&
+            widget.table.columns.any(
+              (c) => c.name == s.field && c.fieldType.toUpperCase() == 'SUMMARY',
+            ),
+      );
+
   Future<void> _fetchChartFigures() async {
     for (final object in widget.layout.objects.where((o) => o.type == 'chart')) {
       final config = object.chart;
-      if (!config.isBound || !ChartType.isGrouped(config.chartType)) continue;
+      if (!config.isBound || !_usesSummaryEndpoint(config)) continue;
       try {
         final figures = await widget.apiClient.summarize(
           widget.table.name,
@@ -735,15 +748,21 @@ class LayoutPreviewWidgetState extends State<LayoutPreviewWidget> {
     switch (obj.type) {
       case 'chart':
         // A chart on a printed sheet draws the same figures it does in Browse
-        // mode, over the found set (#37).
+        // mode, over the found set or current record (#37, #192).
         final config = obj.chart;
         if (!config.isBound) return const SizedBox.shrink();
+        final data = switch (config.dataSource) {
+          ChartDataSource.currentRecord =>
+            chartDataFromCurrentRecord(config, record, formatCategory: _mergeFieldText),
+          _ when !ChartType.isGrouped(config.chartType) =>
+            chartDataFromRecords(config, _records),
+          _ when _usesSummaryEndpoint(config) =>
+            chartDataFromSummary(config, _chartFigures[obj.id], formatCategory: _mergeFieldText),
+          _ => chartDataFromGroupedRecords(config, _records, formatCategory: _mergeFieldText),
+        };
         return ChartView(
           config: config,
-          data: ChartType.isGrouped(config.chartType)
-              ? chartDataFromSummary(config, _chartFigures[obj.id],
-                  formatCategory: _mergeFieldText)
-              : chartDataFromRecords(config, _records),
+          data: data,
         );
 
       case 'label':

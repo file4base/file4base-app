@@ -173,6 +173,8 @@ class ScriptStepModel {
         return 'Go to Field';
       case 'adjust_window':
         return 'Adjust Window';
+      case 'set_web_viewer':
+        return 'Set Web Viewer';
       case 'new_record':
         return 'New Record';
       case 'commit_records':
@@ -442,6 +444,13 @@ class ScriptCatalogItem {
       category: 'NAVIGATION',
       description: 'Moves keyboard focus to a specific field.',
       defaultParams: {'field': ''},
+    ),
+    ScriptCatalogItem(
+      stepType: 'set_web_viewer',
+      label: '+ Set Web Viewer',
+      category: 'NAVIGATION',
+      description: 'Controls a named Web Viewer layout object (Reload, Reset, Go to URL, Back, Forward).',
+      defaultParams: {'object_name': '', 'action': 'reload'},
     ),
 
     // Records
