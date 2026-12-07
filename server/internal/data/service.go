@@ -170,6 +170,9 @@ type Service struct {
 	// canRead, when set, says whether the caller may read a table a
 	// calculation reaches through relationships (see WithReadAccess).
 	canRead func(ctx context.Context, tableName string) (bool, error)
+	// hiddenFields, when set, returns the lower-cased fields of tableName
+	// the caller may not read (no_access, see WithHiddenFields).
+	hiddenFields func(ctx context.Context, tableName string) (map[string]bool, error)
 	// peers, when set, opens the other solutions external occurrences read
 	// from (see WithPeers).
 	peers Peers

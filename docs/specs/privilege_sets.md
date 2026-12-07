@@ -247,7 +247,7 @@ table grids become the set's overrides.
 | P1 | Data model, upgrade 5.1, resolution 3 at parity, API 5.2, stamp 3.3, bundles 5.3. No visible change. | |
 | P2 | FileMaker migration of sets 4.1–4.3. | #213 |
 | P3 | Manage Security: Privilege Sets tab. | |
-| P4 | Field access enforced in `/api/v1` and the Data API. | #233 |
+| P4 | Field access enforced across `/api/v1` (records, related reads/writes, finds, calculations, `/evaluate`, `ExecuteSQL`, value lists, serials, transfers) and Data API layout metadata `<No Access>`. Remaining Data API record/find/write endpoints follow `#208`. | #233 |
 | P5 | `limited` record access by calculation; script full-access privileges. | |
 
 ## 9. Open questions

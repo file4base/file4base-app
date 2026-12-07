@@ -33,6 +33,7 @@ type evaluatedRecord struct {
 	table    string
 	database string
 	fields   fieldSet
+	rows     *relatedReader
 	row      map[string]interface{}
 	describe func(*calc.Container)
 	// from is where a reference to a related field starts: the record
@@ -182,7 +183,7 @@ func (r *relatedReader) evaluationScope(
 // at reads the record recordID expressions are evaluated against (none
 // when recordID is empty).
 func (sc *evaluationScope) at(ctx context.Context, recordID string) (*evaluatedRecord, error) {
-	at := &evaluatedRecord{table: sc.table, database: sc.database, fields: sc.fields, describe: sc.describe,
+	at := &evaluatedRecord{table: sc.table, database: sc.database, fields: sc.fields, rows: sc.rows, describe: sc.describe,
 		row: map[string]interface{}{}}
 	if recordID != "" {
 		var err error
