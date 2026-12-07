@@ -4461,6 +4461,9 @@ class LayoutDesignerWidgetState extends State<LayoutDesignerWidget> {
         );
 
       case 'web_viewer':
+        final wvLabel = (obj.urlFormula != null && obj.urlFormula!.isNotEmpty)
+            ? 'fx: ${obj.urlFormula}'
+            : (obj.text.isNotEmpty ? obj.text : 'https://...');
         return ColoredBox(
           color: Colors.white,
           child: Column(
@@ -4474,7 +4477,7 @@ class LayoutDesignerWidgetState extends State<LayoutDesignerWidget> {
                     const Icon(Icons.language, size: 12, color: Colors.blue),
                     const SizedBox(width: 4),
                     Expanded(
-                      child: Text(obj.text.isNotEmpty ? obj.text : 'https://...',
+                      child: Text(wvLabel,
                           style: const TextStyle(fontSize: 9, color: Colors.grey),
                           overflow: TextOverflow.ellipsis),
                     ),
@@ -5782,6 +5785,55 @@ class LayoutDesignerWidgetState extends State<LayoutDesignerWidget> {
     ];
   }
 
+  /// The inspector's controls for a Web Viewer's URL template or formula (#192).
+  List<Widget> _webViewerSetupSection(LayoutObjectModel sel, bool isDark) {
+    return [
+      _inspectorSectionTitle('WEB VIEWER'),
+      TextFormField(
+        key: ValueKey('wv-url-${sel.id}-${sel.text}'),
+        initialValue: sel.text,
+        style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+        decoration: const InputDecoration(
+          labelText: 'Web address (supports <<field>>)',
+          hintText: 'https://example.org/<<Site>>',
+          isDense: true,
+          border: OutlineInputBorder(),
+        ),
+        onChanged: (v) {
+          _pushUndoState();
+          _updateSelected(sel.copyWith(text: v));
+        },
+      ),
+      const SizedBox(height: 10),
+      TextFormField(
+        key: ValueKey('wv-formula-${sel.id}-${sel.urlFormula ?? ''}'),
+        initialValue: sel.urlFormula ?? '',
+        maxLines: 2,
+        style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+        decoration: const InputDecoration(
+          labelText: 'Calculated URL formula (optional)',
+          hintText: '"https://example.org/" & GetAsURLEncoded ( Site )',
+          isDense: true,
+          border: OutlineInputBorder(),
+        ),
+        onChanged: (v) {
+          _pushUndoState();
+          final trimmed = v.trim();
+          _updateSelected(trimmed.isEmpty
+              ? sel.copyWith(clearUrlFormula: true)
+              : sel.copyWith(urlFormula: trimmed));
+        },
+      ),
+      const Padding(
+        padding: EdgeInsets.only(top: 6),
+        child: Text(
+          'Give the Web Viewer an Object Name in Position/Name to target it with Set Web Viewer.',
+          style: TextStyle(fontSize: 10.5, color: Colors.grey),
+        ),
+      ),
+    ];
+  }
+
   Widget _buildDataTab(LayoutObjectModel sel, bool isDark) {
     final isButton = sel.type == 'button' || sel.type == 'popover_button';
     return ListView(
@@ -5790,6 +5842,7 @@ class LayoutDesignerWidgetState extends State<LayoutDesignerWidget> {
         if (sel.type == 'field') ..._fieldBindingSection(sel, isDark),
         if (sel.type == 'portal') ..._portalSetupSection(sel, isDark),
         if (sel.type == 'chart') ..._chartSetupSection(sel),
+        if (sel.type == 'web_viewer') ..._webViewerSetupSection(sel, isDark),
         if (isButton) ..._buttonActionSection(sel, isDark),
         ..._objectTriggersSection(sel),
         if (sel.isTabStop) ...[

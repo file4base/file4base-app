@@ -725,6 +725,9 @@ func (s *Service) externalValueListItems(ctx context.Context, list *ValueList, r
 			}
 		}
 		items, truncated, err = distinctFieldItems(ctx, src, order, peer)
+		if errors.Is(err, data.ErrNoAccess) {
+			return []ValueListItem{}, false, nil
+		}
 	}
 	if err != nil {
 		return nil, false, target.Wrap(err)

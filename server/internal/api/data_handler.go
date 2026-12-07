@@ -12,12 +12,14 @@ import (
 	"time"
 
 	"github.com/file4base/file4base-app/server/internal/auth"
+	"github.com/file4base/file4base-app/server/internal/containermeta"
 	"github.com/file4base/file4base-app/server/internal/data"
 	"github.com/file4base/file4base-app/server/internal/dataio"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/extsource"
 	"github.com/file4base/file4base-app/server/internal/repetition"
 	"github.com/file4base/file4base-app/server/internal/schema"
+	"github.com/file4base/file4base-app/server/internal/sourcetext"
 	"github.com/file4base/file4base-app/server/internal/telemetry"
 	"github.com/file4base/file4base-app/server/internal/validation"
 	"github.com/go-chi/chi/v5"
@@ -50,6 +52,7 @@ func (h *DataHandler) RegisterRoutes(r chi.Router) {
 		r.With(RequireCapability(schema.CapabilityBulkExport)).Post("/export", h.ExportRows)
 		r.Post("/related", h.ListRelatedRowsBatch)
 		r.Post("/related-first", h.FirstRelatedAlong)
+		r.Post("/related-first/update", h.UpdateFirstRelatedAlong)
 		r.Post("/related-along", h.RelatedAlong)
 		r.Post("/relookup", h.RelookupRows)
 		r.Get("/serials/{field}", h.GetNextSerialValue)
@@ -134,9 +137,24 @@ func fieldPolicyOf(ctx context.Context, driver dbal.DatabaseDriver, sess auth.Se
 	}
 	p := fieldPolicy{}
 	for name, access := range restricted {
-		p[strings.ToLower(name)] = access
+		p[normalizeFieldKey(name)] = access
 	}
 	return p, nil
+}
+
+// normalizeFieldKey reduces a record, sort or criterion key to the
+// lower-cased column name of the field it names: surrounding spaces, an
+// optional "Occurrence::" qualifier (for related reads and layouts) and a
+// "[n]" repetition suffix (repetition.Split) are stripped in one place.
+func normalizeFieldKey(key string) string {
+	key = strings.TrimSpace(key)
+	if i := strings.LastIndex(key, "::"); i >= 0 {
+		key = strings.TrimSpace(key[i+2:])
+	}
+	if field, _, ok := repetition.Split(key); ok {
+		key = field
+	}
+	return strings.ToLower(key)
 }
 
 // policyFor is the field policy of a table for the request's session.
@@ -150,13 +168,9 @@ func policyFor(w http.ResponseWriter, r *http.Request, table string) (fieldPolic
 	return policy, true
 }
 
-// access is the restriction of the field a record key names. A repetition
-// key, "field[n]", names the field it repeats: its access is the field's.
+// access is the restriction of the field a record key names.
 func (p fieldPolicy) access(name string) string {
-	if field, _, ok := repetition.Split(name); ok {
-		name = field
-	}
-	return p[strings.ToLower(name)]
+	return p[normalizeFieldKey(name)]
 }
 
 // hides reports whether a field may not be read: no_access.
@@ -181,12 +195,36 @@ func (p fieldPolicy) refusesRoute(write bool) bool {
 	return false
 }
 
-// strip takes the hidden fields out of records before they are sent.
+// strip takes the hidden fields out of records, and out of their attached
+// source texts and container metadata, before they are sent.
 func (p fieldPolicy) strip(rows ...map[string]interface{}) {
+	if len(p) == 0 {
+		return
+	}
 	for _, row := range rows {
 		for name := range row {
 			if p.hides(name) {
 				delete(row, name)
+			}
+		}
+		if texts, ok := row[sourcetext.Key].(map[string]string); ok {
+			for name := range texts {
+				if p.hides(name) {
+					delete(texts, name)
+				}
+			}
+			if len(texts) == 0 {
+				delete(row, sourcetext.Key)
+			}
+		}
+		if meta, ok := row[containermeta.Key].(map[string]containermeta.Entry); ok {
+			for name := range meta {
+				if p.hides(name) {
+					delete(meta, name)
+				}
+			}
+			if len(meta) == 0 {
+				delete(row, containermeta.Key)
 			}
 		}
 	}
@@ -315,6 +353,19 @@ func dataServiceAs(driver dbal.DatabaseDriver, sess auth.Session) *data.Service 
 			level, err := schemaSvc.TableAccess(ctx, userID, table)
 			return level != schema.AccessNone, err
 		})
+		dataSvc.WithHiddenFields(func(ctx context.Context, table string) (map[string]bool, error) {
+			restricted, err := schemaSvc.RestrictedFields(ctx, userID, table)
+			if err != nil {
+				return nil, err
+			}
+			hidden := make(map[string]bool, len(restricted))
+			for name, access := range restricted {
+				if access == schema.FieldNoAccess {
+					hidden[normalizeFieldKey(name)] = true
+				}
+			}
+			return hidden, nil
+		})
 		dataSvc.WithWriteAccess(func(ctx context.Context, table, action string) error {
 			privileges, err := recordPrivileges(ctx, schemaSvc, userID, table)
 			if err != nil {
@@ -408,7 +459,7 @@ type EvaluateExpressionBody struct {
 // caller needs no more than read access to the table.
 func (h *DataHandler) EvaluateExpression(w http.ResponseWriter, r *http.Request) {
 	table := requestTable(r)
-	svc, ok := h.authorize(w, r, table, false)
+	svc, ok := h.authorizeFields(w, r, table, false, "", true)
 	if !ok {
 		return
 	}
@@ -435,7 +486,7 @@ func (h *DataHandler) EvaluateOccurrenceExpression(w http.ResponseWriter, r *htt
 	}
 	if origin.External == nil {
 		var ok bool
-		if svc, ok = h.authorize(w, r, origin.Table, false); !ok {
+		if svc, ok = h.authorizeFields(w, r, origin.Table, false, "", true); !ok {
 			return
 		}
 	}
@@ -841,11 +892,11 @@ func (h *DataHandler) FindRows(w http.ResponseWriter, r *http.Request) {
 	}
 	// A find on a hidden field would tell the account what it cannot see, by
 	// the records it finds, and a sort on one would order them by it. Criteria
-	// on a related record's field are not checked here yet (#233).
+	// on a related record's field are checked below by authorizeFindRelations.
 	names := []string{body.Options.SortBy}
 	for _, req := range body.Requests {
 		for _, c := range req.Criteria {
-			if c.RelationshipID == "" {
+			if c.RelationshipID == "" && len(c.OccurrencePath) == 0 {
 				names = append(names, c.FieldName)
 			}
 		}
@@ -1223,7 +1274,7 @@ func (h *DataHandler) SummarizeRows(w http.ResponseWriter, r *http.Request) {
 // relationship joining an occurrence to itself needs for its left end.
 func (h *DataHandler) ListRelatedRows(w http.ResponseWriter, r *http.Request) {
 	table := requestTable(r)
-	svc, ok := h.authorize(w, r, table, false)
+	svc, ok := h.authorizeFields(w, r, table, false, "", true)
 	if !ok {
 		return
 	}
@@ -1245,23 +1296,31 @@ func (h *DataHandler) listRelated(w http.ResponseWriter, r *http.Request, svc *d
 	}
 
 	// The caller needs access to the table the records come from as well.
-	if !h.authorizeRelatedFrom(w, r, svc, from, relationship, occurrence, end, false, "") {
+	_, targetPolicy, _, ok := h.authorizeRelatedTarget(w, r, svc, from, relationship, occurrence, end, false, "")
+	if !ok {
 		return
 	}
 
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	sorts := parseSortOrder(r.URL.Query()["sort"])
+	for _, s := range sorts {
+		if !refuseHidden(w, r, targetPolicy, s.Field) {
+			return
+		}
+	}
 
 	rows, more, err := svc.RelatedRowsPage(r.Context(), from, chi.URLParam(r, "id"), relationship, occurrence, data.QueryOptions{
 		Limit:  limit,
 		Offset: offset,
-		Sort:   parseSortOrder(r.URL.Query()["sort"]),
+		Sort:   sorts,
 		End:    end,
 	})
 	if err != nil {
 		writeDataError(w, r, http.StatusBadRequest, "Related Records Error", err)
 		return
 	}
+	targetPolicy.strip(rows...)
 
 	// The body stays the bare array of records; whether more follow the
 	// page is said in a header (X-More-Records) and is exact.
@@ -1291,7 +1350,7 @@ type RelatedBatchBody struct {
 // asked for included. Each record gets what GET .../{id}/related gives it.
 func (h *DataHandler) ListRelatedRowsBatch(w http.ResponseWriter, r *http.Request) {
 	table := requestTable(r)
-	svc, ok := h.authorize(w, r, table, false)
+	svc, ok := h.authorizeFields(w, r, table, false, "", true)
 	if !ok {
 		return
 	}
@@ -1317,14 +1376,23 @@ func (h *DataHandler) listRelatedBatch(w http.ResponseWriter, r *http.Request, s
 	if !ok {
 		return
 	}
-	if !h.authorizeRelatedFrom(w, r, svc, from, body.Relationship, body.Occurrence, end, false, "") {
+	_, targetPolicy, _, ok := h.authorizeRelatedTarget(w, r, svc, from, body.Relationship, body.Occurrence, end, false, "")
+	if !ok {
 		return
+	}
+	for _, s := range body.Sort {
+		if !refuseHidden(w, r, targetPolicy, s.Field) {
+			return
+		}
 	}
 	records, more, err := svc.RelatedRowsBatchPage(r.Context(), from, body.RecordIDs, body.Relationship, body.Occurrence,
 		data.QueryOptions{Limit: body.Limit, Offset: body.Offset, Sort: body.Sort, End: end})
 	if err != nil {
 		writeDataError(w, r, http.StatusBadRequest, "Related Records Error", err)
 		return
+	}
+	for _, list := range records {
+		targetPolicy.strip(list...)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	// more says, for each record, whether its related records go on past its page.
@@ -1353,7 +1421,7 @@ type RelatedPathBody struct {
 // table is.
 func (h *DataHandler) FirstRelatedAlong(w http.ResponseWriter, r *http.Request) {
 	table := requestTable(r)
-	svc, ok := h.authorize(w, r, table, false)
+	svc, ok := h.authorizeFields(w, r, table, false, "", true)
 	if !ok {
 		return
 	}
@@ -1371,6 +1439,19 @@ func (h *DataHandler) FirstRelatedAlong(w http.ResponseWriter, r *http.Request) 
 		telemetry.WriteProblem(w, r, http.StatusUnprocessableEntity, "Batch Too Large", data.ErrBatchTooLarge.Error())
 		return
 	}
+	target, err := svc.PathTarget(r.Context(), table, body.Context, body.Path)
+	if errors.Is(err, data.ErrNoAccess) {
+		writeForbidden(w, r, "you do not have access to a table on the way: "+err.Error())
+		return
+	}
+	if err != nil {
+		writeDataError(w, r, http.StatusBadRequest, "Related Records Error", err)
+		return
+	}
+	targetPolicy, _, ok := h.policyForSide(w, r, svc, target)
+	if !ok {
+		return
+	}
 	records, err := svc.FirstRelatedAlong(r.Context(), table, body.Context, body.Path, body.RecordIDs)
 	if errors.Is(err, data.ErrNoAccess) {
 		writeForbidden(w, r, "you do not have access to a table on the way: "+err.Error())
@@ -1379,6 +1460,11 @@ func (h *DataHandler) FirstRelatedAlong(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		writeDataError(w, r, http.StatusBadRequest, "Related Records Error", err)
 		return
+	}
+	for _, rec := range records {
+		if rec != nil {
+			targetPolicy.strip(rec)
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{"records": records})
@@ -1408,7 +1494,7 @@ type RelatedAlongBody struct {
 // Every table on the path must be readable.
 func (h *DataHandler) RelatedAlong(w http.ResponseWriter, r *http.Request) {
 	table := requestTable(r)
-	svc, ok := h.authorize(w, r, table, false)
+	svc, ok := h.authorizeFields(w, r, table, false, "", true)
 	if !ok {
 		return
 	}
@@ -1422,7 +1508,7 @@ func (h *DataHandler) RelatedAlong(w http.ResponseWriter, r *http.Request) {
 			"the occurrences to follow must be given as \"path\" and the record as \"record_id\"")
 		return
 	}
-	records, more, err := svc.RelatedAlong(r.Context(), table, body.Context, body.Path, body.RecordID, parseSortOrder(body.Sort))
+	target, err := svc.PathTarget(r.Context(), table, body.Context, body.Path)
 	if errors.Is(err, data.ErrNoAccess) {
 		writeForbidden(w, r, "you do not have access to a table on the way: "+err.Error())
 		return
@@ -1431,6 +1517,26 @@ func (h *DataHandler) RelatedAlong(w http.ResponseWriter, r *http.Request) {
 		writeDataError(w, r, http.StatusBadRequest, "Related Records Error", err)
 		return
 	}
+	targetPolicy, _, ok := h.policyForSide(w, r, svc, target)
+	if !ok {
+		return
+	}
+	sorts := parseSortOrder(body.Sort)
+	for _, s := range sorts {
+		if !refuseHidden(w, r, targetPolicy, s.Field) {
+			return
+		}
+	}
+	records, more, err := svc.RelatedAlong(r.Context(), table, body.Context, body.Path, body.RecordID, sorts)
+	if errors.Is(err, data.ErrNoAccess) {
+		writeForbidden(w, r, "you do not have access to a table on the way: "+err.Error())
+		return
+	}
+	if err != nil {
+		writeDataError(w, r, http.StatusBadRequest, "Related Records Error", err)
+		return
+	}
+	targetPolicy.strip(records...)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{"records": records, "more": more})
 }
@@ -1446,7 +1552,7 @@ func (h *DataHandler) RelatedAlong(w http.ResponseWriter, r *http.Request) {
 // group holds in it, which needs its create privilege (#107).
 func (h *DataHandler) CreateRelatedRow(w http.ResponseWriter, r *http.Request) {
 	table := requestTable(r)
-	svc, ok := h.authorize(w, r, table, false)
+	svc, ok := h.authorizeFields(w, r, table, false, "", true)
 	if !ok {
 		return
 	}
@@ -1469,7 +1575,8 @@ func (h *DataHandler) createRelated(w http.ResponseWriter, r *http.Request, svc 
 
 	// The record is created in the related table, so that is where the
 	// create privilege has to hold.
-	if !h.authorizeRelatedFrom(w, r, svc, from, relationship, occurrence, end, true, data.ActionCreate) {
+	target, targetPolicy, peerSvc, ok := h.authorizeRelatedTarget(w, r, svc, from, relationship, occurrence, end, true, data.ActionCreate)
+	if !ok {
 		return
 	}
 
@@ -1478,56 +1585,100 @@ func (h *DataHandler) createRelated(w http.ResponseWriter, r *http.Request, svc 
 		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Invalid JSON", "Request body contains invalid JSON format")
 		return
 	}
+	if !refuseWrittenSide(w, r, peerSvc, target, targetPolicy, record) {
+		return
+	}
 
 	inserted, err := svc.CreateRelatedRowToward(r.Context(), from, chi.URLParam(r, "id"), relationship, occurrence, end, record)
 	if err != nil {
 		writeDataError(w, r, http.StatusBadRequest, "Related Insert Error", err)
 		return
 	}
+	targetPolicy.strip(inserted)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(inserted)
 }
 
-// authorizeFindRelations enforces the caller's access on every table a find
-// reaches through a relationship (#46): a criterion on a related field reads
-// the related table, so a user who cannot see that table cannot search it
-// sideways either.
+// authorizeFindRelations enforces the caller's access on every table and field
+// a find reaches through relationships or occurrence paths (#46, #233): a
+// criterion on a related field reads the related table and field, so an account
+// without access to either cannot search it sideways.
 func (h *DataHandler) authorizeFindRelations(
 	w http.ResponseWriter, r *http.Request, svc *data.Service, table string, requests []data.FindRequest,
 ) bool {
 	if refuseRelatedCriteria(w, r, requests) {
 		return false
 	}
-	seen := map[string]struct{}{}
+	seenRel := map[string]fieldPolicy{}
+	seenRelPeer := map[string]*data.Service{}
+	seenRelSide := map[string]data.RelationSide{}
+	seenPath := map[string]fieldPolicy{}
+	seenPathPeer := map[string]*data.Service{}
+	seenPathSide := map[string]data.RelationSide{}
+
 	for _, req := range requests {
 		for _, crit := range req.Criteria {
+			if strings.TrimSpace(crit.RelationshipID) == "" && len(crit.OccurrencePath) > 0 {
+				pathKey := strings.TrimSpace(crit.Occurrence) + "\x00" + strings.Join(crit.OccurrencePath, "\x00")
+				targetPolicy, done := seenPath[pathKey]
+				peerSvc := seenPathPeer[pathKey]
+				target := seenPathSide[pathKey]
+				if !done {
+					var err error
+					target, err = svc.PathTarget(r.Context(), table, crit.Occurrence, crit.OccurrencePath)
+					if errors.Is(err, data.ErrNoAccess) {
+						writeForbidden(w, r, "you do not have access to a table on the way: "+err.Error())
+						return false
+					}
+					if err != nil {
+						writeDataError(w, r, http.StatusBadRequest, "Find Query Error", err)
+						return false
+					}
+					var ok bool
+					targetPolicy, peerSvc, ok = h.policyForSide(w, r, svc, target)
+					if !ok {
+						return false
+					}
+					seenPath[pathKey] = targetPolicy
+					seenPathPeer[pathKey] = peerSvc
+					seenPathSide[pathKey] = target
+				}
+				fieldName := resolveTargetFieldName(r, peerSvc, target, crit.FieldName)
+				if !refuseHidden(w, r, targetPolicy, fieldName) {
+					return false
+				}
+				continue
+			}
 			relationship := strings.TrimSpace(crit.RelationshipID)
 			if relationship == "" {
 				continue
 			}
-			key := relationship + "\x00" + strings.TrimSpace(crit.Occurrence)
-			if _, done := seen[key]; done {
-				continue
+			end, ok := requestRelationEnd(w, r, crit.Side)
+			if !ok {
+				return false
 			}
-			seen[key] = struct{}{}
-			if !h.authorizeRelated(w, r, svc, table, relationship, strings.TrimSpace(crit.Occurrence), false) {
+			key := relationship + "\x00" + strings.TrimSpace(crit.Occurrence) + "\x00" + string(end)
+			targetPolicy, done := seenRel[key]
+			peerSvc := seenRelPeer[key]
+			target := seenRelSide[key]
+			if !done {
+				target, targetPolicy, peerSvc, ok = h.authorizeRelatedTarget(w, r, svc, data.LocalOrigin(table), relationship, strings.TrimSpace(crit.Occurrence), end, false, "")
+				if !ok {
+					return false
+				}
+				seenRel[key] = targetPolicy
+				seenRelPeer[key] = peerSvc
+				seenRelSide[key] = target
+			}
+			fieldName := resolveTargetFieldName(r, peerSvc, target, crit.FieldName)
+			if !refuseHidden(w, r, targetPolicy, fieldName) {
 				return false
 			}
 		}
 	}
 	return true
-}
-
-// authorizeRelated enforces the caller's access level on the table at the far
-// end of a relationship. It writes the error response itself and returns false
-// when the request must not proceed.
-func (h *DataHandler) authorizeRelated(
-	w http.ResponseWriter, r *http.Request, svc *data.Service,
-	table, relationship, occurrence string, write bool,
-) bool {
-	return h.authorizeRelatedFrom(w, r, svc, data.LocalOrigin(table), relationship, occurrence, "", write, "")
 }
 
 // requestRelationEnd reads the end of a relationship a request names, and
@@ -1541,28 +1692,85 @@ func requestRelationEnd(w http.ResponseWriter, r *http.Request, text string) (da
 	return end, true
 }
 
-func (h *DataHandler) authorizeRelatedFrom(
+func (h *DataHandler) authorizeRelatedTarget(
 	w http.ResponseWriter, r *http.Request, svc *data.Service,
 	from data.Origin, relationship, occurrence string, end data.RelationEnd, write bool, action string,
-) bool {
+) (data.RelationSide, fieldPolicy, *data.Service, bool) {
 	rel, err := svc.Relationship(r.Context(), relationship)
 	if err != nil {
 		writeDataError(w, r, http.StatusBadRequest, "Related Records Error", err)
-		return false
+		return data.RelationSide{}, nil, nil, false
 	}
 	_, target, err := rel.SidesToward(from, occurrence, end)
 	if err != nil {
 		writeDataError(w, r, http.StatusBadRequest, "Related Records Error", err)
-		return false
+		return data.RelationSide{}, nil, nil, false
 	}
-	if target.External != nil {
-		// The records are another solution's, read and written as the
-		// account the session group holds there: the data service checks
-		// that account's access, never this one's (#107).
+	if target.External == nil {
+		if _, ok := h.authorizeFields(w, r, target.TableName, write, action, true); !ok {
+			return data.RelationSide{}, nil, nil, false
+		}
+	}
+	policy, peerSvc, ok := h.policyForSide(w, r, svc, target)
+	if !ok {
+		return data.RelationSide{}, nil, nil, false
+	}
+	return target, policy, peerSvc, true
+}
+
+func (h *DataHandler) policyForSide(
+	w http.ResponseWriter, r *http.Request, svc *data.Service, side data.RelationSide,
+) (fieldPolicy, *data.Service, bool) {
+	if side.External == nil {
+		policy, ok := policyFor(w, r, side.TableName)
+		return policy, svc, ok
+	}
+	peerSvc, err := svc.Open(r.Context(), *side.External)
+	if err != nil {
+		if errors.Is(err, data.ErrNoAccess) {
+			writeForbidden(w, r, err.Error())
+			return nil, nil, false
+		}
+		writeDataError(w, r, http.StatusBadRequest, "Related Records Error", err)
+		return nil, nil, false
+	}
+	end, err := peersOf(r).end(r.Context(), side.External.Database)
+	if err != nil {
+		writeDataError(w, r, http.StatusInternalServerError, "Internal Server Error", side.External.Wrap(err))
+		return nil, nil, false
+	}
+	policy, err := fieldPolicyOf(r.Context(), end.driver, end.session, side.TableName)
+	if err != nil {
+		telemetry.WriteInternalError(w, r, err)
+		return nil, nil, false
+	}
+	return policy, peerSvc, true
+}
+
+func resolveTargetFieldName(r *http.Request, peerSvc *data.Service, target data.RelationSide, name string) string {
+	if target.External != nil && peerSvc != nil && strings.HasPrefix(strings.TrimSpace(name), "#") {
+		if resolved, err := peerSvc.ResolveFieldMarker(r.Context(), target.TableName, name); err == nil {
+			return resolved
+		}
+	}
+	return name
+}
+
+func refuseWrittenSide(
+	w http.ResponseWriter, r *http.Request, peerSvc *data.Service,
+	target data.RelationSide, p fieldPolicy, record map[string]interface{},
+) bool {
+	if len(p) == 0 {
 		return true
 	}
-	_, ok := h.authorizeAction(w, r, target.TableName, write, action)
-	return ok
+	for name := range record {
+		resolved := resolveTargetFieldName(r, peerSvc, target, name)
+		if p.blocksWrite(resolved) {
+			writeForbidden(w, r, "you do not have permission to modify the field "+name)
+			return false
+		}
+	}
+	return true
 }
 
 // decodeRecord decodes a record body keeping every JSON number exactly as

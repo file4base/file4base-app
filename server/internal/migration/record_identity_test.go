@@ -62,6 +62,10 @@ func TestNativeRecordsKeepTheirRecordIDs(t *testing.T) {
 	// A record numbered past 127: its token is two bytes, 0x80 0x05.
 	payload = append(payload, 0x28, 0x80, 1, 0x20, 5, 0x28, 0x80, 0x05, 0x06, 1, 5)
 	payload = append(payload, nativeEncoded([]byte("V-133"))...)
+	payload = append(payload, 0x40)
+	// A record numbered from 16,512 on: three bytes, 0xc0 0x5f 0xa8 (41,000).
+	payload = append(payload, 0x30, 0xc0, 0x5f, 0xa8, 0x06, 1, 7)
+	payload = append(payload, nativeEncoded([]byte("V-41000"))...)
 	payload = append(payload, 0x40, 0x40, 0x40)
 	fields := map[int]map[int]htmlFieldMeta{129: {1: {ColName: "code", RawName: "Code", FieldType: "TEXT"}}}
 	unnumbered := map[string]int{}
@@ -71,13 +75,13 @@ func TestNativeRecordsKeepTheirRecordIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := rows["visits"]
-	if len(got) != 3 {
-		t.Fatalf("expected 3 records, got %d", len(got))
+	if len(got) != 4 {
+		t.Fatalf("expected 4 records, got %d", len(got))
 	}
 	for i, want := range []struct {
 		code string
 		id   int64
-	}{{"V-2", 2}, {"V-7", 7}, {"V-133", 133}} {
+	}{{"V-2", 2}, {"V-7", 7}, {"V-133", 133}, {"V-41000", 41000}} {
 		identity, ok := identityOf(got[i])
 		if got[i]["code"] != want.code || !ok || identity["record_id"] != want.id || identity["mod_id"] != int64(0) {
 			t.Errorf("record %d: %v, want %s with record ID %d and no modification", i, got[i], want.code, want.id)
@@ -134,5 +138,73 @@ func TestAnalyzeAndConvert_KeepsXMLRecordIdentities(t *testing.T) {
 	}
 	if !found {
 		t.Error("the record given a new ID is reported")
+	}
+}
+
+func TestHBAMPathIntAndWideCatalogIDs(t *testing.T) {
+	for _, tc := range []struct {
+		token string
+		want  int
+	}{
+		{"\x00", 0},
+		{"\x01", 1},
+		{"\x7f", 127},
+		{"\x80\x00", 128},
+		{"\xbf\xff", 16511},
+		{"\xc0\x00\x00", 16512},
+		{"\xc0\x5f\xa8", 41000},
+		{"\xc1\x00\x00", 82048},
+		{"\xdf\xff\xff", 2113663},
+		{"", 0},
+		{"\xc0\x00", 0},
+		{"\xff\xff", 0},
+		{"\x80\x00\x00", 0},
+		{"\xe0\x00\x00", 0},
+		{"\xe0\x00\x00\x00", 0},
+	} {
+		if got := hbamPathInt([]byte(tc.token)); got != tc.want {
+			t.Errorf("hbamPathInt(%q) = %d; want %d", tc.token, got, tc.want)
+		}
+	}
+
+	payload := appendHBAM7TableCatalog(nil, 16512, "Wide", []testHBAM7FieldSpec{
+		{id: 70, name: "Rep", fieldClass: hbamFieldClassNormal, dataType: hbamDataTypeText},
+		{id: 82048, name: "Huge", fieldClass: hbamFieldClassNormal, dataType: hbamDataTypeText},
+	})
+	payload = appendHBAM7PathID(payload, 16512)
+	payload = append(payload, 0x20, 5)
+	payload = appendHBAM7PathID(payload, 41000)
+	// Field 70 (0x46), repetition 2 -> 0xc6 0x02 (first byte >= 0xc0).
+	payload = appendHBAM7Repetition(payload, 70, 2, "rep-2")
+	// Field 82048 (3-byte path component) at depth 4.
+	payload = appendHBAM7PathID(payload, 82048)
+	payload = append(payload, 0x06, 1, 6)
+	payload = append(payload, nativeEncoded([]byte("wide-v"))...)
+	payload = append(payload, 0x40, 0x40, 0x40, 0x40)
+
+	fields := map[int]map[int]htmlFieldMeta{16512: {
+		70:    {ColName: "rep", RawName: "Rep", FieldType: "TEXT", Repetitions: 3},
+		82048: {ColName: "huge", RawName: "Huge", FieldType: "TEXT", Repetitions: 1},
+	}}
+	types := map[string]string{"wide.rep": "TEXT", "wide.huge": "TEXT"}
+	unnumbered := map[string]int{}
+	rows, _, err := readHBAM7RecordsWith(buildSyntheticHBAM7(payload), map[int]string{16512: "wide"}, fields, types,
+		nativeReadOptions{tableRawNames: map[int]string{16512: "Wide"}, recordIDs: unnumbered})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := rows["wide"]
+	if len(got) != 1 {
+		t.Fatalf("expected 1 record, got %d", len(got))
+	}
+	if got[0]["huge"] != "wide-v" || got[0]["rep[2]"] != "rep-2" {
+		t.Fatalf("unexpected migrated row: %+v", got[0])
+	}
+	identity, ok := identityOf(got[0])
+	if !ok || identity["record_id"] != int64(41000) {
+		t.Fatalf("expected record_id 41000, got %+v", got[0])
+	}
+	if len(unnumbered) != 0 {
+		t.Fatalf("expected all record IDs decoded, got unnumbered=%v", unnumbered)
 	}
 }

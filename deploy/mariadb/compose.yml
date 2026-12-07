@@ -1,0 +1,42 @@
+# MariaDB 11 engine overlay for root docker-compose.yml (DB_ENGINE=mariadb).
+
+services:
+  mariadb:
+    image: mariadb:11-jammy
+    container_name: file4base-mariadb
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: file4base_dev
+      MARIADB_USER: file4base
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD:?set it in .env next to docker-compose.yml, for example with  echo "MARIADB_PASSWORD=$$(openssl rand -hex 32)" >> .env  -- an existing install that never set it was created with dev_password, see CHANGELOG.md, Upgrade notes}
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?set it in .env, for example with  echo "MARIADB_ROOT_PASSWORD=$$(openssl rand -hex 32)" >> .env  -- an existing install that never set it was created with root_password, see CHANGELOG.md, Upgrade notes}
+    # No ports: the database is never published outside file4base-net.
+    volumes:
+      # Persistent named volume `file4base-mariadb-data`: survives
+      # `docker compose down` (only `down -v` deletes it). Whole-server
+      # backups: `docker exec file4base-api /app/server engine-backup` (README).
+      - mariadb_data:/var/lib/mysql
+      # Grants the API account the privileges it needs (runs once, on an
+      # empty data volume)
+      - ./deploy/mariadb/init.sql:/docker-entrypoint-initdb.d/10-file4base.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "healthcheck.sh --connect --innodb_initialized"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - file4base-net
+
+  api:
+    environment:
+      DB_ENGINE: "mariadb"
+      # MariaDB uses the MySQL driver's own DSN grammar, not a URL. `mysql` is
+      # the administrative database: solution databases are created beside it.
+      DATABASE_URL: "file4base:${MARIADB_PASSWORD:?set it in .env (see the mariadb service)}@tcp(mariadb:3306)/mysql"
+    depends_on:
+      mariadb:
+        condition: service_healthy
+
+volumes:
+  mariadb_data:
+    name: file4base-mariadb-data

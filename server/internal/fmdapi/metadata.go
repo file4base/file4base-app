@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/file4base/file4base-app/server/internal/auth"
 	"github.com/file4base/file4base-app/server/internal/data"
@@ -174,8 +175,22 @@ func (h *Handler) layout(w http.ResponseWriter, req *request) {
 			return
 		}
 	}
+	access, aerr := newLayoutFieldAccess(req.Context(), driver, sess)
+	if aerr != nil {
+		writeError(w, engineError("-1"))
+		return
+	}
 	fields := make([]Object, 0, len(layout.Fields))
 	for _, f := range layout.Fields {
+		hidden, ferr := access.hides(req.Context(), f)
+		if ferr != nil {
+			writeError(w, engineError("-1"))
+			return
+		}
+		if hidden {
+			fields = append(fields, noAccessFieldMetaData())
+			continue
+		}
 		fields = append(fields, fieldMetaData(f))
 	}
 	portals := map[string][]Object{}
@@ -186,6 +201,15 @@ func (h *Handler) layout(w http.ResponseWriter, req *request) {
 		}
 		rows := make([]Object, 0, len(p.Fields))
 		for _, f := range p.Fields {
+			hidden, ferr := access.hides(req.Context(), f)
+			if ferr != nil {
+				writeError(w, engineError("-1"))
+				return
+			}
+			if hidden {
+				rows = append(rows, noAccessFieldMetaData())
+				continue
+			}
 			rows = append(rows, fieldMetaData(f))
 		}
 		portals[key] = rows
@@ -275,18 +299,101 @@ func displayType(f schema.LayoutField) string {
 	return "editText"
 }
 
+func noAccessFieldMetaData() Object {
+	return Object{
+		{"name", "<No Access>"},
+		{"type", "normal"},
+		{"displayType", "editText"},
+		{"result", "text"},
+		{"global", false},
+		{"autoEnter", false},
+		{"fourDigitYear", false},
+		{"maxRepeat", 1},
+		{"maxCharacters", 0},
+		{"notEmpty", false},
+		{"numeric", false},
+		{"timeOfDay", false},
+		{"repetitionStart", 1},
+		{"repetitionEnd", 1},
+	}
+}
+
+type layoutFieldAccess struct {
+	svc        *schema.Service
+	userID     string
+	admin      bool
+	readable   map[string]bool
+	restricted map[string]map[string]bool
+}
+
+func newLayoutFieldAccess(_ context.Context, driver dbal.DatabaseDriver, sess auth.Session) (*layoutFieldAccess, error) {
+	return &layoutFieldAccess{
+		svc:        schema.NewService(driver),
+		userID:     sess.UserID,
+		admin:      sess.IsAdmin(),
+		readable:   map[string]bool{},
+		restricted: map[string]map[string]bool{},
+	}, nil
+}
+
+func (a *layoutFieldAccess) hides(ctx context.Context, f schema.LayoutField) (bool, error) {
+	if a.admin || f.TableName == "" {
+		return false, nil
+	}
+	canRead, ok := a.readable[f.TableName]
+	if !ok {
+		level, err := a.svc.TableAccess(ctx, a.userID, f.TableName)
+		if err != nil {
+			return false, err
+		}
+		canRead = level != schema.AccessNone
+		a.readable[f.TableName] = canRead
+	}
+	if !canRead {
+		return true, nil
+	}
+	hidden, ok := a.restricted[f.TableName]
+	if !ok {
+		rules, err := a.svc.RestrictedFields(ctx, a.userID, f.TableName)
+		if err != nil {
+			return false, err
+		}
+		hidden = make(map[string]bool, len(rules))
+		for name, acc := range rules {
+			if acc == schema.FieldNoAccess {
+				hidden[strings.ToLower(name)] = true
+			}
+		}
+		a.restricted[f.TableName] = hidden
+	}
+	return hidden[strings.ToLower(f.Column.Name)], nil
+}
+
 // metadata describes a layout's fields as the Data API's first version
 // did: GET {version}/databases/{database}/layouts/{layout}/metadata. A
 // repeating field is listed once per repetition shown; portals' fields are
 // not listed.
 func (h *Handler) metadata(w http.ResponseWriter, req *request) {
-	layout, _, _, err := h.layoutContract(req)
+	layout, sess, driver, err := h.layoutContract(req)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
+	access, aerr := newLayoutFieldAccess(req.Context(), driver, sess)
+	if aerr != nil {
+		writeError(w, engineError("-1"))
+		return
+	}
 	out := []Object{}
 	for _, f := range layout.Fields {
+		hidden, ferr := access.hides(req.Context(), f)
+		if ferr != nil {
+			writeError(w, engineError("-1"))
+			return
+		}
+		if hidden {
+			continue
+		}
 		kind, result := f.Column.FieldKind()
 		o := f.Column.Options()
 		global := "false"

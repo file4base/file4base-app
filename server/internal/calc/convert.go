@@ -90,6 +90,28 @@ func conversionFunctions() map[string]function {
 			}
 			return timestampValue(secs), nil
 		}),
+		// GetAsURLEncoded ( text ): encodes bytes outside [A-Za-z0-9] as %XX
+		// uppercase hex over UTF-8 bytes, matching FileMaker's function.
+		"GETASURLENCODED": fixed(1, func(ev *evaluator, _ callNode, a []value) (value, error) {
+			if a[0].isEmpty() {
+				return empty, nil
+			}
+			s := a[0].asText(ev.loc)
+			const hex = "0123456789ABCDEF"
+			var b strings.Builder
+			b.Grow(len(s))
+			for i := 0; i < len(s); i++ {
+				ch := s[i]
+				if (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
+					b.WriteByte(ch)
+				} else {
+					b.WriteByte('%')
+					b.WriteByte(hex[ch>>4])
+					b.WriteByte(hex[ch&0x0F])
+				}
+			}
+			return textValue(b.String()), nil
+		}),
 	}
 }
 

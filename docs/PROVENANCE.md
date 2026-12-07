@@ -267,3 +267,18 @@ lawful-access record of the FileMaker Server and FileMaker Pro installations
 used. Original work under GPL-3.0-only. Claude Code (Claude Opus 5.5) wrote the
 generator, the scenarios and recorder (kept outside the repository), and the
 replay test.
+
+## Record ID fixture — 2026-12-07
+
+`server/internal/migration/testdata/recordids/` holds a database with 90,000
+records in one table, used by `record_ids_fixture_test.go` to check record IDs
+across FileMaker's one-, two- and three-byte record tokens (#282). Its design
+is the Data API reference design (`server/testdata/dataapi/gen_reference.py`)
+plus one table, generated with the change in `gen_recordids.diff` and compiled
+by `FMUpgradeTool --generateDBFile` (FileMaker Server 26.0.2). FileMaker Pro
+26.0.2 created the records by running the file's own script, and
+`FMDeveloperTool --saveAsXML` wrote the XML. The values are serial numbers.
+No vendor sample, customer data, licence or credential is included; the
+accounts have blank passwords. Its README records how it was made and the
+hashes. Original work under GPL-3.0-only. Claude Code (Claude Opus 5.5) built
+it in a disposable, network-isolated lab and wrote the test.

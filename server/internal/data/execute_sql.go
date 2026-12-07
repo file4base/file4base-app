@@ -176,6 +176,10 @@ func (r *relatedReader) sqlTable(ctx context.Context, tableName string) (*fmsql.
 	if t, ok := r.sqlTables[tableName]; ok {
 		return t, nil
 	}
+	hidden, err := r.hiddenIn(ctx, tableName)
+	if err != nil {
+		return nil, err
+	}
 	dialect := r.s.driver.Dialect()
 	q := `SELECT c.name, c.display_name, c.field_type, c.calculation_formula, COALESCE(c.is_primary_key, FALSE)
 		FROM sys_columns c JOIN sys_tables t ON t.id = c.table_id
@@ -196,6 +200,8 @@ func (r *relatedReader) sqlTable(ctx context.Context, tableName string) (*fmsql.
 		f := fmsql.Field{Name: name, DisplayName: display, Key: key,
 			Type: StorageType(dbal.AgnosticFieldType(fieldType), formula)}
 		switch {
+		case hidden[strings.ToLower(name)]:
+			f.Unreadable = fmt.Sprintf("this account may not read it (%v)", ErrNoAccess)
 		case dbal.AgnosticFieldType(fieldType) == dbal.FieldTypeCalculation && formula != nil &&
 			!ReadStoredCalculation(*formula).IsStored():
 			f.Unreadable = "it is an unstored calculation, computed only when a record is shown"

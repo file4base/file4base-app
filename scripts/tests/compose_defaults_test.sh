@@ -16,20 +16,26 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK="$(mktemp -d)"
+STAGE="${WORK}/stage"
 trap 'rm -rf "${WORK}"' EXIT
 FAILURES=0
+
+mkdir -p "${STAGE}"
+cp "${ROOT}/docker-compose.yml" "${ROOT}/.env.example" "${STAGE}/"
+cp -R "${ROOT}/deploy" "${STAGE}/deploy"
 
 fail() {
     echo "FAIL: $*" >&2
     FAILURES=$((FAILURES + 1))
 }
 
-# compose FILE ENV_FILE ARGS...: docker compose with a clean environment.
+# compose DB_ENGINE ENV_FILE ARGS...: docker compose with a clean environment
+# against an isolated copy so a local .env is ignored even inside include:.
 compose() {
-    local file="$1" env_file="$2"
+    local engine="$1" env_file="$2"
     shift 2
-    env -i PATH="${PATH}" HOME="${HOME}" \
-        docker compose --project-directory "${ROOT}" --env-file "${env_file}" -f "${ROOT}/${file}" "$@"
+    env -i PATH="${PATH}" HOME="${HOME}" DB_ENGINE="${engine}" \
+        docker compose --project-directory "${STAGE}" --env-file "${env_file}" -f "${STAGE}/docker-compose.yml" "$@"
 }
 
 : > "${WORK}/empty.env"
@@ -42,7 +48,7 @@ grep -v '^MARIADB_ROOT_PASSWORD=' "${WORK}/secrets.env" > "${WORK}/no-root.env"
 grep -v '^MARIADB_PASSWORD=' "${WORK}/secrets.env" > "${WORK}/no-app.env"
 # The same, after the shipped example (a later line wins).
 for f in secrets no-root no-app; do
-    cat "${ROOT}/.env.example" "${WORK}/${f}.env" > "${WORK}/example-${f}.env"
+    cat "${STAGE}/.env.example" "${WORK}/${f}.env" > "${WORK}/example-${f}.env"
 done
 
 # Reads the rendered configuration (JSON) on stdin; argument: the database
@@ -80,46 +86,46 @@ PY
 
 # Reads the rendered configuration (JSON) on stdin and fails if a port is
 # published beyond 127.0.0.1.
-# check_refused FILE ENV_FILE VARIABLE...
+# check_refused ENGINE ENV_FILE VARIABLE...
 check_refused() {
-    local file="$1" env_file="$2"
+    local engine="$1" env_file="$2"
     shift 2
     local out
-    if out="$(compose "${file}" "${env_file}" config -q 2>&1)"; then
-        fail "${file} with ${env_file##*/}: starts without ${*:-a password}"
+    if out="$(compose "${engine}" "${env_file}" config -q 2>&1)"; then
+        fail "${engine} with ${env_file##*/}: starts without ${*:-a password}"
         return
     fi
     # Compose may stop at the first missing variable, so pass one variable
     # per call when several are missing; none only checks the refusal.
     for var in "$@"; do
         if ! grep -q "required variable ${var} is missing a value: set it in .env" <<<"${out}"; then
-            fail "${file}: the error does not say how to set ${var}: ${out}"
+            fail "${engine}: the error does not say how to set ${var}: ${out}"
         fi
     done
 }
 
-# check_defaults FILE DB_SERVICE ENV_FILE
+# check_defaults ENGINE DB_SERVICE ENV_FILE
 check_defaults() {
-    local file="$1" db="$2" env_file="$3" json
-    if ! json="$(compose "${file}" "${env_file}" config --format json 2>&1)"; then
-        fail "${file} with ${env_file##*/}: does not render with the passwords set: ${json}"
+    local engine="$1" db="$2" env_file="$3" json
+    if ! json="$(compose "${engine}" "${env_file}" config --format json 2>&1)"; then
+        fail "${engine} with ${env_file##*/}: does not render with the passwords set: ${json}"
         return
     fi
     if ! python3 -I "${WORK}/check.py" "${db}" "${WORK}/secrets.env" <<<"${json}"; then
-        fail "${file} with ${env_file##*/}: insecure default (see above)"
+        fail "${engine} with ${env_file##*/}: insecure default (see above)"
     fi
 }
 
-check_refused docker-compose.yml "${WORK}/empty.env" POSTGRES_PASSWORD
-check_refused docker-compose.yml "${ROOT}/.env.example" POSTGRES_PASSWORD
-check_refused docker-compose.mariadb.yml "${WORK}/empty.env"
-check_refused docker-compose.mariadb.yml "${WORK}/no-root.env" MARIADB_ROOT_PASSWORD
-check_refused docker-compose.mariadb.yml "${WORK}/no-app.env" MARIADB_PASSWORD
-check_refused docker-compose.mariadb.yml "${WORK}/example-no-root.env" MARIADB_ROOT_PASSWORD
-check_refused docker-compose.mariadb.yml "${WORK}/example-no-app.env" MARIADB_PASSWORD
+check_refused postgres "${WORK}/empty.env" POSTGRES_PASSWORD
+check_refused postgres "${STAGE}/.env.example" POSTGRES_PASSWORD
+check_refused mariadb "${WORK}/empty.env"
+check_refused mariadb "${WORK}/no-root.env" MARIADB_ROOT_PASSWORD
+check_refused mariadb "${WORK}/no-app.env" MARIADB_PASSWORD
+check_refused mariadb "${WORK}/example-no-root.env" MARIADB_ROOT_PASSWORD
+check_refused mariadb "${WORK}/example-no-app.env" MARIADB_PASSWORD
 for env_file in "${WORK}/secrets.env" "${WORK}/example-secrets.env"; do
-    check_defaults docker-compose.yml postgres "${env_file}"
-    check_defaults docker-compose.mariadb.yml mariadb "${env_file}"
+    check_defaults postgres postgres "${env_file}"
+    check_defaults mariadb mariadb "${env_file}"
 done
 
 # The SQLite stack has no database server, so no password: it is checked
@@ -154,22 +160,22 @@ PY
 
 check_sqlite_defaults() {
     local env_file="$1" pg_json sq_json
-    pg_json="$(compose docker-compose.yml "${WORK}/secrets.env" config --format json 2>&1)" || {
-        fail "docker-compose.yml does not render with the passwords set: ${pg_json}"
+    pg_json="$(compose postgres "${WORK}/secrets.env" config --format json 2>&1)" || {
+        fail "postgres does not render with the passwords set: ${pg_json}"
         return
     }
-    if ! sq_json="$(compose docker-compose.sqlite.yml "${env_file}" config --format json 2>&1)"; then
-        fail "docker-compose.sqlite.yml with ${env_file##*/}: does not render: ${sq_json}"
+    if ! sq_json="$(compose sqlite "${env_file}" config --format json 2>&1)"; then
+        fail "sqlite with ${env_file##*/}: does not render: ${sq_json}"
         return
     fi
     printf '%s' "${pg_json}" > "${WORK}/pg.json"
     printf '%s' "${sq_json}" > "${WORK}/sq.json"
     if ! python3 -I "${WORK}/check_sqlite.py" "${WORK}/pg.json" "${WORK}/sq.json"; then
-        fail "docker-compose.sqlite.yml with ${env_file##*/}: differs from the PostgreSQL stack or defaults insecurely (see above)"
+        fail "sqlite with ${env_file##*/}: differs from the PostgreSQL stack or defaults insecurely (see above)"
     fi
 }
 check_sqlite_defaults "${WORK}/empty.env"
-check_sqlite_defaults "${ROOT}/.env.example"
+check_sqlite_defaults "${STAGE}/.env.example"
 
 if [ "${FAILURES}" -gt 0 ]; then
     echo "${FAILURES} check(s) failed" >&2

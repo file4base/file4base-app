@@ -120,13 +120,20 @@ func TestAPI_FieldAccessOnTheRecordRoutes(t *testing.T) {
 
 	// A repetition key names its field: "note[1]" is the note, and "salary[2]" a
 	// repetition of the salary, so they are refused as the fields are.
-	for _, key := range []string{"note[1]", "salary[1]", "salary[2]"} {
+	for _, key := range []string{"note[1]", "salary[1]", "salary[2]", "Members::note", "Members::salary[2]"} {
 		assert.Equal(t, http.StatusForbidden, h.do(http.MethodPut, "/api/v1/data/members/"+rowID, carla,
 			map[string]string{key: "x"}, nil).Code, key)
 		assert.Equal(t, http.StatusForbidden, h.do(http.MethodPost, "/api/v1/data/members", carla,
 			map[string]string{"full_name": "Ana", key: "x"}, nil).Code, key)
 	}
 	assert.Equal(t, http.StatusForbidden, h.do(http.MethodGet, "/api/v1/data/members?sort_by=salary%5B2%5D", carla, nil, nil).Code)
+	assert.Equal(t, http.StatusForbidden, h.do(http.MethodGet, "/api/v1/data/members?sort_by=Members::salary%5B2%5D", carla, nil, nil).Code)
+	for _, fieldName := range []string{"salary[1]", "salary[2]", " Salary[2] "} {
+		rec = h.do(http.MethodPost, "/api/v1/data/members/find", carla, map[string]interface{}{
+			"requests": []map[string]interface{}{{"criteria": []map[string]interface{}{{"field_name": fieldName, "operator": "=", "value": "1200"}}}},
+		}, nil)
+		assert.Equal(t, http.StatusForbidden, rec.Code, fieldName)
+	}
 	var kept map[string]interface{}
 	rec = h.do(http.MethodGet, "/api/v1/data/members/"+rowID, owner, nil, &kept)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())

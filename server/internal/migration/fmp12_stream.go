@@ -26,22 +26,36 @@ var reSourceNumericLiteral = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.
 type hbamChunk struct {
 	path    [][]byte
 	longKey []byte
+	rawKey  []byte
 	key     int
 	keyLen  int
 	data    []byte
 	kind    byte // 'v': complete keyed value; 'g': segment; 'l': long key; 's': unkeyed data; 'p': path changed
 }
 
-func hbamPathInt(b []byte) int {
-	switch len(b) {
-	case 1:
-		return int(b[0])
-	case 2:
-		return 128 + (int(b[0]&127) << 8) + int(b[1])
-	case 3:
-		return 128 + int(binary.BigEndian.Uint16(b[1:]))
+// hbamPrefixInt reads a prefix-length integer, as FileMaker writes table,
+// field, record and container object tokens in the page tree (#282):
+//
+//	0xxxxxxx                     0 to 127
+//	10xxxxxx xxxxxxxx            128 + the 14 bits: 128 to 16,511
+//	110xxxxx xxxxxxxx xxxxxxxx   16,512 + the 21 bits: 16,512 to 2,113,663
+//
+// Longer tokens are not read: no file with them has been seen.
+func hbamPrefixInt(b []byte) (int, bool) {
+	switch {
+	case len(b) == 1 && b[0] < 0x80:
+		return int(b[0]), true
+	case len(b) == 2 && b[0]&0xc0 == 0x80:
+		return 128 + int(b[0]&0x3f)<<8 + int(b[1]), true
+	case len(b) == 3 && b[0]&0xe0 == 0xc0:
+		return 16512 + int(b[0]&0x1f)<<16 + int(b[1])<<8 + int(b[2]), true
 	}
-	return 0
+	return 0, false
+}
+
+func hbamPathInt(b []byte) int {
+	id, _ := hbamPrefixInt(b)
+	return id
 }
 
 func walkHBAM7(data []byte, consume func(hbamChunk) error) error {
@@ -228,7 +242,12 @@ func walkHBAM7Payload(payload []byte, consume func(hbamChunk) error) error {
 			if err != nil {
 				return err
 			}
-			chunk.key = hbamPathInt(key)
+			chunk.rawKey = key
+			if keyBytes == 1 {
+				chunk.key = int(key[0])
+			} else {
+				chunk.key = hbamPathInt(key)
+			}
 			chunk.keyLen = keyBytes
 			chunk.kind = 'v'
 			if code == 7 || code == 15 {
@@ -306,25 +325,14 @@ type nativeReadOptions struct {
 	recordIDs map[string]int
 }
 
-// nativeRecordID is the record ID a record's token in the page tree says.
-// The token is a prefix-length integer, read against files FileMaker Pro 26
-// wrote with record IDs 1 to 90,000 (#282):
-//
-//	0xxxxxxx                     1 to 127
-//	10xxxxxx xxxxxxxx            128 + the 14 bits: 128 to 16,511
-//	110xxxxx xxxxxxxx xxxxxxxx   16,512 + the 21 bits: 16,512 to 2,113,663
-//
-// Longer tokens are not read: no file with them has been seen.
+// nativeRecordID is the record ID a record's token in the page tree says:
+// a positive prefix-length integer (hbamPrefixInt, #282).
 func nativeRecordID(token string) (int64, bool) {
-	switch {
-	case len(token) == 1 && token[0] >= 1 && token[0] < 0x80:
-		return int64(token[0]), true
-	case len(token) == 2 && token[0]&0xc0 == 0x80:
-		return 128 + int64(token[0]&0x3f)<<8 + int64(token[1]), true
-	case len(token) == 3 && token[0]&0xe0 == 0xc0:
-		return 16512 + int64(token[0]&0x1f)<<16 + int64(token[1])<<8 + int64(token[2]), true
+	id, ok := hbamPrefixInt([]byte(token))
+	if !ok || id < 1 {
+		return 0, false
 	}
-	return 0, false
+	return int64(id), true
 }
 
 func readHBAM7RecordsWith(source []byte, tables map[int]string, fields map[int]map[int]htmlFieldMeta, types map[string]string, opts nativeReadOptions) (map[string][]map[string]interface{}, map[string]int, error) {
@@ -393,10 +401,10 @@ func readHBAM7RecordsWith(source []byte, tables map[int]string, fields map[int]m
 		if c.kind != 'v' && c.kind != 'g' {
 			return nil
 		}
-		fid, keyLen := c.key, c.keyLen
+		fid, rawKey := c.key, c.rawKey
 		if len(c.path) == 4 {
 			fid = hbamPathInt(c.path[3])
-			keyLen = len(c.path[3])
+			rawKey = c.path[3]
 			if c.key == 0 {
 				return nil
 			}
@@ -411,8 +419,8 @@ func readHBAM7RecordsWith(source []byte, tables map[int]string, fields map[int]m
 		// whole id does, and a pair whose field is not known to repeat still
 		// reads as its repetition (joined later), as before.
 		repetition := 1
-		if keyLen == 2 && fid >= 128 {
-			candidate, rep := (fid-128)>>8, (fid-128)&255
+		if len(rawKey) == 2 && rawKey[0]&0x80 != 0 {
+			candidate, rep := int(rawKey[0]&0x7f), int(rawKey[1])
 			_, direct := fields[table][fid]
 			if meta, ok := fields[table][candidate]; ok && rep >= 1 && (!direct || (rep >= 2 && meta.Repetitions >= rep)) {
 				fid, repetition = candidate, rep

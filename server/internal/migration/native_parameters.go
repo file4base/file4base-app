@@ -54,6 +54,17 @@ func decodeNativeParameters(container *xmlNode, canonical string) (map[string]in
 			case "Go to Object", "Refresh Portal":
 				out["object_name"] = expression
 				out["object_name_is_calculation"] = true
+			case "Set Web Viewer":
+				if _, ok := out["object_name"]; !ok {
+					out["object_name"] = expression
+					out["object_name_is_calculation"] = true
+				} else if _, ok := out["url"]; !ok {
+					out["url"] = expression
+					out["url_is_calculation"] = true
+					if _, hasAction := out["action"]; !hasAction {
+						out["action"] = "go_to_url"
+					}
+				}
 			case "Set Error Logging":
 				out["custom_debug_info"] = expression
 			case "Pause/Resume Script":
@@ -106,6 +117,7 @@ func decodeNativeParameters(container *xmlNode, canonical string) (map[string]in
 				name := firstAttr(fr, "name", "Name")
 				out["field"] = sanitizeIdentifier(name)
 				out["field_label"] = name
+				out["filemaker_field_id"] = firstAttr(fr, "id", "ID")
 				if occ := findFirstChild(fr, "TableOccurrenceReference"); occ != nil {
 					out["field_table"] = firstAttr(occ, "name", "Name")
 				}
@@ -511,10 +523,22 @@ func decodeNativeParameters(container *xmlNode, canonical string) (map[string]in
 				}
 			}
 		case "URL":
-			if calc := findFirstChild(parameter, "Calculation"); calc != nil {
-				out["url"] = calculationText(calc)
+			calcNode := findFirstChild(parameter, "Calculation")
+			if calcNode == nil && child != nil {
+				calcNode = findFirstChild(child, "Calculation")
+			}
+			if calcNode != nil {
+				out["url"] = calculationText(calcNode)
+				if canonical == "Set Web Viewer" {
+					out["url_is_calculation"] = true
+				}
 			} else if child != nil {
-				out["url"] = firstAttr(child, "value")
+				out["url"] = firstAttr(child, "value", "name")
+			}
+			if canonical == "Set Web Viewer" {
+				if _, hasAction := out["action"]; !hasAction {
+					out["action"] = "go_to_url"
+				}
 			}
 		case "cURLOptions", "CURLOptions":
 			if calc := findFirstChild(parameter, "Calculation"); calc != nil {
@@ -523,11 +547,28 @@ func decodeNativeParameters(container *xmlNode, canonical string) (map[string]in
 				out["curl_options"] = firstAttr(child, "value")
 			}
 		case "Object":
-			if calc := findFirstChild(parameter, "Calculation"); calc != nil {
-				out["object_name"] = calculationText(calc)
+			calcNode := findFirstChild(parameter, "Calculation")
+			if calcNode == nil && child != nil {
+				calcNode = findFirstChild(child, "Calculation")
+			}
+			if calcNode != nil {
+				out["object_name"] = calculationText(calcNode)
 				out["object_name_is_calculation"] = true
 			} else if child != nil {
 				out["object_name"] = firstAttr(child, "value", "name")
+			}
+		case "Action", "WebViewerAction":
+			rawAction := ""
+			if child != nil {
+				rawAction = firstAttr(child, "value", "name")
+				if rawAction == "" {
+					rawAction = strings.TrimSpace(child.Text)
+				}
+			} else {
+				rawAction = firstAttr(parameter, "value", "name")
+			}
+			if a := normalizeWebViewerAction(rawAction); a != "" {
+				out["action"] = a
 			}
 		case "Related", "TableOccurrenceReference":
 			if kind == "Related" && child == nil {
@@ -625,4 +666,22 @@ func externalScriptFile(external *xmlNode) string {
 		return name
 	}
 	return "another file"
+}
+
+func normalizeWebViewerAction(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "reset", "réinitialiser":
+		return "reset"
+	case "reload", "recharger", "actualiser":
+		return "reload"
+	case "forward", "go forward", "suivant", "page suivante":
+		return "forward"
+	case "back", "go back", "précédent", "page précédente":
+		return "back"
+	case "stop", "arrêter":
+		return "stop"
+	case "go to url", "aller à l'url", "ouvrir l'url":
+		return "go_to_url"
+	}
+	return ""
 }

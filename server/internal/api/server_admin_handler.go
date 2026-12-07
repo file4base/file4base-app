@@ -792,6 +792,7 @@ func (h *ServerAdminHandler) ListContainers(w http.ResponseWriter, r *http.Reque
 		dbImage = "mariadb:11.4"
 		dbVersion = "11.4"
 		dbPort = "3306/tcp"
+		dbUpdate = "docker compose pull mariadb && docker compose up -d mariadb"
 	case dbal.EngineSQLite:
 		// No container: the API reads the database files itself.
 		dbContainerName = "file4base-api (embedded SQLite)"

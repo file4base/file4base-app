@@ -55,6 +55,20 @@ func (m *MultiDatabaseManager) OpenTransaction(ctx context.Context, dbName strin
 	return m.openTx(ctx, dbName, driver.TxOptions{})
 }
 
+// OpenWriteTransaction opens a read-write transaction on dbName for a change
+// that depends on what it reads first: the records read and the write made
+// on them commit or roll back together. On PostgreSQL and MariaDB it runs at
+// serializable isolation, so a concurrent change to what it read makes the
+// commit fail rather than go through. Unlike OpenTransaction it is allowed
+// on MariaDB, since it runs no DDL.
+func (m *MultiDatabaseManager) OpenWriteTransaction(ctx context.Context, dbName string) (*TxDriver, error) {
+	opts := driver.TxOptions{}
+	if m.baseEngine != EngineSQLite {
+		opts.Isolation = driver.IsolationLevel(sql.LevelSerializable)
+	}
+	return m.openTx(ctx, dbName, opts)
+}
+
 func (m *MultiDatabaseManager) openTx(ctx context.Context, dbName string, opts driver.TxOptions) (*TxDriver, error) {
 	dialect, err := NewDialect(m.baseEngine)
 	if err != nil {

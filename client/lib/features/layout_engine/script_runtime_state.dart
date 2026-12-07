@@ -443,3 +443,18 @@ abstract class ScriptTriggerHost {
   /// Waits for the triggers started since [since].
   Future<void> actionSettleTriggers(int since);
 }
+
+/// A host whose layout holds Web Viewer objects controlled by `Set Web Viewer`
+/// (#192).
+abstract class WebViewerActionHost {
+  /// Controls the named Web Viewer object on the active layout.
+  ///
+  /// [action] is one of `reset`, `reload`, `go_back`, `go_forward`, `go_to_url`.
+  /// Returns FileMaker error code `0` on success, `116` when the layout object
+  /// cannot be found, or `5` for invalid action/URL parameters.
+  Future<int> actionSetWebViewer({
+    required String objectName,
+    required String action,
+    String? url,
+  });
+}
