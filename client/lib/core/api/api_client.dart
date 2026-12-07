@@ -79,6 +79,18 @@ class MailAttachment {
       };
 }
 
+/// A write to the first related record along a path was refused because that
+/// record is another one now (#206). [current] is the record there, or null
+/// when there is none; nothing was saved.
+class RelatedChangedException implements Exception {
+  RelatedChangedException(this.current);
+
+  final Map<String, dynamic>? current;
+
+  @override
+  String toString() => 'the related record changed since it was shown; nothing was saved';
+}
+
 /// RFC 9457 Problem Details Exception
 class ApiException implements Exception {
 
@@ -3023,6 +3035,41 @@ class ApiClient {
       for (final e in records.entries)
         e.key: e.value is Map ? Map<String, dynamic>.from(e.value as Map) : null,
     };
+  }
+
+  /// Writes [record] to the first record at the end of [path] related to
+  /// [recordId], seen from the occurrence [context], provided that record is
+  /// [expectId], the one the person saw. The server reads and writes it in one
+  /// transaction (#206). Throws [RelatedChangedException], with the record
+  /// there now, when another record is first.
+  Future<Map<String, dynamic>> updateFirstRelatedAlong(
+    String table, {
+    required String recordId,
+    required String expectId,
+    required List<String> path,
+    required Map<String, dynamic> record,
+    String? context,
+  }) async {
+    final response = await _httpClient.post(
+      Uri.parse('${_records(table)}/related-first/update'),
+      headers: _headers(contentType: 'application/json'),
+      body: jsonEncode({
+        if (context != null && context.isNotEmpty) 'context': context,
+        'path': path,
+        'record_id': recordId,
+        'expect_id': expectId,
+        'record': record,
+      }),
+    );
+    if (response.statusCode == 409) {
+      final error = ApiException.fromResponse(response);
+      if (error.type == 'related_changed') {
+        final current = error.raw['current'];
+        throw RelatedChangedException(current is Map ? Map<String, dynamic>.from(current) : null);
+      }
+    }
+    _checkResponse(response);
+    return Map<String, dynamic>.from(jsonDecode(response.body) as Map);
   }
 
   /// Most records [listRelatedAlong] returns.

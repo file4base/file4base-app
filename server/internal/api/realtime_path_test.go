@@ -29,6 +29,7 @@ func TestChangeEventFor(t *testing.T) {
 		{http.MethodPost, "/api/v1/data/customers/evaluate", false, "", ""},
 		{http.MethodPost, "/api/v1/occurrences/o1/records/evaluate", false, "", ""},
 		{http.MethodPost, "/api/v1/data/customers/related-first", false, "", ""},
+		{http.MethodPost, "/api/v1/data/customers/related-first/update", false, "", ""},
 		{http.MethodPost, "/api/v1/data/customers/related-along", false, "", ""},
 		{http.MethodPost, "/api/v1/auth/login", false, "", ""},
 		{http.MethodDelete, "/api/v1/server/backups/x", false, "", ""},
