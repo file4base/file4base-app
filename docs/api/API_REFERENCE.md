@@ -1306,6 +1306,33 @@ The related side may be an occurrence of another solution's table (§ 18): its r
 
 ---
 
+### `POST /api/v1/data/{table}/related-first/update`
+
+Writes the fields of the first record at the end of a path of relationships, the one a related field or a portal row shows, as an update of that record would (#206). The check and the write run in one transaction, so a change made by someone else between the read and the write is never written over: the record is written only if it is still the first at the end of the path the person saw.
+```json
+{ "context": "occ-customers", "path": ["occ-orders", "occ-lines"], "record_id": "co-1",
+  "expect_id": "li-7", "record": { "qty": 3 } }
+```
+- `context` — the occurrence the record is seen from, the layout's own.
+- `path` — the occurrences reached in turn; the last one's record is written.
+- `record_id` — the record of the layout's table the path starts from.
+- `expect_id` — the record the person saw at the end of the path. It must still be the first there.
+- `record` — the fields to write, as `PATCH /api/v1/data/{table}/{id}` takes them. Fields the caller may not edit are refused as for any write.
+
+The caller needs read access to `{table}`, and the write access to the last occurrence's table that a write to a record of it needs. A path that ends in another solution's table answers `422`, since that record is written in its own solution, not here.
+
+#### Errors
+- `400 Missing Path`, `400 Missing Record` — `path` is empty, or `record_id` or `expect_id` is missing.
+- `403` — no access to a table on the way, or no write access to the one written.
+- `409 related_changed` — the record at the end of the path is no longer `expect_id`. The body carries the record now first there as `current`, and nothing is written. The client shows it and asks the person again.
+- `409` (a database conflict) — a concurrent change the database refused; retry the request.
+- `422 Another Solution's Record` — the path ends in another solution's table.
+
+#### Response `200 OK`
+The updated record, as `PATCH /api/v1/data/{table}/{id}` returns it.
+
+---
+
 ### Value lists
 
 A **value list** is a named set of values a field can be filled from. It decides what a field *offers*; it does not restrict what may be stored — that is the `existing_value` validation rule, so the two choices stay separate.

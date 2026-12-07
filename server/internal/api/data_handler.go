@@ -52,6 +52,7 @@ func (h *DataHandler) RegisterRoutes(r chi.Router) {
 		r.With(RequireCapability(schema.CapabilityBulkExport)).Post("/export", h.ExportRows)
 		r.Post("/related", h.ListRelatedRowsBatch)
 		r.Post("/related-first", h.FirstRelatedAlong)
+		r.Post("/related-first/update", h.UpdateFirstRelatedAlong)
 		r.Post("/related-along", h.RelatedAlong)
 		r.Post("/relookup", h.RelookupRows)
 		r.Get("/serials/{field}", h.GetNextSerialValue)

@@ -307,6 +307,24 @@ class RelatedContext {
         .then((records) => records[recordId]);
   }
 
+  /// Writes [updates] to the first record at the end of [path] when it is
+  /// [expectId], the record the person saw: the server checks and writes in one
+  /// transaction (#206). Throws [RelatedChangedException] when another is first.
+  Future<Map<String, dynamic>> writeFirstAlong(
+    List<String> path, {
+    required String expectId,
+    required Map<String, dynamic> updates,
+  }) {
+    return apiClient.updateFirstRelatedAlong(
+      fromTable,
+      recordId: recordId!,
+      expectId: expectId,
+      path: path,
+      context: layoutOccurrence,
+      record: updates,
+    );
+  }
+
   /// What a portal along [path] shows: the last occurrence of [path], with
   /// its table and the relationship that reaches it from the one before.
   /// Null when one of them is not in the catalog, or is another solution's,
@@ -655,9 +673,16 @@ class _RelatedFieldViewState extends State<RelatedFieldView> {
     _saving = true;
     final messenger = ScaffoldMessenger.maybeOf(context);
     try {
-      final current = await widget.related.firstAlong(binding!.occurrencePath);
-      if (!mounted) return;
-      if (current?['id']?.toString() != id) {
+      // The check and the write are one request, run as one transaction on
+      // the server, so a record that stopped being first is never written
+      // over (#206).
+      final Map<String, dynamic> saved;
+      try {
+        saved = await widget.related.writeFirstAlong(binding!.occurrencePath,
+            expectId: id, updates: {col.name: value});
+      } on RelatedChangedException catch (changed) {
+        if (!mounted) return;
+        final current = changed.current;
         final text = current == null ? '' : widget.related.formatValue(col, current[col.name]);
         _generation++; // a read still running is of the record left
         final currentId = current?['id']?.toString();
@@ -668,14 +693,13 @@ class _RelatedFieldViewState extends State<RelatedFieldView> {
           _editShown = text;
         });
         messenger?.showSnackBar(SnackBar(
-            content: Text('${binding.qualifiedName} was not saved: the related record changed since it was shown.')));
+            content: Text('${binding!.qualifiedName} was not saved: the related record changed since it was shown.')));
         return;
       }
-      final saved = await widget.related.apiClient.updateRow(end.table.name, id, {col.name: value});
       if (!mounted) return;
       if (!_editFocus.hasFocus) _editTarget = null;
       setState(() {
-        _row = {...current!, ...saved};
+        _row = {...?_row, ...saved};
         _editShown = value;
         if (!_editFocus.hasFocus) _edit.text = value;
       });

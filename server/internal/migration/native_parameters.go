@@ -106,6 +106,7 @@ func decodeNativeParameters(container *xmlNode, canonical string) (map[string]in
 				name := firstAttr(fr, "name", "Name")
 				out["field"] = sanitizeIdentifier(name)
 				out["field_label"] = name
+				out["filemaker_field_id"] = firstAttr(fr, "id", "ID")
 				if occ := findFirstChild(fr, "TableOccurrenceReference"); occ != nil {
 					out["field_table"] = firstAttr(occ, "name", "Name")
 				}

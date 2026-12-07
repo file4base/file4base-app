@@ -62,6 +62,23 @@ class _Api extends ApiClient {
     asked.add((ids: ids, path: path, context: context));
     return {for (final id in ids) id: id == '1' ? {'id': '9', 'label': 'North'} : null};
   }
+
+  /// As the server does: the record first along the path is written only
+  /// when it is the one the person saw (#206). The fake reads it with
+  /// [firstRelatedAlong], which each subclass answers.
+  @override
+  Future<Map<String, dynamic>> updateFirstRelatedAlong(String table,
+      {required String recordId,
+      required String expectId,
+      required List<String> path,
+      String? context,
+      required Map<String, dynamic> record}) async {
+    final first = (await firstRelatedAlong(table, [recordId], path: path, context: context))[recordId];
+    if (first?['id']?.toString() != expectId) throw RelatedChangedException(first);
+    // The path's last occurrence is the regions table in these tests.
+    final endTable = path.last == 'ORD_CUS_REG__Regions' ? 'regions' : path.last;
+    return updateRow(endTable, expectId, record);
+  }
 }
 
 
