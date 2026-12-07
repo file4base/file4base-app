@@ -110,10 +110,10 @@ Future<void> _settleAutoSave(WidgetTester tester) => tester.pump(const Duration(
 class _SlowApi extends ApiClient {
   _SlowApi() : super(baseUrl: 'http://localhost:1');
 
-  final Map<String?, Completer<List<Map<String, dynamic>>>> pending = {};
+  final Map<String?, Completer<RelatedRowsPage>> pending = {};
 
   @override
-  Future<List<Map<String, dynamic>>> listRelatedRows(String table, String id,
+  Future<RelatedRowsPage> listRelatedRows(String table, String id,
       {required String relationshipId, String? occurrence, String? side, List<String>? sort, int limit = 100,
       int offset = 0}) {
     return (pending[side] = Completer()).future;
@@ -274,13 +274,19 @@ void main() {
       // The end changes while the right end's records are still on their way.
       await tester.pumpWidget(view('left'));
       await tester.pump();
-      api.pending['left']!.complete([
-        {'id': 'parent', 'code': 'PARENT'},
-      ]);
+      api.pending['left']!.complete((
+        records: [
+          {'id': 'parent', 'code': 'PARENT'},
+        ],
+        more: false,
+      ));
       await tester.pump();
-      api.pending['right']!.complete([
-        {'id': 'sub', 'code': 'SUB'},
-      ]);
+      api.pending['right']!.complete((
+        records: [
+          {'id': 'sub', 'code': 'SUB'},
+        ],
+        more: false,
+      ));
       await tester.pumpAndSettle();
       expect(find.text('PARENT'), findsOneWidget);
       expect(find.text('SUB'), findsNothing, reason: 'the right end is not what the portal shows any more');

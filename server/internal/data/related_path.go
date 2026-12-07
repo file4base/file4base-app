@@ -113,7 +113,8 @@ const MaxRecordsAlong = 1000
 // several ways is listed once. They are in the last relationship's sort
 // order, then the order they were created, and at most MaxRecordsAlong of
 // them are returned, the first ones in that order; more tells whether there
-// were others. A sort given (a portal's) then orders those.
+// were others. A sort given (a portal's) orders every record reached before
+// those are taken, so the first returned are the first of that sort (#206).
 func (s *Service) RelatedAlong(
 	ctx context.Context, tableName, contextName string, path []string, recordID string, sort []SortField,
 ) (records []map[string]interface{}, more bool, err error) {
@@ -147,35 +148,45 @@ func (s *Service) RelatedAlong(
 	seen := map[string]bool{}
 	for _, row := range reached {
 		id := fmt.Sprint(row["id"])
-		if seen[id] {
-			continue
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
 		}
-		if len(ids) == MaxRecordsAlong {
-			more = true
-			break
-		}
-		seen[id] = true
-		ids = append(ids, id)
 	}
 	end := w.hops[len(w.hops)-1].to
-	if len(sort) > 0 {
-		fields, err := last.to.s.tableFields(ctx, end.TableName)
-		if err != nil {
+	if len(sort) == 0 {
+		// In the order they were reached: the first MaxRecordsAlong of them.
+		if len(ids) > MaxRecordsAlong {
+			ids, more = ids[:MaxRecordsAlong], true
+		}
+		if records, err = last.to.s.rowsByIDs(ctx, end.TableName, ids); err != nil {
 			return nil, false, wrapSide(end, err)
 		}
-		for _, level := range sort {
-			if err := checkField(fields, end.TableName, level.Field); err != nil {
-				return nil, false, err
-			}
+		return records, more, nil
+	}
+	// Sorted, every record reached is read and sorted before the first
+	// MaxRecordsAlong are taken, so the portal shows the first of its sort,
+	// not the first reached (#206). Like an unstored sort, this reads them
+	// all at once, so it is refused past maxRelatedRecords.
+	if len(ids) > maxRelatedRecords {
+		return nil, false, wrapSide(end, fmt.Errorf("%w: at most %d related records are sorted at once",
+			ErrTooManyRelated, maxRelatedRecords))
+	}
+	fields, err := last.to.s.tableFields(ctx, end.TableName)
+	if err != nil {
+		return nil, false, wrapSide(end, err)
+	}
+	for _, level := range sort {
+		if err := checkField(fields, end.TableName, level.Field); err != nil {
+			return nil, false, err
 		}
-		defer func() {
-			if err == nil {
-				sortRecords(last.to.s.driver.Dialect().Engine(), fields, sort, records)
-			}
-		}()
 	}
 	if records, err = last.to.s.rowsByIDs(ctx, end.TableName, ids); err != nil {
 		return nil, false, wrapSide(end, err)
+	}
+	sortRecords(last.to.s.driver.Dialect().Engine(), fields, sort, records)
+	if len(records) > MaxRecordsAlong {
+		records, more = records[:MaxRecordsAlong], true
 	}
 	return records, more, nil
 }

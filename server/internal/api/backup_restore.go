@@ -187,7 +187,9 @@ func (h *ServerAdminHandler) RestoreBackup(w http.ResponseWriter, r *http.Reques
 			h.failRestore(w, r, sess.Username, targetDB, id, fmt.Errorf(
 				"%w; whether the restore was applied is not known: check the database, and restore the pre-restore backup %s to undo it if it was",
 				err, pre.ID))
-		case h.dbMgr.Engine() == dbal.EnginePostgres:
+		case h.dbMgr.Engine() != dbal.EngineMariaDB:
+			// PostgreSQL and SQLite restore in one transaction: a failure
+			// rolls it back, and the database is unchanged.
 			_ = os.Remove(prePath)
 			h.failRestore(w, r, sess.Username, targetDB, id,
 				fmt.Errorf("%w; the restore was rolled back, the database is unchanged", err))
@@ -237,8 +239,9 @@ func (h *ServerAdminHandler) RestoreBackup(w http.ResponseWriter, r *http.Reques
 }
 
 // restoreInto restores content into database: in one transaction on
-// PostgreSQL, directly on MariaDB. commitUnknown says that the transaction
-// failed at its commit, which may or may not have been applied.
+// PostgreSQL and SQLite, directly on MariaDB, whose DDL commits as it runs.
+// commitUnknown says that the transaction failed at its commit, which may or
+// may not have been applied.
 func (h *ServerAdminHandler) restoreInto(ctx context.Context, database string, content *backupContent) (rep restoreReport, commitUnknown bool, err error) {
 	defer h.forgetCaches(ctx, database)
 	// A defect of the restore is a failed restore, which is rolled back or
@@ -248,7 +251,7 @@ func (h *ServerAdminHandler) restoreInto(ctx context.Context, database string, c
 			err = fmt.Errorf("the restore stopped on an internal error: %v", p)
 		}
 	}()
-	if h.dbMgr.Engine() != dbal.EnginePostgres {
+	if h.dbMgr.Engine() == dbal.EngineMariaDB {
 		driver, err := h.dbMgr.DriverFor(ctx, database)
 		if err != nil {
 			return restoreReport{}, false, err

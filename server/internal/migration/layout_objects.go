@@ -266,6 +266,7 @@ type nativeLayout struct {
 
 	pending        map[string]int // FileMaker kinds left out, by readable name
 	hideUnbound    int
+	tooltipUnbound int // tooltip calculations that could not be bound, left without a tooltip
 	unreachable    int
 	alongPath      int
 	missingField   int
@@ -920,9 +921,21 @@ func (l *nativeLayout) baseObject(obj *xmlNode) map[string]interface{} {
 	if name := firstAttr(obj, "name"); name != "" {
 		out["name"] = name
 	}
+	// A tooltip that is a quoted text is kept as it is; any other calculation
+	// is bound to the layout's occurrence and evaluated per record by the
+	// client, as a hide condition is.
 	if tip := findFirstChild(obj, "Tooltip"); tip != nil {
-		if text, ok := calcLiteral(calculationText(tip)); ok && text != "" {
-			out["tooltip"] = text
+		formula := calculationText(tip)
+		if text, ok := calcLiteral(formula); ok {
+			if text != "" {
+				out["tooltip"] = text
+			}
+		} else if strings.TrimSpace(formula) != "" {
+			if bound, ok := l.bindFormula(formula); ok {
+				out["tooltip_formula"] = bound
+			} else {
+				l.tooltipUnbound++
+			}
 		}
 	}
 	if cond := findFirstChild(obj, "Conditions"); cond != nil {
@@ -1447,6 +1460,9 @@ func (l *nativeLayout) report() []ReportItem {
 	if l.hideUnbound > 0 {
 		review = append(review, plural(l.hideUnbound, "object")+" with a \"Hide object when\" calculation that could not be bound to the imported fields, so always shown")
 	}
+	if l.tooltipUnbound > 0 {
+		review = append(review, plural(l.tooltipUnbound, "tooltip calculation")+" that could not be bound to the imported fields, left without a tooltip")
+	}
 	if l.unreachable > 0 {
 		review = append(review, plural(l.unreachable, "field")+" of an occurrence no relationship joins to the layout's, shown as unavailable")
 	}
@@ -1703,12 +1719,20 @@ func (l *nativeLayout) bindStepField(entry map[string]interface{}, label string)
 	if occName == "" {
 		occName = l.occName
 	}
-	o, found := l.ctx.binding.occByName[strings.ToLower(occName)]
+	return bindFieldIn(l.ctx.binding, entry, label, occName)
+}
+
+// bindFieldIn binds an entry naming the source field label, read through
+// the occurrence occName (a button's or a script's, see bindStepField and
+// bindScriptSteps). It answers false when the table of that occurrence has
+// no such field.
+func bindFieldIn(b formulaBinding, entry map[string]interface{}, label, occName string) bool {
+	o, found := b.occByName[strings.ToLower(occName)]
 	if !found {
 		// The sanitised name the DDR decoder writes: taken only when one
 		// occurrence has it.
 		matches := 0
-		for _, candidate := range l.ctx.binding.occByName {
+		for _, candidate := range b.occByName {
 			if sanitizeIdentifier(candidate.name) == occName {
 				o, matches = candidate, matches+1
 			}
@@ -1723,7 +1747,7 @@ func (l *nativeLayout) bindStepField(entry map[string]interface{}, label string)
 		entry["field"] = externalFieldName(label)
 		return true
 	}
-	names := l.ctx.binding.fields[o.table]
+	names := b.fields[o.table]
 	if names == nil {
 		return true
 	}

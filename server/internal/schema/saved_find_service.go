@@ -116,6 +116,18 @@ func (s *Service) checkSavedFind(ctx context.Context, in SavedFindInput) (SavedF
 				values[field] = value
 				continue
 			}
+			// A criterion along a path of occurrences is held under its own key
+			// (#194), checked against the table at the end of the path.
+			if along, ok := parsePathCriterionKey(field); ok {
+				if err := s.checkPathCriterion(ctx, along); err != nil {
+					return in, fmt.Errorf("%w: request %d: %s", ErrInvalidSavedFind, i+1, err.Error())
+				}
+				if value = strings.TrimSpace(value); value == "" {
+					continue
+				}
+				values[field] = value
+				continue
+			}
 			field = dbal.NormalizeIdentifier(field)
 			if _, ok := fields[field]; !ok {
 				return in, fmt.Errorf("%w: request %d searches %q, which is not a field of %q",
@@ -405,6 +417,68 @@ func (s *Service) checkRelatedCriterion(ctx context.Context, tableName string, c
 	}
 	if _, ok := relatedFields[crit.Field]; !ok {
 		return fmt.Errorf("%q is not a field of the related table %q", crit.Field, targetTable)
+	}
+	return nil
+}
+
+// pathCriterion is a criterion on a field of an occurrence several
+// relationships away, as a saved find's key encodes it: "path:" followed by
+// the JSON of its context, the occurrences followed and the field (#194).
+type pathCriterion struct {
+	Context string   `json:"context"`
+	Path    []string `json:"path"`
+	Field   string   `json:"field"`
+}
+
+func parsePathCriterionKey(key string) (pathCriterion, bool) {
+	if !strings.HasPrefix(key, "path:") {
+		return pathCriterion{}, false
+	}
+	var crit pathCriterion
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(key, "path:")), &crit); err != nil {
+		return pathCriterion{}, false
+	}
+	crit.Field = dbal.NormalizeIdentifier(crit.Field)
+	return crit, true
+}
+
+// checkPathCriterion verifies that every occurrence the path names is in this
+// database, and that the last one's table has the field. Whether the path is
+// one the relationships give is checked when the find runs.
+func (s *Service) checkPathCriterion(ctx context.Context, crit pathCriterion) error {
+	if len(crit.Path) == 0 || crit.Field == "" {
+		return fmt.Errorf("a criterion along a path needs its occurrences and a field")
+	}
+	rows, err := s.driver.DB().QueryContext(ctx,
+		`SELECT o.name, COALESCE(t.name, '') FROM sys_table_occurrences o
+		 LEFT JOIN sys_tables t ON t.id = o.base_table_id`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	tableOf := map[string]string{}
+	for rows.Next() {
+		var name, table string
+		if err := rows.Scan(&name, &table); err != nil {
+			return err
+		}
+		tableOf[strings.ToLower(name)] = table
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	last := strings.TrimSpace(crit.Path[len(crit.Path)-1])
+	for _, name := range crit.Path {
+		if _, ok := tableOf[strings.ToLower(strings.TrimSpace(name))]; !ok {
+			return fmt.Errorf("there is no table occurrence %q", name)
+		}
+	}
+	fields, err := s.tableFieldNames(ctx, tableOf[strings.ToLower(last)])
+	if err != nil {
+		return err
+	}
+	if _, ok := fields[crit.Field]; !ok {
+		return fmt.Errorf("%q is not a field of the table at the end of the path", crit.Field)
 	}
 	return nil
 }

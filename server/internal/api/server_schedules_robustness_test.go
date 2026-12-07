@@ -71,13 +71,19 @@ func TestSchedules_MaintenanceDoesNotWaitForALockForEver(t *testing.T) {
 	conn, err := driver.DB().Conn(ctx)
 	require.NoError(t, err)
 	defer conn.Close()
-	if testdb.Engine() == dbal.EnginePostgres {
+	switch testdb.Engine() {
+	case dbal.EnginePostgres:
 		_, err = conn.ExecContext(ctx, "BEGIN")
 		require.NoError(t, err)
 		_, err = conn.ExecContext(ctx, "LOCK TABLE sys_users IN ACCESS EXCLUSIVE MODE")
 		require.NoError(t, err)
 		defer func() { _, _ = conn.ExecContext(ctx, "ROLLBACK") }()
-	} else {
+	case dbal.EngineSQLite:
+		// A write transaction holds the database's one writer lock.
+		tx, err := conn.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+	default:
 		_, err = conn.ExecContext(ctx, "LOCK TABLES sys_users WRITE")
 		require.NoError(t, err)
 		defer func() { _, _ = conn.ExecContext(ctx, "UNLOCK TABLES") }()
@@ -91,8 +97,8 @@ func TestSchedules_MaintenanceDoesNotWaitForALockForEver(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
 	runs := h.waitRuns(t, sc.ID, 1)
 	assert.Equal(t, control.RunFailed, runs[0].Status)
-	// PostgreSQL: "canceling statement due to lock timeout"; MariaDB:
-	// "Lock wait timeout exceeded".
+	// PostgreSQL: "canceling statement due to lock timeout"; MariaDB and
+	// SQLite: "Lock wait timeout exceeded".
 	assert.Contains(t, strings.ToLower(runs[0].Error), "lock", runs[0].Error)
 	assert.Contains(t, strings.ToLower(runs[0].Error), "timeout", runs[0].Error)
 	assert.Less(t, time.Since(started), 30*time.Second, "it gave up at its lock wait limit")

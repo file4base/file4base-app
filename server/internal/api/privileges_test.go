@@ -233,7 +233,7 @@ func TestAPI_DataAPIAccessIsTheFMRestPrivilege(t *testing.T) {
 	assert.Equal(t, refused, signIn("carol", "carol-secret-pw").Body.String())
 
 	// It is checked on every call, too, however it was withdrawn: here
-	// straight in the catalog, as a solution import would.
+	// straight in carol's privilege set, which is what the session reads.
 	rec = h.do(http.MethodPut, "/api/v1/security/privileges", owner, map[string]interface{}{"privileges": []map[string]interface{}{
 		{"role": "user", "bulk_export": true, "bulk_import": true, "fmrest": true},
 	}}, nil)
@@ -244,7 +244,7 @@ func TestAPI_DataAPIAccessIsTheFMRestPrivilege(t *testing.T) {
 	assert.Equal(t, http.StatusOK, validate(token).Code)
 	driver, err := h.mgr.DriverFor(t.Context(), db)
 	require.NoError(t, err)
-	_, err = driver.DB().ExecContext(t.Context(), `UPDATE sys_privileges SET fmrest = FALSE WHERE role = 'user'`)
+	_, err = driver.DB().ExecContext(t.Context(), `UPDATE sys_privilege_sets SET fmrest = FALSE WHERE id = (SELECT privilege_set_id FROM sys_users WHERE username = 'carol')`)
 	require.NoError(t, err)
 	rec = validate(token)
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)

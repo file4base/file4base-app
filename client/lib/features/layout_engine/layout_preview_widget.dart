@@ -651,6 +651,7 @@ class LayoutPreviewWidgetState extends State<LayoutPreviewWidget> {
                           formatValue: DataBrowserWidgetState.fieldText,
                           forPrint: true,
                           fitWidth: widget.pageSetup.printableWidthPt,
+                          relatedFor: _relatedFor,
                         )
                       else if (widget.layout.objects.isNotEmpty)
                         _buildLayoutPreviewCanvas(context)

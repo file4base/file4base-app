@@ -257,6 +257,8 @@ func matchCondition(
 			for i, key := range keys {
 				if column.lines {
 					key = keyText(key)
+				} else {
+					key = keyValue(dialect, column.kind, key)
 				}
 				marks[i] = dialect.Placeholder(first + len(args))
 				args = append(args, key)
@@ -708,34 +710,42 @@ func (s *Service) RelatedRows(
 func (s *Service) RelatedRowsFrom(
 	ctx context.Context, from Origin, recordID, relationshipID, targetOccurrence string, opts QueryOptions,
 ) ([]map[string]interface{}, error) {
+	related, _, err := s.RelatedRowsPage(ctx, from, recordID, relationshipID, targetOccurrence, opts)
+	return related, err
+}
+
+// RelatedRowsPage is RelatedRowsFrom, and whether there are more related
+// records than the page holds. The page is read one record past its end, so
+// the answer is exact, where counting the records of a page could not say.
+func (s *Service) RelatedRowsPage(
+	ctx context.Context, from Origin, recordID, relationshipID, targetOccurrence string, opts QueryOptions,
+) ([]map[string]interface{}, bool, error) {
 	q, err := s.relatedQuery(ctx, from, relationshipID, targetOccurrence, opts)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	values, err := q.src.matchValues(ctx, q.source.TableName, sourceColumns(q.terms), recordID)
 	if err != nil {
-		return nil, wrapSide(q.source, err)
+		return nil, false, wrapSide(q.source, err)
 	}
 	match, keys := matchCondition(q.dst.driver.Dialect(), q.terms, q.fields, func(c string) interface{} { return values[c] }, 1)
 	if match == "" {
-		return []map[string]interface{}{}, nil
+		return []map[string]interface{}{}, false, nil
 	}
 	rows, err := q.dst.driver.DB().QueryContext(ctx, q.page(match), keys...)
 	if err != nil {
-		return nil, fmt.Errorf("failed reading records related to %s.%s: %w", from.Table, recordID, err)
+		return nil, false, fmt.Errorf("failed reading records related to %s.%s: %w", from.Table, recordID, err)
 	}
 	defer rows.Close()
 	related, err := q.read(ctx, rows)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if q.sorted != nil {
-		related = q.sortPage(related)
-	}
+	related, more := q.trimPage(related)
 	if err := q.attach(ctx, related); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return related, nil
+	return related, more, nil
 }
 
 // relatedQuery is everything reading one relationship from one side needs,
@@ -859,12 +869,12 @@ func (q *relatedQuery) paged(ctx context.Context, opts QueryOptions) error {
 }
 
 // page is the statement reading one page of the related records that meet
-// match, or all of them, one more than are sorted at most, when they are
-// sorted once read. It reads the creation order too, which a batched read
-// orders its branches' rows by again (rowsToMaps leaves it out of the
-// records).
+// match, one record past its end so trimPage can tell whether there are more,
+// or all of them, one more than are sorted at most, when they are sorted once
+// read. It reads the creation order too, which a batched read orders its
+// branches' rows by again (rowsToMaps leaves it out of the records).
 func (q *relatedQuery) page(match string) string {
-	limit, offset := q.limit, q.offset
+	limit, offset := q.limit+1, q.offset
 	if q.sorted != nil {
 		limit, offset = maxRelatedRecords+1, 0
 	}
@@ -877,6 +887,20 @@ func (q *relatedQuery) page(match string) string {
 		limit,
 		offset,
 	)
+}
+
+// trimPage keeps the page of related records a read asks for, and reports
+// whether there are more of them. A sorted read has all of them (sortPage
+// takes the page); an unsorted one read a record past its page (page), which
+// is the extra that tells.
+func (q *relatedQuery) trimPage(records []map[string]interface{}) ([]map[string]interface{}, bool) {
+	if q.sorted != nil {
+		return q.sortPage(records), len(records) > q.offset+q.limit
+	}
+	if len(records) > q.limit {
+		return records[:q.limit], true
+	}
+	return records, false
 }
 
 // attach adds what the data API shows with related records: the original
@@ -909,23 +933,35 @@ var ErrBatchTooLarge = fmt.Errorf("at most %d records are read in one batch", Ma
 func (s *Service) RelatedRowsBatch(
 	ctx context.Context, from Origin, recordIDs []string, relationshipID, targetOccurrence string, opts QueryOptions,
 ) (map[string][]map[string]interface{}, error) {
+	out, _, err := s.RelatedRowsBatchPage(ctx, from, recordIDs, relationshipID, targetOccurrence, opts)
+	return out, err
+}
+
+// RelatedRowsBatchPage is RelatedRowsBatch, and for each record whether there
+// are more related records than its page holds (see RelatedRowsPage). A
+// record that is not there, or matches nothing, has no related records and is
+// false in the flags.
+func (s *Service) RelatedRowsBatchPage(
+	ctx context.Context, from Origin, recordIDs []string, relationshipID, targetOccurrence string, opts QueryOptions,
+) (map[string][]map[string]interface{}, map[string]bool, error) {
 	if len(recordIDs) > MaxRelatedBatch {
-		return nil, ErrBatchTooLarge
+		return nil, nil, ErrBatchTooLarge
 	}
 	out := make(map[string][]map[string]interface{}, len(recordIDs))
+	more := make(map[string]bool, len(recordIDs))
 	for _, id := range recordIDs {
 		out[id] = []map[string]interface{}{}
 	}
 	if len(recordIDs) == 0 {
-		return out, nil
+		return out, more, nil
 	}
 	q, err := s.relatedQuery(ctx, from, relationshipID, targetOccurrence, opts)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	values, err := q.src.matchValuesOf(ctx, q.source.TableName, sourceColumns(q.terms), recordIDs)
 	if err != nil {
-		return nil, wrapSide(q.source, err)
+		return nil, nil, wrapSide(q.source, err)
 	}
 
 	// Records holding the same match values share a branch.
@@ -955,13 +991,13 @@ func (s *Service) RelatedRowsBatch(
 		recordsOf[branch] = append(recordsOf[branch], id)
 	}
 	if len(branches) == 0 {
-		return out, nil
+		return out, more, nil
 	}
 	order := "ORDER BY " + batchBranch
 	if rest, ok := strings.CutPrefix(q.order, "ORDER BY "); ok {
 		order += ", " + rest
 	}
-	sqlText := fmt.Sprintf("SELECT * FROM (%s) f4b_batch %s", strings.Join(branches, " UNION ALL "), order)
+	sqlText := fmt.Sprintf("SELECT * FROM (%s) f4b_batch %s", unionAll(dialect, branches), order)
 	if q.sorted != nil {
 		// Sorted once read: no more records across the batch than one
 		// record's read sorts.
@@ -969,12 +1005,12 @@ func (s *Service) RelatedRowsBatch(
 	}
 	rows, err := q.dst.driver.DB().QueryContext(ctx, sqlText, args...)
 	if err != nil {
-		return nil, fmt.Errorf("failed reading the records related to %d records of %s: %w", len(recordIDs), from.Table, err)
+		return nil, nil, fmt.Errorf("failed reading the records related to %d records of %s: %w", len(recordIDs), from.Table, err)
 	}
 	defer rows.Close()
 	related, err := q.read(ctx, rows)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	byBranch := make([][]map[string]interface{}, len(branches))
 	for _, row := range related {
@@ -984,26 +1020,42 @@ func (s *Service) RelatedRowsBatch(
 			byBranch[branch] = append(byBranch[branch], row)
 		}
 	}
-	if q.sorted != nil {
-		related = related[:0]
-		for branch := range byBranch {
-			byBranch[branch] = q.sortPage(byBranch[branch])
-			related = append(related, byBranch[branch]...)
-		}
+	// Each branch is one record's page, cut and told apart the way a single
+	// read cuts its own (trimPage).
+	moreOf := make([]bool, len(branches))
+	var attached []map[string]interface{}
+	for branch := range byBranch {
+		byBranch[branch], moreOf[branch] = q.trimPage(byBranch[branch])
+		attached = append(attached, byBranch[branch]...)
 	}
-	if err := q.attach(ctx, related); err != nil {
-		return nil, err
+	if err := q.attach(ctx, attached); err != nil {
+		return nil, nil, err
 	}
 	for branch, rows := range byBranch {
 		for _, id := range recordsOf[branch] {
 			out[id] = append(out[id], rows...)
+			more[id] = moreOf[branch]
 		}
 	}
-	return out, nil
+	return out, more, nil
 }
 
 // batchBranch is the column a batched related read numbers its branches in.
 const batchBranch = "f4b_branch"
+
+// unionAll joins parenthesized SELECTs, each with its own ORDER BY and
+// LIMIT, with UNION ALL. SQLite takes a SELECT of a compound only bare, so
+// there each is read from as a subquery.
+func unionAll(dialect dbal.Dialect, branches []string) string {
+	if dialect.Engine() != dbal.EngineSQLite {
+		return strings.Join(branches, " UNION ALL ")
+	}
+	wrapped := make([]string, len(branches))
+	for i, b := range branches {
+		wrapped[i] = "SELECT * FROM " + b
+	}
+	return strings.Join(wrapped, " UNION ALL ")
+}
 
 func branchOf(v interface{}) int {
 	switch n := v.(type) {
@@ -1211,6 +1263,9 @@ type relatedFindTarget struct {
 	// External is set when the related table is another solution's: each
 	// criterion on it is run there first (see externalFind).
 	External *externalFind
+	// Path is set for a criterion along a path of occurrences (#194): the
+	// walk of its hops, and TableName the last table of the path.
+	Path *pathWalk
 }
 
 // resolveFindRelations resolves every relationship the criteria reach
@@ -1226,6 +1281,14 @@ func (s *Service) resolveFindRelations(
 			}
 			key := relatedFindKey(crit)
 			if _, done := targets[key]; done {
+				continue
+			}
+			if crit.isAlongPath() {
+				target, err := pathFindTarget(ctx, s, tableName, crit)
+				if err != nil {
+					return nil, err
+				}
+				targets[key] = target
 				continue
 			}
 
@@ -1268,6 +1331,10 @@ func (s *Service) resolveFindRelations(
 // relatedFindKey identifies a resolved relationship: the same relationship
 // read from the same side resolves once.
 func relatedFindKey(crit FindCriterion) string {
+	if crit.isAlongPath() {
+		return "path\x00" + strings.TrimSpace(crit.Occurrence) + "\x00" +
+			strings.ToLower(strings.Join(trimmedPath(crit.OccurrencePath), "\x01"))
+	}
 	return strings.TrimSpace(crit.RelationshipID) + "\x00" + strings.TrimSpace(crit.Occurrence) + "\x00" +
 		strings.ToLower(strings.TrimSpace(crit.Side))
 }
@@ -1301,6 +1368,9 @@ func relatedCriterionClause(
 	target, ok := targets[relatedFindKey(crit)]
 	if !ok {
 		return "", fmt.Errorf("%w: %s", ErrRelationshipNotFound, crit.RelationshipID)
+	}
+	if target.Path != nil {
+		return pathCriterionClause(dialect, tableName, fields, crit, target, idx, values)
 	}
 	if target.External != nil {
 		return target.External.clause(dialect, tableName, fields, target, crit, idx, values)
