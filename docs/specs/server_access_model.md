@@ -7,8 +7,9 @@ here is implemented yet unless the text says so.
 (section 4) and server-account sign-in to a database (3.1) are implemented
 (#211). Console sign-in (3.1) and the first run (6.2, step 2) are implemented,
 with a first console at `/admin/` (#200, section 7). The legacy cutover
-(section 5) is not: `FILE4BASE_SUPER_OWNER`, `FILE4BASE_ADMIN_DATABASE` and
-stored super-owners still grant server administration. It replaces the
+(section 5) is implemented: the first console sign-in of an
+`administer_server` account retires `FILE4BASE_SUPER_OWNER`,
+`FILE4BASE_ADMIN_DATABASE` and stored super-owners. It replaces the
 `Role + AllDatabases + Databases[]` shape of the server accounts in #189/#190
 before that shape is released (no released version lets a server account sign
 in: #187 landed after 0.22.0).
@@ -263,8 +264,8 @@ request like a client one: a changed stamp, a disabled or deleted account, or
 no server role left ends it. A change an administrator makes to their own
 account from the console keeps that one session (it is restamped); the
 account's other sessions end. The per-database server tools refuse a console
-session (`403 database_session_required`). Signing in to the console does not
-yet record anything for the cutover.
+session (`403 database_session_required`). The first console sign-in of an
+active `administer_server` account records the cutover (section 5).
 
 *Password change at the next sign-in (implemented, follow-up to #254).* An
 administrator's `PUT /accounts/{id}/password` takes `must_change_password`
@@ -441,7 +442,7 @@ server account any more, and the migration log says so.
 
 1. While the cutover has not happened, all three keep working as today, and
    the first-run flow (#200) offers to create an `administer_server` account.
-   *Status: the first-run flow is implemented; the cutover below is not.*
+   *Status: implemented, with the cutover below.*
 2. **Cutover** is a durable flag in the control store, set once an active
    `administer_server` account exists and has signed in to the console (3.1).
    From then on none of the three sources grants anything, at any sign-in path,
@@ -453,6 +454,47 @@ server account any more, and the migration log says so.
    needs a server role (2.3).
 3. The variables and the per-database flag are removed in a later minor
    release.
+
+*As built.* The cutover is one row of the control store's `legacy_cutover`
+table (the account id and name, and the time), written by the first console
+sign-in of an active `administer_server` account, after its password is
+checked and in a transaction that checks the account again; creating the
+first administrator alone does not write it. A store that cannot record it
+refuses that sign-in (`503`), so the cutover is never half done. It never goes
+back: nothing in the API or the command line removes it, and a lost
+administrator is recovered with `reset-password --grant-admin` (6.2, step 4).
+In the same step:
+- every database-account session holding super-owner authority (client and
+  linked sessions) is revoked, and a session that raced the cutover is ended
+  on its next request, since the file account's stamp does not change;
+- the step is audited once (`server_access`, `Retire Legacy Super-Owners`,
+  with the number of sessions ended) and logged.
+
+From then on, at direct and linked sign-in, none of the three sources sets the
+super-owner flag of a session; owners of `FILE4BASE_ADMIN_DATABASE` no longer
+reach the server-wide tools; `PUT /security/users/{id}/super-owner` answers
+`409 legacy_super_owner_retired` to set the flag, while clearing it is still
+allowed; dropping a database needs a server-account session holding
+`administer_server`, on any database and with or without a grant on that one,
+so a database owner's session or credentials answer
+`403 server_role_required`; and the setup code is no longer printed or
+accepted for the reserved bootstrap databases (#236).
+
+The cutover stops the grants but keeps the protections around the legacy
+names, because a control store restored from before the cutover, or recreated
+empty, makes the three sources grant again: whoever held those names in
+between would become a server administrator. So while
+`FILE4BASE_ADMIN_DATABASE` or `FILE4BASE_SUPER_OWNER` names them, the bootstrap
+databases stay reserved (only a server administrator creates them) and the
+seeded accounts stay out of their database owners' reach (#209); an account
+with the stored flag stays protected until a server administrator clears the
+flag. Removing a variable releases its names.
+The server reads the row at start, and logs a warning there while
+`FILE4BASE_SUPER_OWNER` or `FILE4BASE_ADMIN_DATABASE` is still set. Deciding
+whether a legacy source applies reads the store only when one does, and a
+store that cannot be read then answers `503`, never grants. The cap of a
+`full` grant on `FILE4BASE_ADMIN_DATABASE` (`read_write` with `design` without
+`administer_server`) is unchanged.
 
 **From FileMaker** (migration of a file):
 
@@ -562,7 +604,8 @@ their session offers one.
      at start while no active administrator exists (and, as before, while a
      reserved bootstrap database is missing), accepted by both. So, until the
      cutover, it is still printed and accepted for a missing reserved database
-     after setup.
+     after setup; after it, the names stay reserved while configured, but only a
+     server administrator creates them (section 5).
    - Wrong codes, on the setup page and for a reserved database, are
      throttled per client address with the sign-in limits
      (`FILE4BASE_LOGIN_*`, 10 in 15 minutes by default); a throttled

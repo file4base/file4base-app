@@ -51,7 +51,7 @@ jobs:
         env:
           F4B_TEST_REQUIRE_DB: "1"
         # Packages share one PostgreSQL instance, so they run one at a time
-        run: go test -p 1 -count=1 ./...
+        run: go test -p 1 -count=1 -timeout 30m ./...
 
       - name: Data API expected failures only shrink
         # Pull requests are compared with their base, pushes to main with the

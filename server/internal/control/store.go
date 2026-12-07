@@ -168,6 +168,8 @@ func (s *Store) initSchema(ctx context.Context) error {
 		// server and compared without case. The name_key is the lowercase
 		// name. The password is only a bcrypt hash.
 		`CREATE TABLE IF NOT EXISTS server_accounts ` + serverAccountsTable + `;`,
+		// The legacy cutover (spec section 5): one row once it happened.
+		legacyCutoverTable,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {

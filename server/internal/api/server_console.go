@@ -201,6 +201,14 @@ func (h *ServerAdminHandler) ConsoleLogin(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// The first console sign-in of an administer_server account retires the
+	// legacy super-owner sources (spec section 5). A store that cannot record
+	// it refuses the sign-in, so the cutover is never half done.
+	if err := h.completeLegacyCutover(r.Context(), acc); err != nil {
+		writeServerAccountsUnavailable(w, r)
+		return
+	}
+
 	// The stamp of the state the password was checked against: a change in
 	// between ends the session on its first request.
 	token, sess, err := h.sessions.CreateConsole(acc.ID, acc.Name, acc.SessionStamp())

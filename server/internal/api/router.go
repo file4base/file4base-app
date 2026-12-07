@@ -1,8 +1,11 @@
 package api
 
 import (
+	"context"
+	"log"
 	"net"
 	"net/http"
+	"strings"
 
 	"github.com/file4base/file4base-app/server/internal/auth"
 	"github.com/file4base/file4base-app/server/internal/clientip"
@@ -143,7 +146,17 @@ func Mount(r chi.Router, dbMgr *dbal.MultiDatabaseManager, sessions *auth.Store,
 
 	ipResolver := clientip.NewResolver(opts.TrustedProxies)
 
+	// The legacy cutover (spec section 5), read once at start so the paths
+	// that only check the cached state know it; the others read the store.
+	cutover := newLegacyCutover(controlStore)
+	if retired, err := cutover.retired(context.Background()); err != nil {
+		log.Printf("Cutover: the control store could not be read at start (%v); legacy super-owner sources are checked at each use", err)
+	} else if retired && (strings.TrimSpace(opts.AdminDatabase) != "" || len(opts.SuperOwnerSeed) > 0) {
+		log.Printf("Warning: FILE4BASE_SUPER_OWNER and FILE4BASE_ADMIN_DATABASE no longer grant anything since the legacy cutover; remove them from the environment")
+	}
+
 	authMW := NewAuthMiddleware(sessions, dbMgr)
+	authMW.cutover = cutover
 	authMW.clientIP = ipResolver
 	authMW.adminDatabase = opts.AdminDatabase
 	if controlStore != nil {
@@ -177,6 +190,7 @@ func Mount(r chi.Router, dbMgr *dbal.MultiDatabaseManager, sessions *auth.Store,
 	securityHandler.clientIP = ipResolver
 	securityHandler.ConfigureSuperOwner(opts.SuperOwnerSeed)
 	securityHandler.ConfigureServerAdmin(opts.AdminDatabase)
+	securityHandler.cutover = cutover
 	solutionHandler := NewSolutionHandler(dbMgr, sessions, SolutionHandlerOptions{
 		AllowPublicDatabaseCreation: opts.AllowPublicDatabaseCreation,
 		ControlStore:                controlStore,
@@ -184,16 +198,19 @@ func Mount(r chi.Router, dbMgr *dbal.MultiDatabaseManager, sessions *auth.Store,
 		MigrationUploadDir:          opts.MigrationUploadDir,
 	})
 	solutionHandler.throttle = throttle
+	solutionHandler.cutover = cutover
 	solutionHandler.clientIP = ipResolver
 	// One setup code for the console's first run (#200) and the reserved
 	// bootstrap databases (#236).
 	setup := newSetupCode(opts.SetupCode)
 	setup.limit(throttle, ipResolver)
 	solutionHandler.bootstrap = newBootstrapReservation(opts.AdminDatabase, opts.SuperOwnerSeed, setup)
+	solutionHandler.bootstrap.cutover = cutover
 	solutionHandler.bootstrap.logStartup(dbMgr)
 	setup.logStartup(controlStore)
 	serverAdminHandler := NewServerAdminHandler(dbMgr, sessions, controlStore, opts.Version)
 	serverAdminHandler.ConfigureAccess(opts.AdminDatabase, opts.BackupsDir)
+	serverAdminHandler.cutover = cutover
 	serverAdminHandler.ConfigureTLS(opts.TLSDir)
 	serverAdminHandler.configureConsole(setup, throttle, ipResolver)
 	if opts.MailSender != nil {

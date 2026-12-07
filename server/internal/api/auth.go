@@ -29,6 +29,9 @@ type AuthMiddleware struct {
 	serverAccounts serverAccountChecker
 	// adminDatabase is FILE4BASE_ADMIN_DATABASE (see capAdminDatabase).
 	adminDatabase string
+	// cutover ends database-account sessions that hold legacy super-owner
+	// authority once it is retired (spec section 5).
+	cutover *legacyCutover
 }
 
 // serverAccountChecker is the part of the control store a session needs to
@@ -183,6 +186,18 @@ func (m *AuthMiddleware) attach(w http.ResponseWriter, r *http.Request) (*http.R
 		return r, false, true
 	}
 	if err != nil || stamp != sess.Stamp {
+		m.sessions.Revoke(token)
+		return r, false, false
+	}
+	// The cutover does not change the file account's stamp: a session that
+	// still holds legacy super-owner authority, one signed in while the
+	// cutover was being recorded included, ends here.
+	retired, err := legacySessionRetired(r.Context(), m.cutover, sess)
+	if err != nil {
+		writeLegacyCutoverUnavailable(w, r)
+		return r, false, true
+	}
+	if retired {
 		m.sessions.Revoke(token)
 		return r, false, false
 	}
