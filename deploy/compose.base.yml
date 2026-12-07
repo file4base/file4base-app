@@ -8,7 +8,7 @@ services:
     build:
       context: ./server
       dockerfile: Dockerfile
-    image: ${FILE4BASE_REGISTRY:-cloudresources}/file4base-api:${FILE4BASE_VERSION:-0.22.0}
+    image: ${FILE4BASE_REGISTRY:-cloudresources}/file4base-api:${FILE4BASE_VERSION:-0.23.0}
     container_name: file4base-api
     restart: unless-stopped
     ports:
@@ -45,8 +45,6 @@ services:
       FILE4BASE_DATA_API_PRODUCT_NAME: "${FILE4BASE_DATA_API_PRODUCT_NAME:-}"
       FILE4BASE_DATA_API_PRODUCT_VERSION: "${FILE4BASE_DATA_API_PRODUCT_VERSION:-}"
       FILE4BASE_DATA_API_PRODUCT_BUILD_DATE: "${FILE4BASE_DATA_API_PRODUCT_BUILD_DATE:-}"
-      # Embedded SQLite control store for project registry, options, and permissions
-      CONTROL_DB_PATH: "/app/data/file4base_control.db"
       # Shared secret for AES-256-GCM encrypted payload channel between Web/Desktop and API
       FILE4BASE_CHANNEL_SECRET: "${FILE4BASE_CHANNEL_SECRET:-}"
       # Password of the SMTP account a Send Mail profile names (Server Tools >
@@ -83,7 +81,7 @@ services:
     build:
       context: ./client
       dockerfile: Dockerfile
-    image: ${FILE4BASE_REGISTRY:-cloudresources}/file4base-web:${FILE4BASE_VERSION:-0.22.0}
+    image: ${FILE4BASE_REGISTRY:-cloudresources}/file4base-web:${FILE4BASE_VERSION:-0.23.0}
     container_name: file4base-web
     restart: unless-stopped
     ports:

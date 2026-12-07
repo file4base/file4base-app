@@ -3,7 +3,6 @@ package control
 import (
 	"context"
 	"encoding/json"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -302,11 +301,10 @@ func TestGrant_DatabaseNamesCompareExactly(t *testing.T) {
 // A failed read of the store is an error, never "no access" (fail closed).
 func TestGrant_ReadErrorsAreErrors(t *testing.T) {
 	ctx := context.Background()
-	store, err := NewStore(filepath.Join(t.TempDir(), "closed.db"))
-	require.NoError(t, err)
+	store := newTestControlStore(t)
 	acc := mustCreateAccount(t, store, "clerk", "clerk-pass-1")
 	require.NoError(t, store.Close())
-	_, err = store.ServerAccountReaches(ctx, "clerk", "sales")
+	_, err := store.ServerAccountReaches(ctx, "clerk", "sales")
 	assert.Error(t, err)
 	_, err = store.ServerAccountSession(ctx, acc.ID, "sales")
 	assert.Error(t, err)

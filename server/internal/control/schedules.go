@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/file4base/file4base-app/server/internal/dbal"
 )
 
 // Server schedules (#188, #204) are the jobs the server runs on its own: a
@@ -84,77 +86,52 @@ type ScheduleRun struct {
 const keptRuns = 50
 
 func (s *Store) initScheduleSchema(ctx context.Context) error {
+	runsIDCol := "id BIGSERIAL PRIMARY KEY"
+	if s.engine == dbal.EngineMariaDB {
+		runsIDCol = "id BIGINT AUTO_INCREMENT PRIMARY KEY"
+	}
 	for _, stmt := range []string{
 		`CREATE TABLE IF NOT EXISTS server_schedules (
-			id TEXT PRIMARY KEY,
+			id VARCHAR(64) PRIMARY KEY,
 			name TEXT NOT NULL,
-			name_key TEXT NOT NULL UNIQUE,
-			job_type TEXT NOT NULL,
-			databases_json TEXT NOT NULL DEFAULT '[]',
-			cron_expr TEXT NOT NULL,
+			name_key VARCHAR(255) NOT NULL UNIQUE,
+			job_type VARCHAR(32) NOT NULL,
+			databases_json TEXT NOT NULL,
+			cron_expr VARCHAR(128) NOT NULL,
 			keep_count INTEGER NOT NULL DEFAULT 0,
-			operation TEXT NOT NULL DEFAULT '',
+			operation VARCHAR(64) NOT NULL DEFAULT '',
 			enabled INTEGER NOT NULL DEFAULT 1,
-			next_run_at TEXT,
-			created_by TEXT NOT NULL DEFAULT '',
-			created_at TEXT NOT NULL,
-			updated_at TEXT NOT NULL
+			next_run_at VARCHAR(64),
+			run_requested_at VARCHAR(64),
+			created_by VARCHAR(128) NOT NULL DEFAULT '',
+			created_at VARCHAR(64) NOT NULL,
+			updated_at VARCHAR(64) NOT NULL
 		);`,
 		`CREATE TABLE IF NOT EXISTS server_schedule_runs (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			schedule_id TEXT NOT NULL REFERENCES server_schedules(id) ON DELETE CASCADE,
-			trigger TEXT NOT NULL,
-			status TEXT NOT NULL,
-			started_at TEXT NOT NULL,
-			finished_at TEXT,
-			duration_ms INTEGER NOT NULL DEFAULT 0,
-			size_bytes INTEGER NOT NULL DEFAULT 0,
-			error TEXT NOT NULL DEFAULT '',
-			details_json TEXT NOT NULL DEFAULT ''
+			` + runsIDCol + `,
+			schedule_id VARCHAR(64) NOT NULL REFERENCES server_schedules(id) ON DELETE CASCADE,
+			run_trigger VARCHAR(32) NOT NULL,
+			status VARCHAR(32) NOT NULL,
+			started_at VARCHAR(64) NOT NULL,
+			finished_at VARCHAR(64),
+			duration_ms BIGINT NOT NULL DEFAULT 0,
+			size_bytes BIGINT NOT NULL DEFAULT 0,
+			error TEXT NOT NULL,
+			details_json TEXT NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS server_schedule_runs_by_schedule ON server_schedule_runs (schedule_id, id);`,
 		// The one row of the lease the process running the schedules holds.
 		`CREATE TABLE IF NOT EXISTS server_scheduler_lease (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
-			holder TEXT NOT NULL,
-			expires_at TEXT NOT NULL
+			holder VARCHAR(128) NOT NULL,
+			expires_at VARCHAR(64) NOT NULL
 		);`,
 	} {
-		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("failed initializing the schedules of the control store: %w", err)
-		}
-	}
-	// A store made before run-now requests were kept in it.
-	has, err := s.hasColumn(ctx, "server_schedules", "run_requested_at")
-	if err != nil {
-		return fmt.Errorf("failed initializing the schedules of the control store: %w", err)
-	}
-	if !has {
-		// Another process starting on the same store may have added it since.
-		if _, err := s.db.ExecContext(ctx, `ALTER TABLE server_schedules ADD COLUMN run_requested_at TEXT`); err != nil &&
-			!strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
+		if _, err := s.exec(ctx, stmt); err != nil {
 			return fmt.Errorf("failed initializing the schedules of the control store: %w", err)
 		}
 	}
 	return nil
-}
-
-func (s *Store) hasColumn(ctx context.Context, table, column string) (bool, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, table)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return false, err
-		}
-		if name == column {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
 }
 
 // storeTime is how the store writes a time: UTC, to the nanosecond, so that
@@ -183,10 +160,6 @@ func readTimePtr(raw sql.NullString) *time.Time {
 
 func scheduleNameKey(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
 
-func isUniqueViolation(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
-}
-
 // CreateSchedule stores a new schedule.
 func (s *Store) CreateSchedule(ctx context.Context, sc ServerSchedule) error {
 	if s == nil || s.db == nil {
@@ -194,7 +167,7 @@ func (s *Store) CreateSchedule(ctx context.Context, sc ServerSchedule) error {
 	}
 	dbs, _ := json.Marshal(nonNilStrings(sc.Databases))
 	now := time.Now().UTC()
-	_, err := s.db.ExecContext(ctx, `
+	_, err := s.exec(ctx, `
 		INSERT INTO server_schedules (id, name, name_key, job_type, databases_json, cron_expr, keep_count,
 			operation, enabled, next_run_at, created_by, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -224,12 +197,19 @@ func (s *Store) UpdateSchedule(ctx context.Context, sc ServerSchedule, timing bo
 	args := []interface{}{strings.TrimSpace(sc.Name), scheduleNameKey(sc.Name), sc.Type, string(dbs), sc.Cron,
 		sc.Keep, sc.Operation, boolToInt(sc.Enabled), storeTime(time.Now()), sc.ID}
 	if timing {
-		query = `UPDATE server_schedules SET name = ?, name_key = ?, job_type = ?, databases_json = ?, cron_expr = ?,
-			keep_count = ?, operation = ?, enabled = ?, updated_at = ?, next_run_at = ?
-			WHERE id = ? AND next_run_at IS ?`
-		args = append(args[:9], storeTimePtr(sc.NextRunAt), sc.ID, storeTimePtr(prevNext))
+		if prevNext == nil {
+			query = `UPDATE server_schedules SET name = ?, name_key = ?, job_type = ?, databases_json = ?, cron_expr = ?,
+				keep_count = ?, operation = ?, enabled = ?, updated_at = ?, next_run_at = ?
+				WHERE id = ? AND next_run_at IS NULL`
+			args = append(args[:9], storeTimePtr(sc.NextRunAt), sc.ID)
+		} else {
+			query = `UPDATE server_schedules SET name = ?, name_key = ?, job_type = ?, databases_json = ?, cron_expr = ?,
+				keep_count = ?, operation = ?, enabled = ?, updated_at = ?, next_run_at = ?
+				WHERE id = ? AND next_run_at = ?`
+			args = append(args[:9], storeTimePtr(sc.NextRunAt), sc.ID, storeTime(*prevNext))
+		}
 	}
-	res, err := s.db.ExecContext(ctx, query, args...)
+	res, err := s.exec(ctx, query, args...)
 	if isUniqueViolation(err) {
 		return ErrScheduleNameTaken
 	}
@@ -251,33 +231,27 @@ func (s *Store) UpdateSchedule(ctx context.Context, sc ServerSchedule, timing bo
 // transaction, and a run is recorded as started in one with its claim, so
 // no process deletes a schedule another is running.
 func (s *Store) DeleteSchedule(ctx context.Context, id string, now time.Time) error {
-	if s == nil || s.db == nil {
-		return errors.New("no control store")
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	var running int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM server_schedule_runs WHERE schedule_id = ? AND status = ?
-		AND EXISTS (SELECT 1 FROM server_scheduler_lease WHERE expires_at > ?)`, id, RunRunning, storeTime(now)).Scan(&running); err != nil {
-		return err
-	}
-	if running > 0 {
-		return ErrScheduleRunning
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM server_schedule_runs WHERE schedule_id = ?`, id); err != nil {
-		return err
-	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM server_schedules WHERE id = ?`, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrScheduleNotFound
-	}
-	return tx.Commit()
+	return s.inTx(ctx, func(tx *controlTx) error {
+		var running int
+		if err := tx.queryRow(ctx, `SELECT COUNT(*) FROM server_schedule_runs WHERE schedule_id = ? AND status = ?
+			AND EXISTS (SELECT 1 FROM server_scheduler_lease WHERE expires_at > ?)`, id, RunRunning, storeTime(now)).Scan(&running); err != nil {
+			return err
+		}
+		if running > 0 {
+			return ErrScheduleRunning
+		}
+		if _, err := tx.exec(ctx, `DELETE FROM server_schedule_runs WHERE schedule_id = ?`, id); err != nil {
+			return err
+		}
+		res, err := tx.exec(ctx, `DELETE FROM server_schedules WHERE id = ?`, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrScheduleNotFound
+		}
+		return nil
+	})
 }
 
 const scheduleColumns = `id, name, job_type, databases_json, cron_expr, keep_count, operation, enabled,
@@ -306,7 +280,7 @@ func (s *Store) GetSchedule(ctx context.Context, id string) (*ServerSchedule, er
 	if s == nil || s.db == nil {
 		return nil, ErrScheduleNotFound
 	}
-	sc, err := scanServerSchedule(s.db.QueryRowContext(ctx,
+	sc, err := scanServerSchedule(s.queryRow(ctx,
 		`SELECT `+scheduleColumns+` FROM server_schedules WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrScheduleNotFound
@@ -319,7 +293,7 @@ func (s *Store) ListSchedules(ctx context.Context) ([]ServerSchedule, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+scheduleColumns+` FROM server_schedules ORDER BY name_key`)
+	rows, err := s.queryRows(ctx, `SELECT `+scheduleColumns+` FROM server_schedules ORDER BY name_key`)
 	if err != nil {
 		return nil, err
 	}
@@ -363,44 +337,39 @@ func (s *Store) ClaimRequestedRun(ctx context.Context, id string, requested time
 // claimRun applies update, which must change the one row of schedule id,
 // and records run, in one transaction.
 func (s *Store) claimRun(ctx context.Context, id string, run ScheduleRun, update string, args ...interface{}) (*ServerSchedule, int64, error) {
-	if s == nil || s.db == nil {
-		return nil, 0, errors.New("no control store")
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx, update, args...)
-	if err != nil {
-		return nil, 0, err
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return nil, 0, nil
-	}
-	sc, err := scanServerSchedule(tx.QueryRowContext(ctx, `SELECT `+scheduleColumns+` FROM server_schedules WHERE id = ?`, id))
-	if err != nil {
-		return nil, 0, err
-	}
-	status, finished := RunRunning, interface{}(nil)
-	if run.Status == RunSkipped {
-		status, finished = RunSkipped, storeTime(run.StartedAt)
-	}
-	ins, err := tx.ExecContext(ctx, `
-		INSERT INTO server_schedule_runs (schedule_id, trigger, status, started_at, finished_at, error)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`, id, run.Trigger, status, storeTime(run.StartedAt), finished, run.Error)
-	if err != nil {
-		return nil, 0, err
-	}
-	runID, err := ins.LastInsertId()
-	if err != nil {
-		return nil, 0, err
-	}
-	if _, err := tx.ExecContext(ctx, trimRuns, id, id, keptRuns); err != nil {
-		return nil, 0, err
-	}
-	if err := tx.Commit(); err != nil {
+	var (
+		sc    *ServerSchedule
+		runID int64
+	)
+	err := s.inTx(ctx, func(tx *controlTx) error {
+		res, err := tx.exec(ctx, update, args...)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return nil
+		}
+		sc, err = scanServerSchedule(tx.queryRow(ctx, `SELECT `+scheduleColumns+` FROM server_schedules WHERE id = ?`, id))
+		if err != nil {
+			return err
+		}
+		status, finished := RunRunning, interface{}(nil)
+		if run.Status == RunSkipped {
+			status, finished = RunSkipped, storeTime(run.StartedAt)
+		}
+		runID, err = insertScheduleRun(ctx, tx, ScheduleRun{
+			ScheduleID: id,
+			Trigger:    run.Trigger,
+			Status:     status,
+			StartedAt:  run.StartedAt,
+			Error:      run.Error,
+		}, finished)
+		if err != nil {
+			return err
+		}
+		return trimScheduleRuns(ctx, tx, id)
+	})
+	if err != nil || sc == nil {
 		return nil, 0, err
 	}
 	return sc, runID, nil
@@ -409,12 +378,40 @@ func (s *Store) claimRun(ctx context.Context, id string, run ScheduleRun, update
 // StartScheduleRun records a run as started, outside any claim, and gives
 // its id. Tests use it to leave a run as running.
 func (s *Store) StartScheduleRun(ctx context.Context, run ScheduleRun) (int64, error) {
-	if s == nil || s.db == nil {
-		return 0, errors.New("no control store")
+	var runID int64
+	err := s.inTx(ctx, func(tx *controlTx) error {
+		var err error
+		runID, err = insertScheduleRun(ctx, tx, ScheduleRun{
+			ScheduleID: run.ScheduleID,
+			Trigger:    run.Trigger,
+			Status:     RunRunning,
+			StartedAt:  run.StartedAt,
+		}, nil)
+		return err
+	})
+	return runID, err
+}
+
+func insertScheduleRun(ctx context.Context, tx *controlTx, run ScheduleRun, finished interface{}) (int64, error) {
+	details := string(run.Details)
+	args := []any{
+		run.ScheduleID,
+		run.Trigger,
+		run.Status,
+		storeTime(run.StartedAt),
+		finished,
+		run.DurationMs,
+		run.SizeBytes,
+		run.Error,
+		details,
 	}
-	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO server_schedule_runs (schedule_id, trigger, status, started_at) VALUES (?, ?, ?, ?)
-	`, run.ScheduleID, run.Trigger, RunRunning, storeTime(run.StartedAt))
+	const cols = `schedule_id, run_trigger, status, started_at, finished_at, duration_ms, size_bytes, error, details_json`
+	if tx.store.engine == dbal.EnginePostgres {
+		var id int64
+		err := tx.queryRow(ctx, `INSERT INTO server_schedule_runs (`+cols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, args...).Scan(&id)
+		return id, err
+	}
+	res, err := tx.exec(ctx, `INSERT INTO server_schedule_runs (`+cols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, args...)
 	if err != nil {
 		return 0, err
 	}
@@ -426,36 +423,28 @@ func (s *Store) StartScheduleRun(ctx context.Context, run ScheduleRun) (int64, e
 // the schedule is running (ErrScheduleRunning) or already waiting to run
 // (ErrScheduleQueued).
 func (s *Store) RequestScheduleRun(ctx context.Context, id string, now time.Time) error {
-	if s == nil || s.db == nil {
-		return errors.New("no control store")
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	var requested sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT run_requested_at FROM server_schedules WHERE id = ?`, id).Scan(&requested); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrScheduleNotFound
+	return s.inTx(ctx, func(tx *controlTx) error {
+		var requested sql.NullString
+		if err := tx.queryRow(ctx, `SELECT run_requested_at FROM server_schedules WHERE id = ?`, id).Scan(&requested); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrScheduleNotFound
+			}
+			return err
 		}
+		if requested.Valid {
+			return ErrScheduleQueued
+		}
+		var running int
+		if err := tx.queryRow(ctx, `SELECT COUNT(*) FROM server_schedule_runs WHERE schedule_id = ? AND status = ?`,
+			id, RunRunning).Scan(&running); err != nil {
+			return err
+		}
+		if running > 0 {
+			return ErrScheduleRunning
+		}
+		_, err := tx.exec(ctx, `UPDATE server_schedules SET run_requested_at = ? WHERE id = ?`, storeTime(now), id)
 		return err
-	}
-	if requested.Valid {
-		return ErrScheduleQueued
-	}
-	var running int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM server_schedule_runs WHERE schedule_id = ? AND status = ?`,
-		id, RunRunning).Scan(&running); err != nil {
-		return err
-	}
-	if running > 0 {
-		return ErrScheduleRunning
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE server_schedules SET run_requested_at = ? WHERE id = ?`, storeTime(now), id); err != nil {
-		return err
-	}
-	return tx.Commit()
+	})
 }
 
 // RunningSchedules gives the schedules with a run recorded as running.
@@ -463,7 +452,7 @@ func (s *Store) RunningSchedules(ctx context.Context) (map[string]bool, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT schedule_id FROM server_schedule_runs WHERE status = ?`, RunRunning)
+	rows, err := s.queryRows(ctx, `SELECT DISTINCT schedule_id FROM server_schedule_runs WHERE status = ?`, RunRunning)
 	if err != nil {
 		return nil, err
 	}
@@ -486,36 +475,36 @@ func (s *Store) RunningSchedules(ctx context.Context) (map[string]bool, error) {
 // (it was free, expired, or another's): the runs then recorded as running
 // are those of a process that stopped or lost it.
 func (s *Store) AcquireSchedulerLease(ctx context.Context, holder string, now time.Time, ttl time.Duration) (held, fresh bool, err error) {
-	if s == nil || s.db == nil {
-		return false, false, errors.New("no control store")
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	err = s.inTx(ctx, func(tx *controlTx) error {
+		var current, expires string
+		switch err := tx.queryRow(ctx, `SELECT holder, expires_at FROM server_scheduler_lease WHERE id = 1`).Scan(&current, &expires); {
+		case errors.Is(err, sql.ErrNoRows):
+			fresh = true
+		case err != nil:
+			return err
+		default:
+			alive := readTime(expires).After(now)
+			if alive && current != holder {
+				return nil
+			}
+			fresh = !alive || current != holder
+		}
+		q := `INSERT INTO server_scheduler_lease (id, holder, expires_at) VALUES (1, ?, ?)
+			ON CONFLICT (id) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at`
+		if tx.store.engine == dbal.EngineMariaDB {
+			q = `INSERT INTO server_scheduler_lease (id, holder, expires_at) VALUES (1, ?, ?)
+				ON DUPLICATE KEY UPDATE holder = VALUES(holder), expires_at = VALUES(expires_at)`
+		}
+		if _, err := tx.exec(ctx, q, holder, storeTime(now.Add(ttl))); err != nil {
+			return err
+		}
+		held = true
+		return nil
+	})
 	if err != nil {
 		return false, false, err
 	}
-	defer func() { _ = tx.Rollback() }()
-	var current, expires string
-	switch err := tx.QueryRowContext(ctx, `SELECT holder, expires_at FROM server_scheduler_lease WHERE id = 1`).Scan(&current, &expires); {
-	case errors.Is(err, sql.ErrNoRows):
-		fresh = true
-	case err != nil:
-		return false, false, err
-	default:
-		alive := readTime(expires).After(now)
-		if alive && current != holder {
-			return false, false, nil
-		}
-		fresh = !alive || current != holder
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO server_scheduler_lease (id, holder, expires_at) VALUES (1, ?, ?)
-		ON CONFLICT (id) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at`,
-		holder, storeTime(now.Add(ttl))); err != nil {
-		return false, false, err
-	}
-	if err := tx.Commit(); err != nil {
-		return false, false, err
-	}
-	return true, fresh, nil
+	return held, fresh, nil
 }
 
 // ReleaseSchedulerLease gives up holder's lease, so that another process
@@ -524,7 +513,7 @@ func (s *Store) ReleaseSchedulerLease(ctx context.Context, holder string) error 
 	if s == nil || s.db == nil {
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM server_scheduler_lease WHERE id = 1 AND holder = ?`, holder)
+	_, err := s.exec(ctx, `DELETE FROM server_scheduler_lease WHERE id = 1 AND holder = ?`, holder)
 	return err
 }
 
@@ -535,7 +524,7 @@ func (s *Store) SchedulerLeaseHeld(ctx context.Context, now time.Time) (bool, er
 		return false, nil
 	}
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM server_scheduler_lease WHERE id = 1 AND expires_at > ?`,
+	err := s.queryRow(ctx, `SELECT COUNT(*) FROM server_scheduler_lease WHERE id = 1 AND expires_at > ?`,
 		storeTime(now)).Scan(&n)
 	return n > 0, err
 }
@@ -544,39 +533,42 @@ func (s *Store) SchedulerLeaseHeld(ctx context.Context, now time.Time) (bool, er
 // occurrence that was not run (id 0), and keeps only the latest runs of its
 // schedule.
 func (s *Store) FinishScheduleRun(ctx context.Context, run ScheduleRun) error {
-	if s == nil || s.db == nil {
-		return errors.New("no control store")
-	}
 	finished := time.Now().UTC()
 	if run.FinishedAt != nil {
 		finished = *run.FinishedAt
 	}
 	details := string(run.Details)
-	var err error
-	if run.ID == 0 {
-		_, err = s.db.ExecContext(ctx, `
-			INSERT INTO server_schedule_runs (schedule_id, trigger, status, started_at, finished_at,
-				duration_ms, size_bytes, error, details_json)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, run.ScheduleID, run.Trigger, run.Status, storeTime(run.StartedAt), storeTime(finished),
-			run.DurationMs, run.SizeBytes, run.Error, details)
-	} else {
-		_, err = s.db.ExecContext(ctx, `
-			UPDATE server_schedule_runs SET status = ?, finished_at = ?, duration_ms = ?, size_bytes = ?,
-				error = ?, details_json = ?
-			WHERE id = ?
-		`, run.Status, storeTime(finished), run.DurationMs, run.SizeBytes, run.Error, details, run.ID)
+	return s.inTx(ctx, func(tx *controlTx) error {
+		if run.ID == 0 {
+			if _, err := insertScheduleRun(ctx, tx, run, storeTime(finished)); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.exec(ctx, `
+				UPDATE server_schedule_runs SET status = ?, finished_at = ?, duration_ms = ?, size_bytes = ?,
+					error = ?, details_json = ?
+				WHERE id = ?
+			`, run.Status, storeTime(finished), run.DurationMs, run.SizeBytes, run.Error, details, run.ID); err != nil {
+				return err
+			}
+		}
+		return trimScheduleRuns(ctx, tx, run.ScheduleID)
+	})
+}
+
+func trimScheduleRuns(ctx context.Context, tx *controlTx, scheduleID string) error {
+	var cutoff int64
+	err := tx.queryRow(ctx, `SELECT id FROM server_schedule_runs WHERE schedule_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?`,
+		scheduleID, keptRuns).Scan(&cutoff)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
 	}
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, trimRuns, run.ScheduleID, run.ScheduleID, keptRuns)
+	_, err = tx.exec(ctx, `DELETE FROM server_schedule_runs WHERE schedule_id = ? AND id <= ?`, scheduleID, cutoff)
 	return err
 }
-
-// trimRuns keeps the keptRuns latest runs of a schedule.
-const trimRuns = `DELETE FROM server_schedule_runs WHERE schedule_id = ? AND id NOT IN (
-	SELECT id FROM server_schedule_runs WHERE schedule_id = ? ORDER BY id DESC LIMIT ?)`
 
 // InterruptScheduleRuns records every run still marked running as failed.
 // The process that has just taken the scheduler lease (fresh), before it
@@ -586,7 +578,7 @@ func (s *Store) InterruptScheduleRuns(ctx context.Context) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, nil
 	}
-	res, err := s.db.ExecContext(ctx, `
+	res, err := s.exec(ctx, `
 		UPDATE server_schedule_runs SET status = ?, finished_at = ?, error = ? WHERE status = ?
 	`, RunFailed, storeTime(time.Now()), "the server stopped during this run", RunRunning)
 	if err != nil {
@@ -595,7 +587,7 @@ func (s *Store) InterruptScheduleRuns(ctx context.Context) (int64, error) {
 	return res.RowsAffected()
 }
 
-const runColumns = `id, schedule_id, trigger, status, started_at, finished_at, duration_ms, size_bytes,
+const runColumns = `id, schedule_id, run_trigger, status, started_at, finished_at, duration_ms, size_bytes,
 	error, details_json`
 
 func scanScheduleRun(row interface{ Scan(...interface{}) error }) (*ScheduleRun, error) {
@@ -622,7 +614,7 @@ func (s *Store) ListScheduleRuns(ctx context.Context, scheduleID string, limit i
 	if limit <= 0 || limit > keptRuns {
 		limit = keptRuns
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+runColumns+` FROM server_schedule_runs
+	rows, err := s.queryRows(ctx, `SELECT `+runColumns+` FROM server_schedule_runs
 		WHERE schedule_id = ? ORDER BY id DESC LIMIT ?`, scheduleID, limit)
 	if err != nil {
 		return nil, err
@@ -647,7 +639,7 @@ func (s *Store) LastScheduleRuns(ctx context.Context) (last, skippedSince map[st
 		return nil, nil, nil
 	}
 	read := func(query string, args ...interface{}) (map[string]ScheduleRun, error) {
-		rows, err := s.db.QueryContext(ctx, query, args...)
+		rows, err := s.queryRows(ctx, query, args...)
 		if err != nil {
 			return nil, err
 		}

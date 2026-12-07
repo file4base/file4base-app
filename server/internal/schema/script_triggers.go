@@ -365,7 +365,7 @@ func (s *Service) SetScriptTriggersEnabled(ctx context.Context, ids []string, en
 	defer tx.Rollback()
 	q := tx
 
-	layouts, err := s.layoutDefinitions(ctx, q, s.driver.Dialect().Engine() != dbal.EngineSQLite)
+	layouts, err := s.layoutDefinitions(ctx, q, true)
 	if err != nil {
 		return nil, err
 	}

@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/file4base/file4base-app/server/internal/auth"
 	"github.com/file4base/file4base-app/server/internal/clientip"
@@ -23,9 +24,10 @@ type Options struct {
 	// AllowPublicDatabaseCreation lets callers without a session create new
 	// databases. See SolutionHandlerOptions.
 	AllowPublicDatabaseCreation bool
-	// ControlStore persists project ↔ database mappings, options, and user
-	// table/layout permissions in SQLite. When nil, an in-memory SQLite store
-	// is created automatically.
+	// ControlStore persists project <-> database mappings, options, and server
+	// access state in file4base_control. When nil and dbMgr is provided, an
+	// isolated prefixed store is opened in file4base_control and cleaned up when
+	// dbMgr closes (used by tests).
 	ControlStore *control.Store
 	// ChannelSecret is the shared secret used to derive the AES-256-GCM key for
 	// encrypted payload transfers between the Web Client and the API.
@@ -140,8 +142,18 @@ func dataAPIMethods(dataAPI http.Handler) func(http.Handler) http.Handler {
 //     runs against the database that session signed in to.
 func Mount(r chi.Router, dbMgr *dbal.MultiDatabaseManager, sessions *auth.Store, opts Options) http.Handler {
 	controlStore := opts.ControlStore
-	if controlStore == nil {
-		controlStore, _ = control.NewStore(":memory:")
+	if controlStore == nil && dbMgr != nil {
+		if opened, err := control.OpenWithPrefix(context.Background(), dbMgr, control.RandomTestPrefix()); err == nil {
+			controlStore = opened
+			dbMgr.OnClose(func() {
+				cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				_ = opened.DropTables(cleanCtx)
+				_ = opened.Close()
+			})
+		} else {
+			log.Printf("Warning: could not open fallback control store: %v", err)
+		}
 	}
 
 	ipResolver := clientip.NewResolver(opts.TrustedProxies)

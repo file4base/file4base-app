@@ -61,9 +61,7 @@ func ReserveRecordIDs(ctx context.Context, driver dbal.DatabaseDriver, tableName
 	return ReserveRecordIDsOn(ctx, driver, driver.DB(), tableName, n)
 }
 
-// ReserveRecordIDsOn is ReserveRecordIDs on q: a write transaction that is
-// open must take the IDs itself on SQLite, whose one writer it holds, so
-// that the allocator is not asked from another connection that waits for it.
+// ReserveRecordIDsOn is ReserveRecordIDs on q.
 func ReserveRecordIDsOn(ctx context.Context, driver dbal.DatabaseDriver, q execer, tableName string, n int) ([]int64, error) {
 	if n <= 0 {
 		return nil, nil
@@ -74,9 +72,6 @@ func ReserveRecordIDsOn(ctx context.Context, driver dbal.DatabaseDriver, q exece
 	}
 	dialect := driver.Dialect()
 	db := driver.DB()
-	if dialect.Engine() == dbal.EngineSQLite {
-		return reserveSQLiteRecordIDs(ctx, q, dialect, tableName, n)
-	}
 	if dialect.Engine() == dbal.EnginePostgres {
 		rows, err := db.QueryContext(ctx, `SELECT nextval(`+dbal.RecordIDSequenceSQL("$1")+`) FROM generate_series(1, $2)`,
 			dialect.QuoteIdentifier(tableName), n)
@@ -127,49 +122,11 @@ func ReserveRecordIDsOn(ctx context.Context, driver dbal.DatabaseDriver, q exece
 	return nil, fmt.Errorf("failed reserving record IDs of %s: its allocator could not be created", tableName)
 }
 
-// reserveSQLiteRecordIDs advances a table's row of sys_record_ids by n in one
-// statement, which answers the new value: SQLite has a single writer, so the
-// statement is the whole step. q is the connection or the write transaction
-// the caller runs in.
-func reserveSQLiteRecordIDs(ctx context.Context, q execer, dialect dbal.Dialect, tableName string, n int) ([]int64, error) {
-	for attempt := 0; attempt < 2; attempt++ {
-		var last int64
-		err := q.QueryRowContext(ctx, `UPDATE `+dbal.RecordIDsTable+` SET last_id = last_id + ? WHERE table_name = ? RETURNING last_id`,
-			n, tableName).Scan(&last)
-		if errors.Is(err, sql.ErrNoRows) {
-			if err := seedRecordIDs(ctx, q, dialect, tableName); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("failed reserving record IDs of %s: %w", tableName, err)
-		}
-		ids := make([]int64, n)
-		for i := range ids {
-			ids[i] = last - int64(n) + 1 + int64(i)
-		}
-		return ids, nil
-	}
-	return nil, fmt.Errorf("failed reserving record IDs of %s: its allocator could not be created", tableName)
-}
-
 // seedRecordIDs gives a MariaDB table its row of sys_record_ids, past every
 // record ID the table holds and every one its AUTO_INCREMENT counter gave,
 // a record since deleted included. Another server seeding it at the same
 // time leaves the first row written.
 func seedRecordIDs(ctx context.Context, db execer, dialect dbal.Dialect, tableName string) error {
-	if dialect.Engine() == dbal.EngineSQLite {
-		// Past the highest ID the table holds, and the AUTOINCREMENT counter
-		// (sqlite_sequence), which a deleted record leaves behind.
-		q := `INSERT OR IGNORE INTO ` + dbal.RecordIDsTable + ` (table_name, last_id) SELECT ?, MAX(` +
-			`(SELECT COALESCE(MAX(` + dialect.QuoteIdentifier(dbal.CreationOrderColumn) + `), 0) FROM ` + dialect.QuoteIdentifier(tableName) + `), ` +
-			`COALESCE((SELECT seq FROM sqlite_sequence WHERE name = ?), 0))`
-		if _, err := db.ExecContext(ctx, q, tableName, tableName); err != nil {
-			return fmt.Errorf("failed creating the record ID allocator of %s: %w", tableName, err)
-		}
-		return nil
-	}
 	q := `INSERT IGNORE INTO ` + dbal.RecordIDsTable + ` (table_name, last_id) SELECT ?, GREATEST(COALESCE(MAX(` +
 		dialect.QuoteIdentifier(dbal.CreationOrderColumn) + `), 0), COALESCE((SELECT AUTO_INCREMENT - 1 FROM information_schema.TABLES
 		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?), 0)) FROM ` + dialect.QuoteIdentifier(tableName)
@@ -213,28 +170,6 @@ func ClaimRecordIDs(ctx context.Context, driver dbal.DatabaseDriver, tableName s
 	if err := seedRecordIDs(ctx, db, dialect, tableName); err != nil {
 		return 0, err
 	}
-	if dialect.Engine() == dbal.EngineSQLite {
-		// One write transaction (IMMEDIATE, see sqlite_conn.go): the row is
-		// read and moved together.
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			return 0, fmt.Errorf("failed claiming the record IDs of %s: %w", tableName, err)
-		}
-		defer func() { _ = tx.Rollback() }()
-		var given int64
-		if err := tx.QueryRowContext(ctx, `SELECT last_id FROM `+dbal.RecordIDsTable+` WHERE table_name = ?`, tableName).Scan(&given); err != nil {
-			return 0, fmt.Errorf("failed claiming the record IDs of %s: %w", tableName, err)
-		}
-		if last > given {
-			if _, err := tx.ExecContext(ctx, `UPDATE `+dbal.RecordIDsTable+` SET last_id = ? WHERE table_name = ?`, last, tableName); err != nil {
-				return 0, fmt.Errorf("failed claiming the record IDs of %s: %w", tableName, err)
-			}
-		}
-		if err := tx.Commit(); err != nil {
-			return 0, fmt.Errorf("failed claiming the record IDs of %s: %w", tableName, err)
-		}
-		return given, nil
-	}
 	// LAST_INSERT_ID(expr) keeps the value the row had, which the statement
 	// answers.
 	res, err := db.ExecContext(ctx, `UPDATE `+dbal.RecordIDsTable+` SET last_id = GREATEST(LAST_INSERT_ID(last_id), ?) WHERE table_name = ?`,
@@ -269,8 +204,8 @@ func LastRecordID(ctx context.Context, driver dbal.DatabaseDriver, tableName str
 		}
 		return last.Int64, nil
 	}
-	// MariaDB and SQLite: the allocator's row, or, before the table's first
-	// reserved ID, what seedRecordIDs would start it from.
+	// MariaDB: the allocator's row, or, before the table's first reserved ID,
+	// what seedRecordIDs would start it from.
 	var last sql.NullInt64
 	err = db.QueryRowContext(ctx, `SELECT last_id FROM `+dbal.RecordIDsTable+` WHERE table_name = ?`, tableName).Scan(&last)
 	if err == nil {
@@ -278,14 +213,6 @@ func LastRecordID(ctx context.Context, driver dbal.DatabaseDriver, tableName str
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("failed reading the record ID allocator of %s: %w", tableName, err)
-	}
-	if dialect.Engine() == dbal.EngineSQLite {
-		err = db.QueryRowContext(ctx, `SELECT MAX((SELECT COALESCE(MAX(`+dialect.QuoteIdentifier(dbal.CreationOrderColumn)+`), 0) FROM `+
-			dialect.QuoteIdentifier(tableName)+`), COALESCE((SELECT seq FROM sqlite_sequence WHERE name = ?), 0))`, tableName).Scan(&last)
-		if err != nil {
-			return 0, fmt.Errorf("failed reading the record IDs of %s: %w", tableName, err)
-		}
-		return last.Int64, nil
 	}
 	err = db.QueryRowContext(ctx, `SELECT GREATEST(COALESCE(MAX(`+dialect.QuoteIdentifier(dbal.CreationOrderColumn)+`), 0),
 		COALESCE((SELECT AUTO_INCREMENT - 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?), 0))
@@ -395,7 +322,7 @@ func recoverRecordIDs(ctx context.Context, driver dbal.DatabaseDriver, tableName
 // ForgetRecordIDs drops a deleted table's allocator. PostgreSQL drops the
 // sequence with the table.
 func ForgetRecordIDs(ctx context.Context, q execer, dialect dbal.Dialect, tableName string) error {
-	if dialect.Engine() != dbal.EngineMariaDB && dialect.Engine() != dbal.EngineSQLite {
+	if dialect.Engine() != dbal.EngineMariaDB {
 		return nil
 	}
 	_, err := q.ExecContext(ctx, `DELETE FROM `+dbal.RecordIDsTable+` WHERE table_name = ?`, tableName)

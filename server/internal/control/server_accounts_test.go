@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -12,10 +11,7 @@ import (
 
 func newServerAccountStore(t *testing.T) *Store {
 	t.Helper()
-	store, err := NewStore(filepath.Join(t.TempDir(), "server_accounts_test.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = store.Close() })
-	return store
+	return newTestControlStore(t)
 }
 
 func mustCreateAccount(t *testing.T, store *Store, name, password string, roles ...string) *ServerAccount {
@@ -108,7 +104,7 @@ func TestServerAccount_PasswordIsNeverStoredInClear(t *testing.T) {
 	store := newServerAccountStore(t)
 	mustCreateAccount(t, store, "clerk", "clerk-pass-1")
 	var hash string
-	require.NoError(t, store.db.QueryRow(`SELECT password_hash FROM server_accounts`).Scan(&hash))
+	require.NoError(t, store.queryRow(context.Background(), `SELECT password_hash FROM server_accounts`).Scan(&hash))
 	assert.NotContains(t, hash, "clerk-pass-1")
 	assert.True(t, strings.HasPrefix(hash, "$2"))
 }
@@ -179,9 +175,9 @@ func TestServerAccount_DeleteRemovesRolesAndGrants(t *testing.T) {
 	require.NoError(t, store.DeleteServerAccount(ctx, acc.ID, AnyRevision))
 
 	var n int
-	require.NoError(t, store.db.QueryRow(`SELECT COUNT(1) FROM server_grants WHERE principal_id = ?`, acc.ID).Scan(&n))
+	require.NoError(t, store.queryRow(ctx, `SELECT COUNT(1) FROM server_grants WHERE principal_id = ?`, acc.ID).Scan(&n))
 	assert.Zero(t, n)
-	require.NoError(t, store.db.QueryRow(`SELECT COUNT(1) FROM server_account_roles WHERE account_id = ?`, acc.ID).Scan(&n))
+	require.NoError(t, store.queryRow(ctx, `SELECT COUNT(1) FROM server_account_roles WHERE account_id = ?`, acc.ID).Scan(&n))
 	assert.Zero(t, n)
 
 	again := mustCreateAccount(t, store, "clerk", "clerk-pass-1")
