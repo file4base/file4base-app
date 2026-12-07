@@ -31,8 +31,8 @@ and import it into the other server.
 | `SQLITE_BUSY_TIMEOUT` | `5s` | SQLite's `busy_timeout`: how long a write waits for SQLite's lock held by another process (a CLI restore). |
 | `SQLITE_ALLOW_UNSAFE_STORAGE` | `false` | Turns the refusal of an unsafe filesystem into a warning. Not supported. |
 
-`docker-compose.sqlite.yml` is the stack on SQLite: the API alone, the
-solutions on its named volume.
+Setting `DB_ENGINE=sqlite` in `.env` configures the Compose stack on SQLite: the
+API alone, the solutions on its named volume.
 
 The default engine is one constant, `dbal.DefaultEngine`: changing it changes
 the server's default, the test suite's default (`F4B_TEST_ENGINE`) and the

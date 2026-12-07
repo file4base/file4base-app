@@ -1,15 +1,9 @@
-# File4Base on SQLite: no database server. Each solution database is one
-# file in the API's data volume.
-#
-#   docker compose -f docker-compose.sqlite.yml up -d
-#
-# This is a complete stack, not an override of docker-compose.yml. Keep the
-# solutions on the named volume: SQLite refuses a network share or a Docker
-# Desktop bind mount (their locks do not protect a WAL database), see
-# docs/specs/sqlite_engine.md. Back a solution up while it runs with
-#
-#   docker exec file4base-api /app/server sqlite-backup <database> /app/data/backups/<file>
+# Base services shared across all File4Base database engines.
+# Root docker-compose.yml includes this file together with
+# deploy/${DB_ENGINE:-postgres}/compose.yml.
+
 services:
+  # Go Backend Core API Service (file4base-api)
   api:
     build:
       context: ./server
@@ -20,14 +14,8 @@ services:
     ports:
       - "8080:8080"
     environment:
-      DB_ENGINE: "sqlite"
-      # The directory of the solution databases, one <name>.sqlite file each,
-      # on the named volume below.
-      DATABASE_URL: "/app/data/solutions"
-      # How long a write waits for another to finish before it fails.
-      SQLITE_WRITER_WAIT: "${SQLITE_WRITER_WAIT:-60s}"
-      SQLITE_BUSY_TIMEOUT: "${SQLITE_BUSY_TIMEOUT:-5s}"
       SERVER_PORT: ":8080"
+      # Idle lifetime of a signed-in session
       SESSION_TTL: "${SESSION_TTL:-12h}"
       # Other web origins allowed to call the API from a browser
       # (comma-separated scheme://host:port). Empty: none; the Web Client
@@ -44,8 +32,9 @@ services:
       # Web Client's client_max_body_size for /api/v1/solutions/migrate/ too.
       MIGRATION_MAX_UPLOAD_BYTES: "${MIGRATION_MAX_UPLOAD_BYTES:-2GiB}"
       MIGRATION_REQUEST_TIMEOUT: "${MIGRATION_REQUEST_TIMEOUT:-30m}"
-      # Owners of this database administer the whole server (Server Tools);
-      # empty disables the server-wide tools.
+      # Deprecated: owners of this database administer the whole server
+      # (Server Tools); empty disables the server-wide tools. Server accounts
+      # (#185) will replace it.
       FILE4BASE_ADMIN_DATABASE: "${FILE4BASE_ADMIN_DATABASE:-}"
       FILE4BASE_SUPER_OWNER: "${FILE4BASE_SUPER_OWNER:-}"
       FILE4BASE_SETUP_CODE: "${FILE4BASE_SETUP_CODE:-}"
@@ -56,20 +45,26 @@ services:
       FILE4BASE_DATA_API_PRODUCT_NAME: "${FILE4BASE_DATA_API_PRODUCT_NAME:-}"
       FILE4BASE_DATA_API_PRODUCT_VERSION: "${FILE4BASE_DATA_API_PRODUCT_VERSION:-}"
       FILE4BASE_DATA_API_PRODUCT_BUILD_DATE: "${FILE4BASE_DATA_API_PRODUCT_BUILD_DATE:-}"
+      # Embedded SQLite control store for project registry, options, and permissions
       CONTROL_DB_PATH: "/app/data/file4base_control.db"
+      # Shared secret for AES-256-GCM encrypted payload channel between Web/Desktop and API
       FILE4BASE_CHANNEL_SECRET: "${FILE4BASE_CHANNEL_SECRET:-}"
       # Password of the SMTP account a Send Mail profile names (Server Tools >
       # Send Mail). A profile only names a FILE4BASE_SMTP_* variable; add one
       # line per account.
       FILE4BASE_SMTP_PASSWORD: "${FILE4BASE_SMTP_PASSWORD:-}"
-      # The File4Base Local CA and the certificate it signs (shared read-only
-      # with the Web Client's Nginx). See docker-compose.yml for the details.
+      # The File4Base Local CA and the certificate it signs live here (shared
+      # read-only with the Web Client's Nginx). The authority is created once
+      # and reused: install it from Server Tools > TLS and the browser stops
+      # warning. FILE4BASE_TLS_DOMAIN and FILE4BASE_TLS_SANS add the host name
+      # and the LAN addresses the certificate must cover.
       FILE4BASE_TLS_DIR: "/app/data/tls"
       FILE4BASE_TLS_DOMAIN: "${FILE4BASE_TLS_DOMAIN:-localhost}"
       FILE4BASE_TLS_SANS: "${FILE4BASE_TLS_SANS:-}"
     volumes:
       - api_data:/app/data
       - tls_data:/app/data/tls
+      - ./data/backups:/app/data/backups
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8080/healthz/readiness || exit 1"]
       interval: 5s
@@ -83,6 +78,7 @@ services:
           - server
           - file4base-api
 
+  # File4Base Web Client (Web UI served when launched as a Server via docker compose)
   web:
     build:
       context: ./client
@@ -94,8 +90,12 @@ services:
       - "3000:80"
       - "3443:443"
     environment:
+      # Set to "true" to redirect HTTP to HTTPS once the certificate exists
       FILE4BASE_FORCE_HTTPS: "${FILE4BASE_FORCE_HTTPS:-false}"
     volumes:
+      # The certificate the API issued, read-only. Nginx enables its HTTPS
+      # listener only when this material is present, so the first start of an
+      # empty stack still serves HTTP.
       - tls_data:/etc/file4base/tls:ro
     depends_on:
       api:
@@ -105,9 +105,9 @@ services:
 
 volumes:
   api_data:
-    # Named volume `file4base-sqlite-api-data`: the solutions, the control
-    # store and the backups. It survives `docker compose down`.
-    name: file4base-sqlite-api-data
+    name: file4base-api-data
+  # Certificate material shared by the API (read-write) and the Web Client's
+  # Nginx (read-only): the File4Base Local CA and the leaf it signed.
   tls_data:
     name: file4base-tls
 
