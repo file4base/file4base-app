@@ -43,10 +43,28 @@ type fieldNameMap struct {
 	fold  map[string]string
 	// sources are the names the source gave the table's fields, in order.
 	sources []string
+	// ids are the columns of the source fields by their FileMaker id, which a
+	// step names when the source gave no name for the field (#206).
+	ids map[string]string
 }
 
 func newFieldNameMap() *fieldNameMap {
-	return &fieldNameMap{exact: map[string]string{}, fold: map[string]string{}}
+	return &fieldNameMap{exact: map[string]string{}, fold: map[string]string{}, ids: map[string]string{}}
+}
+
+// claimID records that the source field with the FileMaker id is imported as
+// column.
+func (m *fieldNameMap) claimID(id, column string) {
+	if m.ids == nil {
+		m.ids = map[string]string{}
+	}
+	m.ids[id] = column
+}
+
+// resolveID is the column of the source field with the FileMaker id.
+func (m *fieldNameMap) resolveID(id string) (string, bool) {
+	column, ok := m.ids[id]
+	return column, ok
 }
 
 // claim records that source is imported as column. A name a source field

@@ -599,6 +599,8 @@ func AnalyzeAndConvert(req MigrationRequest) (*ConvertedSolution, error) {
 			// this table names it when it could not read its name (#107).
 			if sourceID := strings.TrimSpace(firstAttr(fn, "id", "ID")); schema.ValidSourceFieldID(sourceID) {
 				col.SourceFieldID = sourceID
+				// A step may name the field by this id alone (#206).
+				fieldRenames.claimID(sourceID, colName)
 			}
 			bTable.Columns = append(bTable.Columns, col)
 			// What the source called the field is the authoritative name: a
