@@ -17,11 +17,11 @@ import (
 	"github.com/file4base/file4base-app/server/internal/api"
 	"github.com/file4base/file4base-app/server/internal/auth"
 	"github.com/file4base/file4base-app/server/internal/clientip"
+	"github.com/file4base/file4base-app/server/internal/control"
 	"github.com/file4base/file4base-app/server/internal/data"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/dbal/mariadb"
 	"github.com/file4base/file4base-app/server/internal/dbal/postgres"
-	"github.com/file4base/file4base-app/server/internal/dbal/sqlite"
 	"github.com/file4base/file4base-app/server/internal/fmdapi"
 	"github.com/file4base/file4base-app/server/internal/localca"
 	"github.com/file4base/file4base-app/server/internal/telemetry"
@@ -30,12 +30,11 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 )
 
-const AppVersion = "0.22.0"
+const AppVersion = "0.23.0"
 
 func init() {
 	dbal.RegisterDialect(dbal.EnginePostgres, func() dbal.Dialect { return postgres.New() })
 	dbal.RegisterDialect(dbal.EngineMariaDB, func() dbal.Dialect { return mariadb.New() })
-	dbal.RegisterDialect(dbal.EngineSQLite, func() dbal.Dialect { return sqlite.New() })
 }
 
 // corsMiddleware answers CORS preflights and tags responses for the allowed
@@ -261,7 +260,7 @@ func envBytes(name string, def int64) int64 {
 }
 
 func main() {
-	if runEngineTool(os.Args[1:]) || runSQLiteTool(os.Args[1:]) {
+	if runEngineTool(os.Args[1:]) {
 		return
 	}
 	// The host's recovery commands (reset-password, create-admin) run and
@@ -282,26 +281,7 @@ func main() {
 
 	// There is no built-in DSN: it would carry a known password (#202).
 	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
-	if engineType == dbal.EngineSQLite {
-		// DATABASE_URL is the data directory, one file per solution database.
-		if dsn == "" {
-			dsn = "./data/solutions"
-		}
-		dbal.SetSQLiteBusyTimeout(envDuration("SQLITE_BUSY_TIMEOUT", dbal.DefaultSQLiteBusyTimeout))
-		dbal.SetSQLiteWriterWait(envDuration("SQLITE_WRITER_WAIT", dbal.DefaultSQLiteWriterWait))
-		dbal.AllowUnsafeSQLiteStorage = envBool("SQLITE_ALLOW_UNSAFE_STORAGE", false)
-		dir, err := dbal.SQLiteDataDir(dsn)
-		if err != nil {
-			log.Fatalf("Invalid DATABASE_URL: %v", err)
-		}
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			log.Fatalf("Failed creating the SQLite data directory: %v", err)
-		}
-		if err := dbal.CheckSQLiteStorage(dir); err != nil {
-			log.Fatalf("Refusing the SQLite data directory: %v", err)
-		}
-		log.Printf("SQLite solution databases in %s (writer wait %s, busy timeout %s)", dir, dbal.SQLiteWriterWait(), dbal.SQLiteBusyTimeout())
-	} else if dsn == "" {
+	if dsn == "" {
 		if engineType == dbal.EnginePostgres {
 			log.Fatal("DATABASE_URL is not set. Set it to the engine's administrative database, e.g. postgres://file4base:<password>@localhost:5432/postgres?sslmode=disable (docker compose sets it from POSTGRES_PASSWORD in .env).")
 		}
@@ -322,22 +302,15 @@ func main() {
 	}
 	defer dbMgr.Close()
 
-	// Initialize embedded SQLite Control Store for project-to-database mapping,
-	// project options, and user table/layout permissions.
-	controlDBPath := strings.TrimSpace(os.Getenv("CONTROL_DB_PATH"))
-	if controlDBPath == "" {
-		controlDBPath = "./data/file4base_control.db"
-	}
-	controlStore, controlPersistent, err := openControlStore(controlDBPath)
+	// Initialize Control Store inside protected system database file4base_control.
+	startupCtx, cancelStartup := context.WithTimeout(context.Background(), 30*time.Second)
+	controlStore, err := control.Open(startupCtx, dbMgr)
+	cancelStartup()
 	if err != nil {
-		log.Fatalf("Failed opening the control store at %s: %v. It holds the server's accounts, grants and schedules, "+
-			"so the server does not start without it; check the volume behind CONTROL_DB_PATH (CONTROL_DB_PATH=:memory: runs with a throwaway one, for tests)", controlDBPath, err)
+		log.Fatalf("Failed opening the control store (%s): %v. It holds the server's accounts, grants, projects, and schedules, "+
+			"so the server does not start without it.", dbal.ControlDatabaseName, err)
 	}
-	if controlPersistent {
-		log.Printf("SQLite control store ready at %s", controlDBPath)
-	} else {
-		log.Printf("Warning: CONTROL_DB_PATH=:memory:: the control store is held in memory, and every server account, grant and schedule is lost when the server stops")
-	}
+	log.Printf("Control store ready in database %s (%s)", dbal.ControlDatabaseName, engineType)
 	defer controlStore.Close()
 
 	// Session store: every signed-in client holds a bearer token bound to
@@ -399,11 +372,7 @@ func main() {
 			err := dbMgr.Ping(ctxInit)
 			cancelInit()
 			if err == nil {
-				if engineType == dbal.EngineSQLite {
-					log.Printf("SQLite data directory ready")
-				} else {
-					log.Printf("Database engine reachable through administrative database: %s", dbMgr.DefaultDatabase())
-				}
+				log.Printf("Database engine reachable through administrative database: %s", dbMgr.DefaultDatabase())
 				isStarted.Store(true)
 				return
 			}
@@ -467,11 +436,7 @@ func main() {
 	serverSchedulesCtx, stopServerSchedules := context.WithCancel(context.Background())
 	defer stopServerSchedules()
 	serverSchedulesDone := make(chan struct{})
-	switch {
-	case !controlPersistent:
-		close(serverSchedulesDone)
-		log.Println("Server schedules disabled: the control store is in memory, so schedules and their history would be lost at the next start")
-	case envBool("FILE4BASE_SERVER_SCHEDULER", true):
+	if envBool("FILE4BASE_SERVER_SCHEDULER", true) {
 		serverSchedules = &api.ScheduleOptions{
 			Context: serverSchedulesCtx, Stopped: serverSchedulesDone,
 			RunTimeout:  envDuration("FILE4BASE_SERVER_SCHEDULE_TIMEOUT", api.DefaultScheduleRunTimeout),
@@ -479,7 +444,7 @@ func main() {
 		}
 		log.Printf("Server schedules enabled (time zone %s; each run bounded to %s)",
 			api.TimeZoneName(time.Local), serverSchedules.RunTimeout)
-	default:
+	} else {
 		close(serverSchedulesDone)
 		log.Println("Server schedules disabled (FILE4BASE_SERVER_SCHEDULER=false): backup and maintenance schedules do not run in this process")
 	}

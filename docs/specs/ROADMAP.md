@@ -77,7 +77,7 @@
 ## Security & Multi-User Foundations (prerequisite for Phase 6)
 - [x] Session-based API authentication (`POST /api/v1/auth/login` bearer tokens, logout, session introspection).
 - [x] Per-session database binding (no server-wide active database).
-- [x] Embedded SQLite API control store (`internal/control`) persisting project ↔ database mappings, file options, page setup, and granular per-table (`can_create`, `can_edit`, `can_delete`, `can_modify_schema`) and per-layout access permissions.
+- [x] API control store (`internal/control`, backed by the protected `file4base_control` database on PostgreSQL or MariaDB) persisting project ↔ database mappings, file options, page setup, server accounts, grants, schedules, mail profiles, and granular per-table (`can_create`, `can_edit`, `can_delete`, `can_modify_schema`) and per-layout access permissions.
 - [x] Encrypted payload channel (`F4BE\x01` AES-256-GCM) between the File4Base Web Client / desktop client and the API server (`internal/crypto`), plus configurable API server connection URL in the login dialog (defaulting to `http://127.0.0.1:8080`).
 - [x] Server-side enforcement of roles (`owner`, `admin`, `user`) and per-layout / per-table permissions.
 - [x] Data API restricted to catalog tables and fields; system tables unreachable.

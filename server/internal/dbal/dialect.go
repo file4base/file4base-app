@@ -13,7 +13,6 @@ type EngineType string
 const (
 	EnginePostgres EngineType = "postgres"
 	EngineMariaDB  EngineType = "mariadb"
-	EngineSQLite   EngineType = "sqlite"
 )
 
 // DefaultEngine is the engine a server uses when DB_ENGINE is not set, and

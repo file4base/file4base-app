@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +16,6 @@ import (
 
 	"github.com/file4base/file4base-app/server/internal/api"
 	"github.com/file4base/file4base-app/server/internal/auth"
-	"github.com/file4base/file4base-app/server/internal/control"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/testdb"
 )
@@ -464,13 +462,10 @@ func TestLegacyCutover_RevocationAndPerRequestCheckEachHold(t *testing.T) {
 // console sign-in (503), so the cutover is never half done.
 func TestLegacyCutover_UnrecordableCutoverRefusesConsoleSignIn(t *testing.T) {
 	opsDB := uniqueDB("cutnorec")
-	path := filepath.Join(t.TempDir(), "control.db")
-	store, err := control.NewStore(path)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = store.Close() })
 	mgr, err := dbal.NewMultiDatabaseManager(testdb.Engine(), testdb.AdminDSN())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = mgr.Close() })
+	store := newTestControlStore(t, mgr)
 	sessions := auth.NewStore(time.Hour)
 	h := &apiHarness{t: t, mgr: mgr, sessions: sessions}
 	h.router = api.Mount(chi.NewRouter(), mgr, sessions, api.Options{
@@ -484,11 +479,15 @@ func TestLegacyCutover_UnrecordableCutoverRefusesConsoleSignIn(t *testing.T) {
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 
 	// The store still reads, but refuses the cutover row.
-	side, err := sql.Open("sqlite", path)
+	ctrlDrv, err := mgr.GetDriver(context.Background(), dbal.ControlDatabaseName)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = side.Close() })
-	_, err = side.Exec(`CREATE TRIGGER refuse_cutover BEFORE INSERT ON legacy_cutover BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`)
+	tbl := store.Prefix() + "legacy_cutover"
+	constraint := store.Prefix() + "refuse_cutover"
+	_, err = ctrlDrv.DB().Exec(`ALTER TABLE ` + tbl + ` ADD CONSTRAINT ` + constraint + ` CHECK (id <> 1)`)
 	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = ctrlDrv.DB().Exec(`ALTER TABLE ` + tbl + ` DROP CONSTRAINT ` + constraint)
+	})
 
 	code, res := h.consoleLogin("c.dupont", "dupont-pass-1")
 	assert.Equal(t, http.StatusServiceUnavailable, code, "%+v", res)
@@ -503,7 +502,7 @@ func TestLegacyCutover_UnrecordableCutoverRefusesConsoleSignIn(t *testing.T) {
 	assert.True(t, access.SuperOwner)
 
 	// Once the store records again, the sign-in completes the cutover.
-	_, err = side.Exec(`DROP TRIGGER refuse_cutover`)
+	_, err = ctrlDrv.DB().Exec(`ALTER TABLE ` + tbl + ` DROP CONSTRAINT ` + constraint)
 	require.NoError(t, err)
 	h.consoleToken("c.dupont", "dupont-pass-1")
 	cut, err = store.GetLegacyCutover(context.Background())

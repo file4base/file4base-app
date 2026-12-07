@@ -76,8 +76,8 @@ server address in the connection dialog and allow the development origin on
 the API, e.g. `CORS_ALLOWED_ORIGINS=http://localhost:5000` with
 `flutter run -d chrome --web-port 5000`.
 
-`scripts/tests/compose_defaults_test.sh` checks that all three engine modes
-(`postgres`, `mariadb`, `sqlite`) keep their secure defaults: no default
+`scripts/tests/compose_defaults_test.sh` checks that both engine modes
+(`postgres`, `mariadb`) keep their secure defaults: no default
 password, no published database port, no CORS and no public database creation
 unless `.env` sets them.
 

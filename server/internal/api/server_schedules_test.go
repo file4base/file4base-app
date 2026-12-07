@@ -84,10 +84,7 @@ type scheduleHarness struct {
 func newScheduleHarness(t *testing.T, store *control.Store, start time.Time, tune ...func(*api.Options)) *scheduleHarness {
 	t.Helper()
 	if store == nil {
-		var err error
-		store, err = control.NewStore(":memory:")
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = store.Close() })
+		store = newTestControlStore(t)
 	}
 	clock := &fakeClock{t: start}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -236,9 +233,7 @@ func TestSchedules_BackUpOnTimeAndKeepTheirCopies(t *testing.T) {
 // The occurrence a server was down for is recorded as skipped, not run when
 // it starts again; the run it stopped during is recorded as failed.
 func TestSchedules_WhatTheServerWasDownForIsSkipped(t *testing.T) {
-	store, err := control.NewStore(":memory:")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = store.Close() })
+	store := newTestControlStore(t)
 	ctx := context.Background()
 	now := time.Date(2026, 11, 30, 8, 0, 0, 0, time.UTC)
 	missed := time.Date(2026, 11, 28, 1, 0, 0, 0, time.UTC) // two days ago
@@ -246,7 +241,7 @@ func TestSchedules_WhatTheServerWasDownForIsSkipped(t *testing.T) {
 		ID: "weekend", Name: "Nightly", Type: control.ScheduleBackup, Databases: []string{"f4b_not_there"},
 		Cron: "0 2 * * *", Keep: 7, Enabled: true, NextRunAt: &missed,
 	}))
-	_, err = store.StartScheduleRun(ctx, control.ScheduleRun{ScheduleID: "weekend", Trigger: "schedule", StartedAt: missed.Add(-24 * time.Hour)})
+	_, err := store.StartScheduleRun(ctx, control.ScheduleRun{ScheduleID: "weekend", Trigger: "schedule", StartedAt: missed.Add(-24 * time.Hour)})
 	require.NoError(t, err)
 
 	h := newScheduleHarness(t, store, now)

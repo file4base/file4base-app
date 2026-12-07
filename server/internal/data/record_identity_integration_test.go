@@ -284,36 +284,6 @@ func TestRecordIdentity_CountWithoutRecordIDs(t *testing.T) {
 	tb := newIdentityTable(t, ctx, a, "visits")
 	id := tb.insert(t, ctx, "first")
 	dialect := a.driver.Dialect()
-	// A table lacks one of its two columns. On SQLite the record ID is the
-	// rowid, which a table cannot lose, so the column that can be missing
-	// there is the modification count: writes are not counted, a check that
-	// cannot be made is refused, and the upgrade gives every record a count
-	// of none.
-	if dialect.Engine() == dbal.EngineSQLite {
-		_, err := a.driver.DB().ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s",
-			dialect.QuoteIdentifier("visits"), dialect.QuoteIdentifier(dbal.ModCountColumn)))
-		require.NoError(t, err)
-		data.ForgetCreationOrder(a.driver.DB())
-
-		tb.update(t, ctx, id, map[string]interface{}{"label": "second", "code": "C-1"})
-		source := &dataio.Table{Columns: []string{"code", "label", "required"}, Rows: [][]string{{"C-1", "third", "yes"}}}
-		_, err = tb.svc.ImportRecords(ctx, tb.name, source, data.ImportOptions{Action: data.ImportUpdateMatching,
-			MatchFields: []string{"code"},
-			Mappings:    []data.ImportMapping{{Column: 0, Field: "code"}, {Column: 1, Field: "label"}, {Column: 2, Field: "required"}}})
-		require.NoError(t, err)
-		_, err = tb.svc.RecalculateTable(ctx, tb.name)
-		require.NoError(t, err)
-		has, err := data.HasModCount(ctx, a.driver, "visits")
-		require.NoError(t, err)
-		require.False(t, has)
-		_, err = tb.svc.UpdateRowIfModID(ctx, tb.name, id, 0, map[string]interface{}{"label": "fourth"})
-		assert.ErrorIs(t, err, data.ErrModCountUnavailable, "a condition that cannot be checked is not taken as met")
-
-		require.NoError(t, a.schema.EnsureSystemTables(ctx))
-		assert.Equal(t, int64(0), tb.identity(t, ctx, id).ModID, "the upgrade gives the record a count of none")
-		tb.insert(t, ctx, "another")
-		return
-	}
 
 	// A table given its modification count but not yet its record IDs (an
 	// upgrade that could only add the one) is written, and counted, as any.

@@ -69,8 +69,7 @@ func IsRecordIDConflict(err error) bool {
 	if errors.As(err, &pg) {
 		return pg.Code == "23505" && strings.Contains(pg.ConstraintName, CreationOrderColumn)
 	}
-	// SQLite: "UNIQUE constraint failed: table.f4b$creation_order".
-	return strings.Contains(err.Error(), "UNIQUE constraint failed") && strings.Contains(err.Error(), "."+CreationOrderColumn)
+	return false
 }
 
 // RecordIDsTable is, on MariaDB, the allocator of each user table's record

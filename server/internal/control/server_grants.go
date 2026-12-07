@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/file4base/file4base-app/server/internal/dbal"
 )
 
 // Grants give one principal access to one database, or to all of them ("*"),
@@ -231,7 +233,7 @@ func Resolve(named, all *Grant) Access {
 const grantColumns = `principal_type, principal_id, database_name, level, path_client, can_export, can_import, design`
 
 func scanGrants(ctx context.Context, q queryer, where string, args ...any) ([]Grant, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+grantColumns+` FROM server_grants `+where, args...)
+	rows, err := q.queryRows(ctx, `SELECT `+grantColumns+` FROM server_grants `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -255,14 +257,17 @@ func (s *Store) ListAccountGrants(ctx context.Context, accountID string) ([]Gran
 	if _, err := s.GetServerAccount(ctx, accountID); err != nil {
 		return nil, err
 	}
-	return scanGrants(ctx, s.db, `WHERE principal_type = ? AND principal_id = ?
-		ORDER BY (database_name <> '*'), database_name`, PrincipalAccount, accountID)
+	return scanGrants(ctx, s, `WHERE principal_type = ? AND principal_id = ?
+		ORDER BY CASE WHEN database_name = '*' THEN 0 ELSE 1 END, database_name`, PrincipalAccount, accountID)
 }
 
 // ListAllAccountGrants returns every account grant, for the overview and the
 // "who can reach" reads: a few accounts by a few dozen databases.
 func (s *Store) ListAllAccountGrants(ctx context.Context) ([]Grant, error) {
-	return scanGrants(ctx, s.db, `WHERE principal_type = ? ORDER BY principal_id, (database_name <> '*'), database_name`, PrincipalAccount)
+	if s == nil || s.db == nil {
+		return nil, errors.New("no control store")
+	}
+	return scanGrants(ctx, s, `WHERE principal_type = ? ORDER BY principal_id, CASE WHEN database_name = '*' THEN 0 ELSE 1 END, database_name`, PrincipalAccount)
 }
 
 // accountGrantsFor reads the grant of an account for database and its "*" grant.
@@ -288,7 +293,7 @@ func (s *Store) EffectiveAccess(ctx context.Context, accountID, database string)
 	if _, err := s.GetServerAccount(ctx, accountID); err != nil {
 		return Access{}, nil, err
 	}
-	named, all, err := accountGrantsFor(ctx, s.db, accountID, strings.TrimSpace(database))
+	named, all, err := accountGrantsFor(ctx, s, accountID, strings.TrimSpace(database))
 	if err != nil {
 		return Access{}, nil, err
 	}
@@ -331,14 +336,14 @@ func (e *GrantChangeError) Unwrap() error { return e.Err }
 // signs it out everywhere (spec 2.5). Deleting a grant that does not exist is
 // a no-op here.
 func (s *Store) ApplyGrantChanges(ctx context.Context, changes []GrantChange) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error {
+	return s.inTx(ctx, func(tx *controlTx) error {
 		return applyGrantChanges(ctx, tx, changes, false)
 	})
 }
 
 // PutAccountGrant stores one grant of an account.
 func (s *Store) PutAccountGrant(ctx context.Context, accountID string, ifRevision int64, g Grant) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error {
+	return s.inTx(ctx, func(tx *controlTx) error {
 		return unwrapSingle(applyGrantChanges(ctx, tx, []GrantChange{{
 			Principal: Principal{Type: PrincipalAccount, ID: accountID}, Database: g.Database, Grant: &g, Revision: ifRevision,
 		}}, false))
@@ -348,7 +353,7 @@ func (s *Store) PutAccountGrant(ctx context.Context, accountID string, ifRevisio
 // DeleteAccountGrant deletes one grant of an account. Deleting a named grant
 // falls back to "*". A missing grant answers ErrGrantNotFound.
 func (s *Store) DeleteAccountGrant(ctx context.Context, accountID string, ifRevision int64, database string) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error {
+	return s.inTx(ctx, func(tx *controlTx) error {
 		return unwrapSingle(applyGrantChanges(ctx, tx, []GrantChange{{
 			Principal: Principal{Type: PrincipalAccount, ID: accountID}, Database: database, Revision: ifRevision,
 		}}, true))
@@ -366,7 +371,7 @@ func unwrapSingle(err error) error {
 // ReplaceAccountGrants replaces an account's whole grant set atomically (the
 // account page's Save).
 func (s *Store) ReplaceAccountGrants(ctx context.Context, accountID string, ifRevision int64, grants []Grant) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error {
+	return s.inTx(ctx, func(tx *controlTx) error {
 		if _, err := lockedServerAccount(ctx, tx, accountID, ifRevision); err != nil {
 			return err
 		}
@@ -387,7 +392,7 @@ func (s *Store) ReplaceAccountGrants(ctx context.Context, accountID string, ifRe
 				return &GrantChangeError{Index: i, Err: err}
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM server_grants WHERE principal_type = ? AND principal_id = ?`,
+		if _, err := tx.exec(ctx, `DELETE FROM server_grants WHERE principal_type = ? AND principal_id = ?`,
 			PrincipalAccount, accountID); err != nil {
 			return err
 		}
@@ -416,7 +421,7 @@ func checkGrantPrincipal(p Principal, accountID string) error {
 	return nil
 }
 
-func applyGrantChanges(ctx context.Context, tx *sql.Tx, changes []GrantChange, missingIsError bool) error {
+func applyGrantChanges(ctx context.Context, tx *controlTx, changes []GrantChange, missingIsError bool) error {
 	type key struct{ principal, database string }
 	seen := map[key]bool{}
 	checked := map[string]*ServerAccount{}
@@ -451,7 +456,7 @@ func applyGrantChanges(ctx context.Context, tx *sql.Tx, changes []GrantChange, m
 			return fail(ErrRevisionMismatch)
 		}
 		if ch.Grant == nil {
-			res, err := tx.ExecContext(ctx,
+			res, err := tx.exec(ctx,
 				`DELETE FROM server_grants WHERE principal_type = ? AND principal_id = ? AND database_name = ?`,
 				ch.Principal.Type, ch.Principal.ID, ch.Database)
 			if err != nil {
@@ -496,7 +501,7 @@ func checkGrantDatabase(ctx context.Context, q queryer, database string) error {
 		return nil
 	}
 	var n int
-	if err := q.QueryRowContext(ctx, `SELECT COUNT(1) FROM projects WHERE database_name = ?`, database).Scan(&n); err != nil {
+	if err := q.queryRow(ctx, `SELECT COUNT(1) FROM projects WHERE database_name = ?`, database).Scan(&n); err != nil {
 		return err
 	}
 	if n == 0 {
@@ -505,12 +510,20 @@ func checkGrantDatabase(ctx context.Context, q queryer, database string) error {
 	return nil
 }
 
-func writeGrant(ctx context.Context, tx *sql.Tx, g Grant) error {
-	_, err := tx.ExecContext(ctx, `
-		INSERT INTO server_grants (`+grantColumns+`, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+func writeGrant(ctx context.Context, tx *controlTx, g Grant) error {
+	q := `
+		INSERT INTO server_grants (` + grantColumns + `, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (principal_type, principal_id, database_name) DO UPDATE SET
 			level = excluded.level, path_client = excluded.path_client, can_export = excluded.can_export,
-			can_import = excluded.can_import, design = excluded.design, updated_at = excluded.updated_at`,
+			can_import = excluded.can_import, design = excluded.design, updated_at = excluded.updated_at`
+	if tx.store.engine == dbal.EngineMariaDB {
+		q = `
+		INSERT INTO server_grants (` + grantColumns + `, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON DUPLICATE KEY UPDATE
+			level = VALUES(level), path_client = VALUES(path_client), can_export = VALUES(can_export),
+			can_import = VALUES(can_import), design = VALUES(design), updated_at = VALUES(updated_at)`
+	}
+	_, err := tx.exec(ctx, q,
 		g.Principal.Type, g.Principal.ID, g.Database, g.Level, boolToInt(g.Paths.Client),
 		boolToInt(g.Export), boolToInt(g.Import), boolToInt(g.Design), serverAccountNowText())
 	return err
@@ -523,19 +536,22 @@ func writeGrant(ctx context.Context, tx *sql.Tx, g Grant) error {
 // compared exactly, as the rest of the server compares it. A failed read is
 // an error, never false.
 func (s *Store) ServerAccountReaches(ctx context.Context, name, database string) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, errors.New("no control store")
+	}
 	_, key, err := normalizeServerAccountName(name)
 	if err != nil {
 		return false, nil
 	}
 	var id string
-	err = s.db.QueryRowContext(ctx, `SELECT id FROM server_accounts WHERE name_key = ?`, key).Scan(&id)
+	err = s.queryRow(ctx, `SELECT id FROM server_accounts WHERE name_key = ?`, key).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	named, all, err := accountGrantsFor(ctx, s.db, id, database)
+	named, all, err := accountGrantsFor(ctx, s, id, database)
 	if err != nil {
 		return false, err
 	}
@@ -557,12 +573,15 @@ type SessionAccess struct {
 // grant there no longer opens a client session (level none or no client
 // path), so such a session stops working on its next request.
 func (s *Store) ServerAccountSession(ctx context.Context, accountID, database string) (SessionAccess, error) {
+	if s == nil || s.db == nil {
+		return SessionAccess{}, errors.New("no control store")
+	}
 	if accountID == "" {
 		return SessionAccess{}, ErrServerAccountNotFound
 	}
 	var active int
 	var revision int64
-	err := s.db.QueryRowContext(ctx,
+	err := s.queryRow(ctx,
 		`SELECT is_active, revision FROM server_accounts WHERE id = ?`, accountID).Scan(&active, &revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SessionAccess{}, ErrServerAccountNotFound
@@ -573,7 +592,7 @@ func (s *Store) ServerAccountSession(ctx context.Context, accountID, database st
 	if active == 0 {
 		return SessionAccess{}, ErrServerAccountNotFound
 	}
-	named, all, err := accountGrantsFor(ctx, s.db, accountID, database)
+	named, all, err := accountGrantsFor(ctx, s, accountID, database)
 	if err != nil {
 		return SessionAccess{}, err
 	}
@@ -582,7 +601,7 @@ func (s *Store) ServerAccountSession(ctx context.Context, accountID, database st
 		return SessionAccess{}, ErrServerAccountNotFound
 	}
 	var admin int
-	if err := s.db.QueryRowContext(ctx,
+	if err := s.queryRow(ctx,
 		`SELECT COUNT(1) FROM server_account_roles WHERE account_id = ? AND role = ?`,
 		accountID, RoleAdministerServer).Scan(&admin); err != nil {
 		return SessionAccess{}, err
@@ -593,13 +612,13 @@ func (s *Store) ServerAccountSession(ctx context.Context, accountID, database st
 // removeDatabaseGrants deletes the named grants of a database and raises the
 // revision of each principal that held one, which ends their sessions there
 // (spec 2.6). "*" grants are kept: they cover databases created later.
-func removeDatabaseGrants(ctx context.Context, tx *sql.Tx, dbName string) error {
+func removeDatabaseGrants(ctx context.Context, tx *controlTx, dbName string) error {
 	for _, q := range []string{
 		`UPDATE server_accounts SET revision = revision + 1
 			WHERE id IN (SELECT principal_id FROM server_grants WHERE principal_type = 'account' AND database_name = ?)`,
 		`DELETE FROM server_grants WHERE database_name = ? AND database_name <> '*'`,
 	} {
-		if _, err := tx.ExecContext(ctx, q, dbName); err != nil {
+		if _, err := tx.exec(ctx, q, dbName); err != nil {
 			return err
 		}
 	}
@@ -618,5 +637,5 @@ func (s *Store) RemoveDatabaseGrants(ctx context.Context, databaseName string) e
 	if name == AllDatabases {
 		return nil
 	}
-	return s.inTx(ctx, func(tx *sql.Tx) error { return removeDatabaseGrants(ctx, tx, name) })
+	return s.inTx(ctx, func(tx *controlTx) error { return removeDatabaseGrants(ctx, tx, name) })
 }

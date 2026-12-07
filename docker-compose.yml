@@ -3,7 +3,6 @@
 # Select the database engine with DB_ENGINE in `.env` or the environment:
 #   - postgres (default): PostgreSQL 16 (requires POSTGRES_PASSWORD in `.env`)
 #   - mariadb: MariaDB 11 (requires MARIADB_PASSWORD and MARIADB_ROOT_PASSWORD in `.env`)
-#   - sqlite: embedded SQLite (no external database container)
 #
 # Settings come from `.env` next to this file (see `.env.example`).
 # Database containers are never published outside file4base-net; only the API

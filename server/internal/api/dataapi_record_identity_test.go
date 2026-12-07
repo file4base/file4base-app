@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/file4base/file4base-app/server/internal/api"
-	"github.com/file4base/file4base-app/server/internal/control"
 	"github.com/file4base/file4base-app/server/internal/data"
 	"github.com/file4base/file4base-app/server/internal/fmdapi"
 )
@@ -22,9 +21,7 @@ import (
 // for its records, and none of them modified (#208): every recordId and
 // modId a read fixture recorded is the migrated record's.
 func TestDataAPIReference_KeepsRecordIdentities(t *testing.T) {
-	store, err := control.NewStore(":memory:")
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, store.Close()) })
+	store := newTestControlStore(t)
 	h := newAPIHarness(t, api.Options{
 		AllowPublicDatabaseCreation: true,
 		ControlStore:                store,

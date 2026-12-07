@@ -356,13 +356,7 @@ func TestCreationOrder_ColumnAddedElsewhereIsNoticed(t *testing.T) {
 	ctx, a, _ := twoSolutions(t, "xelsewhere", "xelsewhere_unused")
 	a.table(t, ctx, "later", [2]string{"label", "TEXT"})
 	dialect := a.driver.Dialect()
-	// On SQLite the creation order is the rowid, which a table can neither
-	// lose nor gain, so the column that comes and goes there is the
-	// modification count.
 	column, lookup, addSQL := dbal.CreationOrderColumn, data.HasCreationOrder, dbal.AddCreationOrderSQL
-	if dialect.Engine() == dbal.EngineSQLite {
-		column, lookup, addSQL = dbal.ModCountColumn, data.HasModCount, dbal.AddModCountSQL
-	}
 	_, err := a.driver.DB().ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s",
 		dialect.QuoteIdentifier("later"), dialect.QuoteIdentifier(column)))
 	require.NoError(t, err)
@@ -390,12 +384,7 @@ func TestCreationOrder_ExistingTableIsUpgraded(t *testing.T) {
 	ctx, a, _ := twoSolutions(t, "xupgrade", "xupgrade_unused")
 	a.table(t, ctx, "older", [2]string{"label", "TEXT"})
 	dialect := a.driver.Dialect()
-	// On SQLite the column that can be missing is the modification count (the
-	// creation order is the rowid); the records are then counted as none.
 	column, lookup := dbal.CreationOrderColumn, data.HasCreationOrder
-	if dialect.Engine() == dbal.EngineSQLite {
-		column, lookup = dbal.ModCountColumn, data.HasModCount
-	}
 	_, err := a.driver.DB().ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s",
 		dialect.QuoteIdentifier("older"), dialect.QuoteIdentifier(column)))
 	require.NoError(t, err)
@@ -434,11 +423,6 @@ func TestCreationOrder_ExistingTableIsUpgraded(t *testing.T) {
 	has, err = lookup(ctx, a.driver, "older")
 	require.NoError(t, err)
 	require.True(t, has)
-	if dialect.Engine() == dbal.EngineSQLite {
-		var counted int64
-		require.NoError(t, a.driver.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM "older" WHERE "f4b$mod_count" <> 0`).Scan(&counted))
-		assert.Zero(t, counted, "an upgrade gives every record a count of none")
-	}
 	require.NoError(t, a.schema.EnsureSystemTables(ctx), "an upgraded catalog is only read")
 
 	newest, err := svc.InsertRow(ctx, "older", map[string]interface{}{"label": "newest"})

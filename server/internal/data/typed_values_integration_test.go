@@ -60,7 +60,7 @@ func TestNumbersAndBooleansAreFoundByValue(t *testing.T) {
 	}
 	require.Equal(t, "big,tiny", find("amount", ">", "0"))
 	require.Equal(t, "tiny,zero", find("amount", "<=", "0.000001"))
-	if testdb.Engine() != dbal.EngineMariaDB { // MariaDB's TINYINT reads "1" (docs/specs/sqlite_engine.md)
+	if testdb.Engine() != dbal.EngineMariaDB { // MariaDB's TINYINT reads "1"
 		require.Equal(t, "tiny", find("active", "==", "true"))
 		require.Equal(t, "zero", find("active", "==", "false"))
 	}

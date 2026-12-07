@@ -46,8 +46,6 @@ func TestEngineDumpFor_MariaDBKeepsThePasswordOutOfTheArguments(t *testing.T) {
 func TestEngineDumpFor_RefusesWhatIsNotAServer(t *testing.T) {
 	_, err := dbal.EngineDumpFor(dbal.EnginePostgres, "postgres:///postgres")
 	assert.ErrorContains(t, err, "the host of the server")
-	_, err = dbal.EngineDumpFor(dbal.EngineSQLite, "./data/solutions")
-	assert.ErrorContains(t, err, "one file per solution")
 	_, err = dbal.EngineDumpFor(dbal.EngineMariaDB, "not a dsn")
 	assert.Error(t, err)
 }
@@ -67,9 +65,6 @@ func TestWriteEngineDump_RefusesAnExistingFile(t *testing.T) {
 // It needs the engine's tool on the PATH; without it the test is skipped.
 func TestWriteEngineDump_WritesACompleteDumpOfTheTestServer(t *testing.T) {
 	engine := testdb.Engine()
-	if engine == dbal.EngineSQLite {
-		t.Skip("SQLite has no server to dump")
-	}
 	dsn := testdb.AdminDSN()
 	d, err := dbal.EngineDumpFor(engine, dsn)
 	require.NoError(t, err)

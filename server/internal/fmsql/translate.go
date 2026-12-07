@@ -70,12 +70,9 @@ type bound struct {
 }
 
 type translator struct {
-	src string
-	d   dbal.Dialect
-	pg  bool
-	// sqlite is set on SQLite, which takes MariaDB's shape of the query but
-	// its own types, text collation and operators.
-	sqlite bool
+	src    string
+	d      dbal.Dialect
+	pg     bool
 	args   []Value
 	params []param
 	// kinds keeps the kind of each expression once found: finding the kind
@@ -99,8 +96,6 @@ func Translate(stmt *Select, catalog Catalog, d dbal.Dialect, args []Value, opts
 	case dbal.EnginePostgres:
 		t.pg = true
 	case dbal.EngineMariaDB:
-	case dbal.EngineSQLite:
-		t.sqlite = true
 	default:
 		return nil, t.fail(0, codeSyntax, "ExecuteSQL does not run on the %s engine.", d.Engine())
 	}
@@ -958,18 +953,6 @@ func (t *translator) emit(e Expr, want Kind, how int) (string, error) {
 			return "", err
 		}
 		pattern, _ := convert(t.constant(x.Pattern), KindText)
-		if t.sqlite {
-			// SQLite's LIKE folds ASCII case unless the connection turns that
-			// off; GLOB is case-sensitive on every build, so it is used.
-			op := " GLOB "
-			if x.Negated {
-				op = " NOT GLOB "
-			}
-			if pattern.Kind != KindNull {
-				pattern.Text = globPattern(pattern.Text)
-			}
-			return "(" + s + op + t.bind(pattern) + ")", nil
-		}
 		if pattern.Kind != KindNull {
 			// Only % and _ are wildcards: the escape character is doubled.
 			pattern.Text = strings.ReplaceAll(pattern.Text, "!", "!!")
@@ -1086,9 +1069,6 @@ func (t *translator) binary(x *Binary, how int) (string, error) {
 		if t.pg {
 			return t.collate("NULLIF("+l+" || "+r+", '')", how), nil
 		}
-		if t.sqlite {
-			return "NULLIF(" + l + " || " + r + ", '')", nil
-		}
 		return "NULLIF(CONCAT(" + l + ", " + r + "), '')", nil
 	}
 	if x.Op == "/" {
@@ -1096,9 +1076,6 @@ func (t *translator) binary(x *Binary, how int) (string, error) {
 		// divide two whole numbers, as two counts, to a whole number.
 		if t.pg {
 			l = "CAST(" + l + " AS NUMERIC)"
-		} else if t.sqlite {
-			// SQLite divides two integers as an integer.
-			l = "CAST(" + l + " AS REAL)"
 		}
 		return "(" + l + " / NULLIF(" + r + ", 0))", nil
 	}
@@ -1147,10 +1124,6 @@ func (t *translator) call(c *Call, how int) (string, error) {
 		}
 	}
 	name := fn.sql
-	if t.sqlite && name == "CHAR_LENGTH" {
-		// SQLite counts characters with LENGTH and has no CHAR_LENGTH.
-		name = "LENGTH"
-	}
 	return t.collateKind(name+"("+strings.Join(args, ", ")+")", kind, how), nil
 }
 
@@ -1181,16 +1154,11 @@ func (t *translator) bind(v Value) string {
 	switch base(v.Kind) {
 	case KindNumber:
 		typ = "NUMERIC"
-		if !t.pg && !t.sqlite {
+		if !t.pg {
 			typ = "DECIMAL(65, 30)"
 		}
 	case KindDate:
 		typ = "DATE"
-		if t.sqlite {
-			// A DATE cast has SQLite's numeric affinity, which reads
-			// '2026-01-05' as 2026; the value is text, as it is stored.
-			typ = "TEXT"
-		}
 	case KindTimestamp:
 		at, _ := time.Parse(timestampLayout, v.Text)
 		at = at.UTC()
@@ -1199,12 +1167,9 @@ func (t *translator) bind(v Value) string {
 		if !t.pg {
 			typ = "DATETIME(6)"
 		}
-		if t.sqlite {
-			typ = "TEXT"
-		}
 	default:
 		typ = "TEXT"
-		if !t.pg && !t.sqlite {
+		if !t.pg {
 			typ = "CHAR CHARACTER SET utf8mb4"
 		}
 	}
@@ -1220,13 +1185,8 @@ func (t *translator) bind(v Value) string {
 // PostgreSQL's "C" does: utf8mb4_bin would ignore them.
 const mariaCollation = "utf8mb4_nopad_bin"
 
-// textCollation is the collation a text compares with on MariaDB and SQLite.
-// SQLite's BINARY is by code point and keeps trailing spaces, as
-// mariaCollation does.
+// textCollation is the collation a text compares with on MariaDB.
 func (t *translator) textCollation() string {
-	if t.sqlite {
-		return " COLLATE BINARY"
-	}
 	return " COLLATE " + mariaCollation
 }
 
@@ -1269,24 +1229,4 @@ func (t *translator) placeholders(statement string) (string, []any) {
 		sb.WriteString(t.d.Placeholder(len(args)))
 	}
 	return sb.String(), args
-}
-
-// globPattern writes a LIKE pattern with GLOB's wildcards. % is any run of
-// characters and _ is one character; the characters GLOB reads as wildcards
-// (* ? [) are matched as themselves.
-func globPattern(like string) string {
-	var b strings.Builder
-	for _, r := range like {
-		switch r {
-		case '%':
-			b.WriteByte('*')
-		case '_':
-			b.WriteByte('?')
-		case '*', '?', '[':
-			b.WriteString("[" + string(r) + "]")
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
 }
