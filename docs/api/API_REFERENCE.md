@@ -146,7 +146,7 @@ Permissions are granted per layout (`read_write`, `read_only`, `none`), while th
 | `FILE4BASE_UNSTORED_FIND_MAX_BYTES` | `16MiB` | Most bytes of computed values bound to one statement; on MariaDB, at most seven eighths of the server's `max_allowed_packet`. |
 | `FILE4BASE_SERVER_SCHEDULER` | `true` | Whether this server process may run the server schedules: backups and maintenance (`/api/v1/server/schedules`, `#188`). They are kept in the control store and run one at a time by one goroutine of the one process holding the scheduler lease in it; another process over the same store runs none, and takes over once the lease lapses (2 minutes without renewal). Set it to `false` on a process that should never run them; their times are read in the time zone of `TZ`. A restore is held off by a backup or maintenance of its solution only in the process running them: with several processes, restore through that one. |
 | `FILE4BASE_SERVER_SCHEDULE_TIMEOUT` | `6h` | The longest a server schedule's run may take: a run still going then is stopped and recorded as `failed`, so a run that hangs never holds the other schedules back for longer. A run that ignores being stopped for the life of the lease more lets the lease lapse: the schedules then show as not running (`scheduler_running: false`), and another process can take them over. |
-| `FILE4BASE_SERVER_SCHEDULE_LOCK_TIMEOUT` | `1m` | How long a scheduled maintenance waits for a lock on a table before it fails, rather than wait as long as the lock is held: PostgreSQL's `lock_timeout`, MariaDB's `lock_wait_timeout` (whole seconds), set on the maintenance's own connection only. |
+| `FILE4BASE_SERVER_SCHEDULE_LOCK_TIMEOUT` | `1m` | How long a scheduled maintenance waits for a lock on a table before it fails, rather than wait as long as the lock is held: PostgreSQL's `lock_timeout`, MariaDB's `lock_wait_timeout` (whole seconds), set on the maintenance's own connection only; on SQLite, how long its `PRAGMA optimize` may take, which it spends waiting for the writer lock. |
 | `FILE4BASE_TRANSFER_SCHEDULER` | `true` | Whether this server process runs due transfer schedules (§ 19). Several processes over the same databases may all leave it on: each occurrence is claimed once. Set it to `false` on a process that should only serve requests. |
 
 ---
@@ -1263,6 +1263,8 @@ Records come back in the order they were created when nothing sorts them, and a 
 ]
 ```
 
+The body stays the bare array. The `X-More-Records` header says whether related records go on past this page: `true` or `false`, exact, as the server reads one record past the page to tell (#206).
+
 ---
 
 ### `POST /api/v1/data/{table}/{id}/related`
@@ -1295,8 +1297,10 @@ The related records of several records of `{table}` in one request: what a list 
 #### Response `200 OK`
 Every record asked for has an entry, empty when nothing is related to it or it does not exist:
 ```json
-{ "records": { "co-1": [{"id": "cu-1", "last_name": "Soto"}], "co-2": [] } }
+{ "records": { "co-1": [{"id": "cu-1", "last_name": "Soto"}], "co-2": [] },
+  "more": { "co-1": true, "co-2": false } }
 ```
+`more` says, for each record, whether its related records go on past its page (`limit`, `offset`), exactly as `X-More-Records` does for the single read; a record with nothing related is `false` (#206).
 
 The related side may be an occurrence of another solution's table (§ 18): its records are then read there, as the account the session holds in that solution, and never by a query joining the two databases. Creating a related record there answers `424`.
 
@@ -2565,8 +2569,8 @@ Powers the top-level **Server Tools** administration console (`ServerToolsDialog
 | `DELETE /api/v1/server/schedules/{id}` | server administrator | Deletes a schedule and its history; the backups it made are kept, and a run now waiting for it is dropped. `204 No Content`; `409` while it is running, in any process. |
 | `GET /api/v1/server/audit-logs` | server administrator | Lists security and administrative audit events. |
 | `DELETE /api/v1/server/audit-logs` | server administrator | Rotates/clears the audit log buffer and records a new audit entry. |
-| `GET /api/v1/server/maintenance` | admin / owner (own database) | Lists user tables, column counts, live row counts, and catalog health for the target database. |
-| `POST /api/v1/server/maintenance/optimize` | admin / owner (own database) | `operation` `vacuum_analyze` (default) or `analyze`: refreshes the planner statistics, with `VACUUM ANALYZE` or `ANALYZE` on PostgreSQL and `ANALYZE TABLE` of every table on MariaDB (which has no `VACUUM`; `OPTIMIZE TABLE` rebuilds tables and is not run). Returns the duration; a failure is `500` (*Maintenance Failed*), no longer reported as done. Another operation is `400`. |
+| `GET /api/v1/server/maintenance` | admin / owner (own database) | Lists user tables, column counts, live row counts, and catalog health for the target database. On SQLite it also carries `sqlite`: `version`, `version_qualified`, `journal_mode`, `synchronous`, `busy_timeout_ms`, `writer_wait_ms`, `foreign_keys`, `journal_size_limit`, `filesystem`, `filesystem_refused` and `problems` (each setting that differs from the connection contract, see `docs/specs/sqlite_engine.md`). |
+| `POST /api/v1/server/maintenance/optimize` | admin / owner (own database) | `operation` `vacuum_analyze` (default) or `analyze`: refreshes the planner statistics, with `VACUUM ANALYZE` or `ANALYZE` on PostgreSQL, `ANALYZE TABLE` of every table on MariaDB (which has no `VACUUM`; `OPTIMIZE TABLE` rebuilds tables and is not run), and `PRAGMA optimize` on SQLite for either operation (`VACUUM` would rewrite the whole file while holding the writer lock). Returns the duration; a failure is `500` (*Maintenance Failed*), no longer reported as done. Another operation is `400`. |
 | `GET /api/v1/server/notifications` | server administrator | Returns SMTP and Webhook alert settings and subscribed `alert_events`. |
 | `PUT /api/v1/server/notifications` | server administrator | Saves SMTP and Webhook alert settings and subscribed `alert_events`. |
 | `POST /api/v1/server/notifications/test` | server administrator | Dispatches a test alert notification and records an audit event. |

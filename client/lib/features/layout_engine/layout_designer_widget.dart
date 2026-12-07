@@ -467,6 +467,19 @@ class LayoutDesignerWidgetState extends State<LayoutDesignerWidget> {
         tablesById: _tablesById,
       );
 
+  /// What a portal may show (#194): the occurrences one relationship away, and
+  /// those several away along the path a portal follows.
+  List<RelatedTarget> get _portalTargets => [
+        ..._relatedTargets,
+        if (widget.externalOccurrence == null)
+          ...reachablePaths(
+            fromOccurrence: _layout.tableOccurrence,
+            relationships: _relationships,
+            occurrencesById: _occurrences,
+            tablesById: _tablesById,
+          ),
+      ];
+
   /// The occurrence a related binding names, or null when it is not a related
   /// binding or the relationship it followed is gone. A relationship joining
   /// an occurrence to itself is read at the end [side] names, the right one
@@ -5431,11 +5444,18 @@ class LayoutDesignerWidgetState extends State<LayoutDesignerWidget> {
     // A relationship joining an occurrence to itself is listed once: which of
     // its ends the rows show is chosen below.
     final targets = [
-      for (final t in _relatedTargets)
+      for (final t in _portalTargets)
         if (t.requestSide == null || t.side == RelationshipSide.right) t,
     ];
-    String keyOf(RelatedTarget t) => '${t.relationship.id}|${t.occurrence.id}';
-    final target = _targetOf(config.relationshipId, config.occurrence, side: config.relationshipSide);
+    String keyOf(RelatedTarget t) => t.isAlongPath
+        ? 'path|${t.path.join('\u0000')}'
+        : '${t.relationship.id}|${t.occurrence.id}';
+    // A portal along a path is shown by the target whose path it follows.
+    final alongTarget = config.isAlongPath
+        ? targets.where((t) => t.isAlongPath && t.path.join('\u0000') == config.occurrencePath.join('\u0000'))
+            .firstOrNull
+        : null;
+    final target = _targetOf(config.relationshipId, config.occurrence, side: config.relationshipSide) ?? alongTarget;
     // A portal along a path keeps it until another occurrence is picked.
     final dangling = config.isBound && !config.isAlongPath && target == null;
 
@@ -5458,8 +5478,12 @@ class LayoutDesignerWidgetState extends State<LayoutDesignerWidget> {
           for (final t in targets)
             DropdownMenuItem(
               value: keyOf(t),
-              child: Text('${t.occurrence.name}  ·  through "${t.relationship.name}"',
-                  style: const TextStyle(fontSize: 11), overflow: TextOverflow.ellipsis),
+              child: Text(
+                  t.isAlongPath
+                      ? '${t.occurrence.name}  ·  via ${t.path.join(' → ')}'
+                      : '${t.occurrence.name}  ·  through "${t.relationship.name}"',
+                  style: const TextStyle(fontSize: 11),
+                  overflow: TextOverflow.ellipsis),
             ),
         ],
         onChanged: (key) {
@@ -5468,6 +5492,15 @@ class LayoutDesignerWidgetState extends State<LayoutDesignerWidget> {
           // The one already shown keeps its end; another relationship starts
           // from its default end.
           if (target != null && keyOf(target) == key) return;
+          if (picked.isAlongPath) {
+            // Several relationships away: the portal follows the path, and no
+            // relationship is shown (#194).
+            edit((c) => c.copyWith(clearRelationship: true).copyWith(
+                  occurrencePath: picked.path,
+                  occurrence: picked.occurrence.name,
+                ));
+            return;
+          }
           edit((c) => c.copyWith(clearRelationship: true).copyWith(
                 relationshipId: picked.relationship.id,
                 occurrence: picked.occurrence.name,

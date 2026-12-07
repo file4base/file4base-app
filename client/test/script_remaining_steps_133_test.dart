@@ -481,6 +481,17 @@ LayoutActionRunner _runner(_FullExtendedHost host, Map<String, Map<String, dynam
 final Uint8List _png = base64Decode(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==');
 
+/// A host that installs menu sets (#267), refusing the name 'Missing'.
+class _MenuSetHost extends _FullExtendedHost implements InstalledMenuSetHost {
+  final List<String> installed = <String>[];
+
+  @override
+  Future<bool> actionInstallMenuSet({required String name, required bool fileDefault}) async {
+    installed.add('$name:${fileDefault ? 'default' : 'session'}');
+    return name != 'Missing';
+  }
+}
+
 /// A window that draws, composes and opens documents (#133).
 class _DocumentHost extends _FullExtendedHost implements DocumentActionHost {
   _DocumentHost({super.records});
@@ -498,6 +509,19 @@ class _DocumentHost extends _FullExtendedHost implements DocumentActionHost {
     if (nextPages != null) return nextPages;
     final count = records == 'browsed' ? this.records.length : 1;
     return [for (var i = 0; i < count; i++) PdfSheetPage(width: 595, height: 842, png: _png)];
+  }
+
+  final List<String> workbooks = [];
+  Uint8List? nextWorkbook;
+  bool unreadableWorkbook = false;
+
+  @override
+  Future<Uint8List?> actionRenderRecordsWorkbook(String records) async {
+    workbooks.add(records);
+    if (unreadableWorkbook) return null;
+    if (nextWorkbook != null) return nextWorkbook;
+    final count = records == 'browsed' ? this.records.length : (records == 'current' ? 1 : 0);
+    return count == 0 ? Uint8List(0) : Uint8List.fromList(ascii.encode('PK-workbook'));
   }
 
   @override
@@ -751,7 +775,8 @@ void main() {
   });
 
   test('Remaining steps: Sort, Omit, Show Omitted Only, Copy/Paste, Insert Calculated Result, Replace, Insert from URL, Print, Send Mail, UI chrome (#133)', () async {
-    final host = _FullExtendedHost(records: [
+    // A window that can read its records, for Save Records as Excel (#197).
+    final host = _DocumentHost(records: [
       {'name': 'Alpha', 'status': 'old'},
       {'name': 'Beta', 'status': 'old'},
     ])
@@ -801,6 +826,8 @@ void main() {
     final res = await runner.run(const ButtonActionModel.performScript(id: 'all', name: 'AllRemaining'));
     expect(res.completed, isTrue, reason: res.message);
     expect(runner.globalVariables[r'$$fetched'], 'fetched-body');
+    expect(host.workbooks, ['browsed'], reason: 'Save Records as Excel reads the found set (#197)');
+    expect(host.log.where((l) => l.startsWith('save_pdf')), isEmpty, reason: 'and never draws a PDF');
     expect(host.log, containsAll(<String>[
       'sort_records:restore=true,levels=1,dialog=false',
       'copy:Alpha',
@@ -811,7 +838,6 @@ void main() {
       'show_omitted_only',
       'insert_from_url:https://example.invalid/data',
       'print:dialog=false',
-      'save_pdf:out.xlsx:append=false',
       'export_field:name:name.txt',
       'insert_picture:name:pic.png',
       'insert_file:name:doc.pdf',
@@ -1303,6 +1329,107 @@ void main() {
         'params': {'migration_note': 'needs a transfer'},
       });
       expect(step.previewText, '[Needs attention: needs a transfer]');
+    });
+  });
+
+  group('Install Menu Set (#267)', () {
+    LayoutActionRunner runnerFor(_FullExtendedHost host) => LayoutActionRunner(
+          apiClient: ApiClient(
+            baseUrl: 'http://test:8080',
+            httpClient: MockClient((_) async => http.Response('{}', 200)),
+          ),
+          host: host,
+        );
+
+    test('installs the set for the session, and as the file default when asked', () async {
+      final host = _MenuSetHost();
+      final runner = runnerFor(host);
+      final session = ScriptSessionState();
+      final context = ScriptCallContext(session: session);
+
+      final first = await runner.runStep('Install Menu Set', {'menu_set': 'Custom'},
+          depth: 0, callContext: context);
+      expect(first.completed, isTrue, reason: first.message);
+      expect(session.activeMenuSet, 'Custom');
+      expect(host.installed, ['Custom:session']);
+
+      final asDefault = await runner.runStep('Install Menu Set', {'menu_set': 'Custom', 'file_default': true},
+          depth: 0, callContext: context);
+      expect(asDefault.completed, isTrue, reason: asDefault.message);
+      expect(host.installed, ['Custom:session', 'Custom:default'], reason: 'the file default is asked for once');
+    });
+
+    test('reports 3 when the set cannot be installed, and keeps the name for the session', () async {
+      final host = _MenuSetHost();
+      final runner = runnerFor(host);
+      final session = ScriptSessionState()..errorCapture = true;
+      final context = ScriptCallContext(session: session);
+
+      await runner.runStep('Install Menu Set', {'menu_set': 'Missing'}, depth: 0, callContext: context);
+      expect(session.lastError, 3);
+      expect(host.installed, ['Missing:session']);
+    });
+
+    test('keeps the name for the session on a host that cannot install sets', () async {
+      final host = _FullExtendedHost();
+      final runner = runnerFor(host);
+      final session = ScriptSessionState()..errorCapture = true;
+      final context = ScriptCallContext(session: session);
+
+      final res = await runner.runStep('Install Menu Set', {'menu_set': 'Custom'}, depth: 0, callContext: context);
+      expect(res.completed, isTrue, reason: res.message);
+      expect(session.activeMenuSet, 'Custom');
+      expect(session.lastError, 0);
+    });
+  });
+
+  group('Save Records as Excel (#197)', () {
+    test('writes the workbook of the found set at the path, and no PDF', () async {
+      final host = _DocumentHost(records: [{'name': 'A', 'email': ''}, {'name': 'B', 'email': ''}]);
+      final files = MemoryScriptFileStore();
+      final runner = _mailRunner(host, files, _MailServer());
+      final out = runner.resolveValue('Get ( TemporaryPath ) & "Out.xlsx"', const {});
+      expect(out, '/File4Base/Temporary/Out.xlsx');
+      final done = await runner.runStep('Save Records as Excel', {'path': r'$out', 'dialog': false},
+          depth: 0, localVars: {r'$out': out!});
+      expect(done.completed, isTrue, reason: done.message);
+      expect(host.workbooks, ['browsed'], reason: 'the found set by default');
+      expect(host.renders, isEmpty, reason: 'it does not draw the PDF sheets');
+      expect(utf8.decode(files.files[out]!), 'PK-workbook');
+      expect(files.savedPdfPages, isEmpty);
+
+      final current = await runner.runStep('Save Records as Excel',
+          {'path': r'$out', 'records': 'current', 'dialog': false}, depth: 0, localVars: {r'$out': out});
+      expect(current.completed, isTrue, reason: current.message);
+      expect(host.workbooks, ['browsed', 'current']);
+    });
+
+    test('reports 401 with no record, 3 to append or save into a variable, 800 outside the script folders', () async {
+      final host = _DocumentHost();
+      final files = MemoryScriptFileStore();
+      final runner = _mailRunner(host, files, _MailServer());
+      final session = ScriptSessionState()..errorCapture = true;
+      final context = ScriptCallContext(session: session);
+
+      host.nextWorkbook = Uint8List(0);
+      await runner.runStep('Save Records as Excel', {'path': 'file:Empty.xlsx'}, depth: 0, callContext: context);
+      expect(session.lastError, 401);
+      expect(files.files, isEmpty);
+
+      host.nextWorkbook = null;
+      host.unreadableWorkbook = true;
+      await runner.runStep('Save Records as Excel', {'path': 'file:Read.xlsx'}, depth: 0, callContext: context);
+      expect(session.lastError, 3, reason: 'the records could not be read');
+      host.unreadableWorkbook = false;
+
+      await runner.runStep('Save Records as Excel', {'path': 'file:Old.xlsx', 'append': true}, depth: 0, callContext: context);
+      expect(session.lastError, 3, reason: 'a workbook cannot be appended to yet');
+      expect(files.files, isEmpty, reason: 'nothing is rewritten');
+
+      await runner.runStep('Save Records as Excel',
+          {'path': 'filemac:/Users/someone/Desktop/Report.xlsx', 'dialog': false}, depth: 0, callContext: context);
+      expect(session.lastError, 800);
+      expect(files.files, isEmpty);
     });
   });
 

@@ -122,6 +122,55 @@ for env_file in "${WORK}/secrets.env" "${WORK}/example-secrets.env"; do
     check_defaults docker-compose.mariadb.yml mariadb "${env_file}"
 done
 
+# The SQLite stack has no database server, so no password: it is checked
+# against the PostgreSQL stack for every setting they share. Its own
+# defaults must be the secure ones too.
+cat > "${WORK}/check_sqlite.py" <<'PY'
+import json, sys
+pg = json.load(open(sys.argv[1]))["services"]["api"]["environment"]
+sq = json.load(open(sys.argv[2]))["services"]["api"]["environment"]
+shared = [
+    "CORS_ALLOWED_ORIGINS", "ALLOW_PUBLIC_DATABASE_CREATION", "FILE4BASE_TRUSTED_PROXIES",
+    "FILE4BASE_SETUP_CODE", "FILE4BASE_ADMIN_DATABASE", "FILE4BASE_SUPER_OWNER",
+    "FILE4BASE_DATA_API_DATABASES", "FILE4BASE_DATA_API_SESSION_TTL",
+    "FILE4BASE_DATA_API_PRODUCT_NAME", "FILE4BASE_DATA_API_PRODUCT_VERSION",
+    "FILE4BASE_DATA_API_PRODUCT_BUILD_DATE", "SESSION_TTL",
+    "MIGRATION_MAX_UPLOAD_BYTES", "MIGRATION_REQUEST_TIMEOUT",
+]
+problems = []
+for name in shared:
+    if name not in sq:
+        problems.append(f"sqlite: {name} is missing")
+    elif name in pg and sq[name] != pg[name]:
+        problems.append(f"sqlite: {name} is {sq[name]!r}, the PostgreSQL stack has {pg[name]!r}")
+if sq.get("CORS_ALLOWED_ORIGINS") != "":
+    problems.append(f"sqlite: CORS_ALLOWED_ORIGINS defaults to {sq.get('CORS_ALLOWED_ORIGINS')!r}")
+if sq.get("ALLOW_PUBLIC_DATABASE_CREATION") != "false":
+    problems.append(f"sqlite: ALLOW_PUBLIC_DATABASE_CREATION defaults to {sq.get('ALLOW_PUBLIC_DATABASE_CREATION')!r}")
+for p in problems:
+    print(p, file=sys.stderr)
+sys.exit(1 if problems else 0)
+PY
+
+check_sqlite_defaults() {
+    local env_file="$1" pg_json sq_json
+    pg_json="$(compose docker-compose.yml "${WORK}/secrets.env" config --format json 2>&1)" || {
+        fail "docker-compose.yml does not render with the passwords set: ${pg_json}"
+        return
+    }
+    if ! sq_json="$(compose docker-compose.sqlite.yml "${env_file}" config --format json 2>&1)"; then
+        fail "docker-compose.sqlite.yml with ${env_file##*/}: does not render: ${sq_json}"
+        return
+    fi
+    printf '%s' "${pg_json}" > "${WORK}/pg.json"
+    printf '%s' "${sq_json}" > "${WORK}/sq.json"
+    if ! python3 -I "${WORK}/check_sqlite.py" "${WORK}/pg.json" "${WORK}/sq.json"; then
+        fail "docker-compose.sqlite.yml with ${env_file##*/}: differs from the PostgreSQL stack or defaults insecurely (see above)"
+    fi
+}
+check_sqlite_defaults "${WORK}/empty.env"
+check_sqlite_defaults "${ROOT}/.env.example"
+
 if [ "${FAILURES}" -gt 0 ]; then
     echo "${FAILURES} check(s) failed" >&2
     exit 1

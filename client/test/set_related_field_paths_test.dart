@@ -99,7 +99,7 @@ class _Api extends ApiClient {
       relationshipId == 'rel-team' ? [for (final r in teams[id] ?? const <Map<String, dynamic>>[]) Map.of(r)] : [];
 
   @override
-  Future<List<Map<String, dynamic>>> listRelatedRows(String table, String id,
+  Future<RelatedRowsPage> listRelatedRows(String table, String id,
       {required String relationshipId,
       String? occurrence,
       String? side,
@@ -107,13 +107,14 @@ class _Api extends ApiClient {
       int limit = 100,
       int offset = 0}) async {
     relatedReads.add((relationshipId, limit));
-    return _related(id, relationshipId).take(limit).toList();
+    final rows = _related(id, relationshipId);
+    return (records: rows.take(limit).toList(), more: rows.length > limit);
   }
 
   @override
-  Future<Map<String, List<Map<String, dynamic>>>> listRelatedRowsBatch(String table, List<String> ids,
+  Future<Map<String, RelatedRowsPage>> listRelatedRowsBatch(String table, List<String> ids,
           {required String relationshipId, String? occurrence, String? side, List<String>? sort, int limit = 100}) async =>
-      {for (final id in ids) id: _related(id, relationshipId)};
+      {for (final id in ids) id: (records: _related(id, relationshipId), more: false)};
 
   @override
   Future<Map<String, dynamic>> updateRow(String table, String id, Map<String, dynamic> values,

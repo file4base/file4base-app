@@ -800,11 +800,20 @@ func (h *ServerAdminHandler) ListContainers(w http.ResponseWriter, r *http.Reque
 	dbImage := "postgres:16-alpine"
 	dbVersion := "16-alpine"
 	dbPort := "5432/tcp"
-	if h.dbMgr.Engine() == dbal.EngineMariaDB {
+	dbUpdate := "docker compose pull postgres && docker compose up -d postgres"
+	switch h.dbMgr.Engine() {
+	case dbal.EngineMariaDB:
 		dbContainerName = "file4base-mariadb"
 		dbImage = "mariadb:11.4"
 		dbVersion = "11.4"
 		dbPort = "3306/tcp"
+	case dbal.EngineSQLite:
+		// No container: the API reads the database files itself.
+		dbContainerName = "file4base-api (embedded SQLite)"
+		dbImage = "embedded"
+		dbVersion = "embedded"
+		dbPort = ""
+		dbUpdate = "docker compose pull api && docker compose up -d api"
 	}
 	if t, ok := h.restartedAt[dbContainerName]; ok {
 		dbStart = t
@@ -861,7 +870,7 @@ func (h *ServerAdminHandler) ListContainers(w http.ResponseWriter, r *http.Reque
 			"current_version":  dbVersion,
 			"latest_version":   dbVersion,
 			"update_available": false,
-			"update_command":   "docker compose pull postgres && docker compose up -d postgres",
+			"update_command":   dbUpdate,
 			"state":            dbState,
 			"health":           dbHealth,
 			"uptime_seconds":   int64(time.Since(dbStart).Seconds()),
@@ -1698,12 +1707,7 @@ func (h *ServerAdminHandler) GetDatabaseMaintenance(w http.ResponseWriter, r *ht
 	tableStats := make([]map[string]interface{}, 0, len(tables))
 	for _, t := range tables {
 		rowCount := 0
-		var countQuery string
-		if h.dbMgr.Engine() == dbal.EngineMariaDB {
-			countQuery = fmt.Sprintf("SELECT COUNT(*) FROM `%s`", strings.ReplaceAll(t.Name, "`", "``"))
-		} else {
-			countQuery = fmt.Sprintf(`SELECT COUNT(*) FROM "%s"`, strings.ReplaceAll(t.Name, `"`, `""`))
-		}
+		countQuery := "SELECT COUNT(*) FROM " + driver.Dialect().QuoteIdentifier(t.Name)
 		_ = driver.DB().QueryRowContext(r.Context(), countQuery).Scan(&rowCount)
 		totalRows += rowCount
 		tableStats = append(tableStats, map[string]interface{}{
@@ -1715,8 +1719,7 @@ func (h *ServerAdminHandler) GetDatabaseMaintenance(w http.ResponseWriter, r *ht
 		})
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+	summary := map[string]interface{}{
 		"database":         dbName,
 		"engine":           string(h.dbMgr.Engine()),
 		"tables_count":     len(tables),
@@ -1726,7 +1729,17 @@ func (h *ServerAdminHandler) GetDatabaseMaintenance(w http.ResponseWriter, r *ht
 		"total_rows":       totalRows,
 		"tables":           tableStats,
 		"catalog_ok":       true,
-	})
+	}
+	// On SQLite, what the database's connections run with, checked against
+	// the connection contract (docs/specs/sqlite_engine.md).
+	if diag, err := h.dbMgr.DiagnoseSQLite(r.Context(), dbName); err != nil {
+		summary["sqlite_error"] = err.Error()
+	} else if diag != nil {
+		summary["sqlite"] = diag
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(summary)
 }
 
 // RunDatabaseOptimize runs VACUUM ANALYZE / ANALYZE TABLE and catalog verification.

@@ -36,7 +36,7 @@ WebDirect are trademarks of Claris International Inc. See the
 - **Frontend (Flutter Desktop & Web Client)**: Native desktop application targeting macOS (Apple Silicon M-series & Intel), Windows, and Linux, plus the containerized **File4Base Web Client** served via Nginx, compiled to WebAssembly (WasmGC) with a JavaScript bundle shipped alongside it as a fallback for browsers without WasmGC support.
 - **Server Tools & Container Update Watcher**: Built-in administration console for container monitoring, version update detection & pre-backup stack upgrades, point-in-time snapshots, ACME SSL/TLS, live API telemetry, and cron schedules.
 - **Environment & Preflight Engine**: Automated startup check verifying Docker presence, daemon state, and host architecture, with direct download and auto-launch prompts.
-- **Data Persistence**: Relational storage in PostgreSQL/MariaDB running locally in Docker with dynamic schema metadata tables.
+- **Data Persistence**: Relational storage in PostgreSQL, MariaDB or SQLite (one file per solution, no database server) with dynamic schema metadata tables.
 
 
 ## Repository Documentation
@@ -254,6 +254,84 @@ only `docker compose down -v` or `docker volume rm` delete it.
 ./scripts/backup_postgres.sh restore backups/<file>.sql.gz
 ```
 
+#### Whole-server dump with the engine's own tools
+`engine-backup` writes one gzip file with every database and every role
+(PostgreSQL) or account (MariaDB) on the server. It uses the engine's own dump
+tool: `pg_dumpall --clean --if-exists`, or
+`mariadb-dump --all-databases --single-transaction --routines --events --triggers`.
+It works on both stacks. The file is written under a `.partial` name, renamed
+only when the dump has finished, and created with mode `0600`. The command
+refuses to overwrite an existing file.
+
+```bash
+# 1. Create the dump inside the API container (replace <name>, for example file4base-2026-12-02)
+docker exec file4base-api /app/server engine-backup /app/data/backups/<name>.sql.gz
+
+# 2. Copy it out of the container (the target folder must exist)
+mkdir -p backups
+docker cp file4base-api:/app/data/backups/<name>.sql.gz ./backups/
+
+# 3. Delete the copy that is left on the server
+docker exec file4base-api rm /app/data/backups/<name>.sql.gz
+```
+
+With `docker-compose.yml`, `/app/data/backups` is bind-mounted to
+`./data/backups`, so the dump also appears there; step 3 removes it from that
+folder too. The MariaDB stack has no such mount, so steps 2 and 3 are the only
+way to get the file out of the container.
+
+**What the dump contains:** every database, every table, routines, events and
+triggers, and every PostgreSQL role or MariaDB account with its privileges.
+Accounts come with their password hashes. The MariaDB 10.11 client writes a
+sandbox comment that MariaDB 11 cannot read; the tool drops that line so the dump
+restores on the current image.
+
+**What it does not contain:**
+- The control store, `file4base_control.db` in `/app/data`: server accounts,
+  grants, schedules, mail profiles, projects and permission tables. It is a
+  SQLite file, not part of the database engine, so the dump does not include it.
+  Copying it is a manual step for now, with the API stopped.
+- The TLS files in `/app/data/tls`.
+- Your `.env` file.
+- The per-solution backups made from the app (`.f4b.json`, `BackupsDir`).
+
+**What to keep, and where:**
+- **The dump file**, in at least one place outside the server. It holds your data
+  and the password hashes of every account.
+- **Your `.env` from the same install.** A restore brings back the database
+  accounts and their passwords as they were when the dump was made, so the
+  passwords in `.env` must match them.
+- **The control-store file**, copied separately (see above) until the dump covers it.
+- **`FILE4BASE_BACKUP_KEY` (planned, not implemented yet).** When the control
+  store joins the dump, it will be encrypted with this key. Keep the key outside
+  the server and apart from the dump file: without it, the control-store part
+  cannot be restored. Nothing needs to be set until that change ships.
+
+**Restore**
+
+PostgreSQL: place the file in `backups/` and run the script. It asks for
+confirmation and stops the API while it restores:
+
+```bash
+./scripts/backup_postgres.sh restore backups/<name>.sql.gz
+```
+
+MariaDB: stop the API, load the dump into the server, start the API again:
+
+```bash
+docker compose -f docker-compose.mariadb.yml stop api
+gunzip -c backups/<name>.sql.gz | docker exec -i file4base-mariadb sh -c 'exec mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"'
+docker compose -f docker-compose.mariadb.yml start api
+```
+
+The password is read inside the container from `MARIADB_ROOT_PASSWORD`, so it
+never appears in the host's command line. Because the dump includes accounts, a
+restore also resets the database passwords to those in effect at dump time. If
+`MARIADB_PASSWORD` or `MARIADB_ROOT_PASSWORD` changed after the dump, set them
+again with `ALTER USER` after the restore, and keep `.env` matching.
+
+`scripts/backup_postgres.sh` stays in place for now; this change does not replace it.
+
 #### MariaDB instead of PostgreSQL
 `docker-compose.mariadb.yml` is the same stack on MariaDB 11: the API runs with
 `DB_ENGINE=mariadb` and a MySQL-format DSN, and `deploy/mariadb/init.sql` grants
@@ -277,6 +355,22 @@ same host ports), and note that solutions do not move between engines by
 copying volumes — export a solution and its data and import them into the other
 stack. The Go test suite runs against both engines in CI
 (`F4B_TEST_ENGINE=mariadb`).
+
+#### SQLite instead of PostgreSQL
+`docker-compose.sqlite.yml` runs the API alone, with `DB_ENGINE=sqlite`: each
+solution database is one file in the API's named volume, with no database
+server. Keep it on that volume — the server refuses network shares and Docker
+Desktop bind mounts, where SQLite's locks do not protect a database.
+
+```bash
+docker compose -f docker-compose.sqlite.yml up -d
+docker exec file4base-api /app/server sqlite-backup <database> /app/data/backups/<file>
+```
+
+PostgreSQL stays the default engine. See
+[docs/specs/sqlite_engine.md](docs/specs/sqlite_engine.md) for the defaults,
+the differences (sort order, numbers) and the benchmarks; the Go test suite
+runs on SQLite in CI too (`F4B_TEST_ENGINE=sqlite`).
 
 A restore checks the archive before stopping anything and stops at the first
 SQL error. Its exit status says what happened: `0` restored (the API is

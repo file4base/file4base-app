@@ -47,7 +47,7 @@ func CheckEnd(
 	var err error
 	if account.Grant != nil {
 		allowed = schema.ServerGrantAllows(account.Grant.Export, account.Grant.Import, capability)
-	} else if allowed, err = svc.RoleAllows(ctx, account.Role, capability); err != nil {
+	} else if allowed, err = svc.AccountAllows(ctx, account.ID, capability); err != nil {
 		return err
 	}
 	if !allowed {
