@@ -45,6 +45,7 @@ func (h *ServerAdminHandler) registerConsolePublicRoutes(r chi.Router) {
 	r.Get("/api/v1/server/setup", h.GetSetup)
 	r.Post("/api/v1/server/setup", h.PostSetup)
 	r.Post("/api/v1/server/auth/login", h.ConsoleLogin)
+	r.Post("/api/v1/server/auth/change-password", h.ConsoleChangePassword)
 }
 
 // setUp reports whether the server is set up: the control store was read
@@ -169,13 +170,7 @@ func (h *ServerAdminHandler) ConsoleLogin(w http.ResponseWriter, r *http.Request
 		writeLockedOut(w, r, retryAfter)
 		return
 	}
-	fail := func() {
-		if locked, retryAfter := h.console.throttle.Fail(throttleKey); locked {
-			writeLockedOut(w, r, retryAfter)
-			return
-		}
-		telemetry.WriteProblem(w, r, http.StatusUnauthorized, "Authentication Failed", control.ErrInvalidCredentials.Error())
-	}
+	fail := func() { h.failConsoleSignIn(w, r, throttleKey) }
 	if strings.TrimSpace(req.Password) == "" {
 		fail()
 		return
@@ -190,6 +185,14 @@ func (h *ServerAdminHandler) ConsoleLogin(w http.ResponseWriter, r *http.Request
 		return
 	}
 	h.console.throttle.Succeed(throttleKey)
+	// The password was right: its holder is told to change it first, with
+	// or without a server role, as the change is made from the console.
+	if acc.MustChangePassword {
+		h.recordAudit("server_access", "Console Sign-In", acc.Name, "", acc.Name, "refused",
+			`{"error":"`+codePasswordChangeRequired+`"}`)
+		writePasswordChangeRequired(w, r)
+		return
+	}
 	// The password was right: that the account has no server role is told
 	// to its holder only, as access_path_denied is at the client sign-in.
 	if len(acc.Roles) == 0 {
@@ -217,6 +220,74 @@ func (h *ServerAdminHandler) ConsoleLogin(w http.ResponseWriter, r *http.Request
 		"account":    consoleAccount{ID: acc.ID, Name: acc.Name, Roles: acc.Roles},
 		"expires_at": sess.ExpiresAt.UTC().Format(time.RFC3339),
 	})
+}
+
+type consoleChangePasswordRequest struct {
+	Name        string `json:"name"`
+	Password    string `json:"password"`
+	NewPassword string `json:"new_password"`
+}
+
+// ConsoleChangePassword lets the holder of a server account choose a new
+// password, with the current one and no session: at any time, and when the
+// password must be changed, since a sign-in refused with
+// password_change_required cannot open one. It shares
+// the sign-in throttle, answers a wrong password as the sign-in does, and
+// 503 when the control store cannot be read. Success is 204: the account's
+// revision rose, so the console signs in again with the new password.
+func (h *ServerAdminHandler) ConsoleChangePassword(w http.ResponseWriter, r *http.Request) {
+	var req consoleChangePasswordRequest
+	if !decodeStrict(w, r, maxSetupRequestSize, &req) {
+		return
+	}
+	if h.controlStore == nil {
+		writeServerAccountsUnavailable(w, r)
+		return
+	}
+	throttleKey := serverAccountThrottleKey(req.Name, r, h.console.clientIP)
+	if ok, retryAfter := h.console.throttle.Allow(throttleKey); !ok {
+		writeLockedOut(w, r, retryAfter)
+		return
+	}
+	if strings.TrimSpace(req.Password) == "" {
+		h.failConsoleSignIn(w, r, throttleKey)
+		return
+	}
+	acc, err := h.controlStore.ChangeServerAccountPassword(r.Context(), req.Name, req.Password, req.NewPassword)
+	switch {
+	case errors.Is(err, control.ErrInvalidCredentials):
+		h.failConsoleSignIn(w, r, throttleKey)
+		return
+	case errors.Is(err, control.ErrInvalidServerAccount):
+		// The new password is checked before the current one, so this tells
+		// nothing about the account, except "must differ", which follows a
+		// right password.
+		telemetry.WriteValidationProblem(w, r, err.Error(),
+			[]telemetry.InvalidParam{{Name: "new_password", Reason: strings.TrimPrefix(err.Error(), control.ErrInvalidServerAccount.Error()+": ")}})
+		return
+	case errors.Is(err, control.ErrRevisionMismatch), errors.Is(err, control.ErrServerAccountNotFound):
+		// The account changed, or was deleted, after its password was checked.
+		writeCodedProblem(w, r, http.StatusConflict, "Account Changed",
+			"the server account changed while its password was being changed; sign in again", "revision_mismatch")
+		return
+	case err != nil:
+		writeServerAccountsUnavailable(w, r)
+		return
+	}
+	h.console.throttle.Succeed(throttleKey)
+	h.recordAudit("server_access", "Change Own Password", acc.Name, "", acc.Name, "success", `{"changed":"password"}`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// failConsoleSignIn counts a wrong password against the sign-in throttle and
+// answers it, or the lockout it caused.
+func (h *ServerAdminHandler) failConsoleSignIn(w http.ResponseWriter, r *http.Request, throttleKey string) {
+	if locked, retryAfter := h.console.throttle.Fail(throttleKey); locked {
+		writeLockedOut(w, r, retryAfter)
+		return
+	}
+	telemetry.WriteProblem(w, r, http.StatusUnauthorized, "Authentication Failed", control.ErrInvalidCredentials.Error())
 }
 
 // ConsoleLogout ends the caller's session.
@@ -263,7 +334,8 @@ func (h *ServerAdminHandler) keepOwnConsoleSession(r *http.Request, accountID st
 		return
 	}
 	acc, err := h.controlStore.GetServerAccount(r.Context(), accountID)
-	if err != nil || !acc.Active || len(acc.Roles) == 0 {
+	// A password set to be changed signs its holder out here too.
+	if err != nil || !acc.Active || len(acc.Roles) == 0 || acc.MustChangePassword {
 		return
 	}
 	before := *acc

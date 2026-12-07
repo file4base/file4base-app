@@ -39,6 +39,18 @@ func takesServerAccountPath(ctx context.Context, store *control.Store, username,
 // the account's grant does not open (spec 3.1, step 4).
 const codeAccessPathDenied = "access_path_denied"
 
+// codePasswordChangeRequired is a sign-in with the right password of an
+// account whose password an administrator or the host set to be changed:
+// no session opens until its holder changes it in the console.
+const codePasswordChangeRequired = "password_change_required"
+
+// writePasswordChangeRequired refuses a sign-in until the password is changed.
+func writePasswordChangeRequired(w http.ResponseWriter, r *http.Request) {
+	writeCodedProblem(w, r, http.StatusForbidden, "Password Change Required",
+		"this server account's password must be changed before signing in; change it in the server console (/admin/)",
+		codePasswordChangeRequired)
+}
+
 var (
 	// errServerAccountsUnavailable is a sign-in refused because the control
 	// store could not be read.
@@ -105,6 +117,12 @@ func (h *SecurityHandler) signInServerAccount(w http.ResponseWriter, r *http.Req
 	}
 
 	h.throttle.Succeed(throttleKey)
+	// Told to the holder of the password only, after the path, as the
+	// change is made in the console rather than here.
+	if acc.MustChangePassword {
+		writePasswordChangeRequired(w, r)
+		return
+	}
 	h.syncProjectSecurity(ctx, dbName, svc)
 	access = capAdminDatabase(access, dbName, h.adminDatabase, acc.HasRole(control.RoleAdministerServer))
 

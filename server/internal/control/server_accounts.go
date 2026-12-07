@@ -105,8 +105,12 @@ type ServerAccount struct {
 	// Revision rises with every security change to the account (password,
 	// active, roles, name, any of its grants) and never goes back.
 	// Sessions are bound to it.
-	Revision  int64     `json:"revision"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Revision int64 `json:"revision"`
+	// MustChangePassword is set when an administrator or the host gave the
+	// account a password its holder has to replace: no session opens with
+	// it, and only the change itself (ChangeServerAccountPassword) clears it.
+	MustChangePassword bool      `json:"must_change_password"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 // HasRole reports whether the account holds a server role.
@@ -428,8 +432,9 @@ func (s *Store) UpdateServerAccount(ctx context.Context, id string, ifRevision i
 	return out, err
 }
 
-// SetServerAccountPassword replaces the password of an account.
-func (s *Store) SetServerAccountPassword(ctx context.Context, id string, ifRevision int64, password string) (*ServerAccount, error) {
+// SetServerAccountPassword replaces the password of an account. With
+// mustChange, its holder has to choose a new one before any session opens.
+func (s *Store) SetServerAccountPassword(ctx context.Context, id string, ifRevision int64, password string, mustChange bool) (*ServerAccount, error) {
 	hash, err := hashServerAccountPassword(password)
 	if err != nil {
 		return nil, err
@@ -440,8 +445,8 @@ func (s *Store) SetServerAccountPassword(ctx context.Context, id string, ifRevis
 			return err
 		}
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE server_accounts SET password_hash = ?, revision = revision + 1, updated_at = ? WHERE id = ?`,
-			hash, serverAccountNowText(), id); err != nil {
+			`UPDATE server_accounts SET password_hash = ?, must_change_password = ?, revision = revision + 1, updated_at = ? WHERE id = ?`,
+			hash, boolToInt(mustChange), serverAccountNowText(), id); err != nil {
 			return err
 		}
 		out, err = loadServerAccount(ctx, tx, "id", id)
@@ -531,10 +536,11 @@ func (s *Store) AuthenticateServerAccount(ctx context.Context, name, password st
 		return nil, ErrInvalidCredentials
 	}
 	var id, hash string
-	var active int
+	var active, mustChange int
 	var revision int64
 	err = s.db.QueryRowContext(ctx,
-		`SELECT id, password_hash, is_active, revision FROM server_accounts WHERE name_key = ?`, key).Scan(&id, &hash, &active, &revision)
+		`SELECT id, password_hash, is_active, revision, must_change_password FROM server_accounts WHERE name_key = ?`, key).
+		Scan(&id, &hash, &active, &revision, &mustChange)
 	if errors.Is(err, sql.ErrNoRows) {
 		burnServerAccountCheck(password)
 		return nil, ErrInvalidCredentials
@@ -561,7 +567,31 @@ func (s *Store) AuthenticateServerAccount(ctx context.Context, name, password st
 		return nil, err
 	}
 	acc.Revision = revision
+	acc.MustChangePassword = mustChange != 0
 	return acc, nil
+}
+
+// ChangeServerAccountPassword lets the holder of an account choose a new
+// password, with the current one instead of a session: at any time, and
+// before any session opens when an administrator set it to be changed
+// (MustChangePassword). It fails as AuthenticateServerAccount does, and with
+// ErrRevisionMismatch when the account changed after its password was
+// checked. The new password replaces the old one, clears any requirement and
+// raises the revision, in one transaction.
+func (s *Store) ChangeServerAccountPassword(ctx context.Context, name, current, newPassword string) (*ServerAccount, error) {
+	if err := validateServerAccountPassword(newPassword); err != nil {
+		return nil, err
+	}
+	acc, err := s.AuthenticateServerAccount(ctx, name, current)
+	if err != nil {
+		return nil, err
+	}
+	if newPassword == current {
+		return nil, invalidServerAccount("the new password must differ from the current one")
+	}
+	// The revision read with the password that was checked: an administrator
+	// who reset the password again in between wins.
+	return s.SetServerAccountPassword(ctx, acc.ID, acc.Revision, newPassword, false)
 }
 
 // SessionStamp is the stamp of a session opened with the account as read:
@@ -605,23 +635,24 @@ func writeServerRoles(ctx context.Context, tx *sql.Tx, id string, roles []string
 // loadServerAccount reads an account by column ("id" or "name_key").
 func loadServerAccount(ctx context.Context, q queryer, column, value string) (*ServerAccount, error) {
 	var (
-		id, name, updated string
-		active            int
-		revision          int64
+		id, name, updated  string
+		active, mustChange int
+		revision           int64
 	)
 	if column != "id" && column != "name_key" {
 		return nil, fmt.Errorf("control: no server account lookup by %q", column)
 	}
 	err := q.QueryRowContext(ctx, `
-		SELECT id, name, is_active, updated_at, revision FROM server_accounts WHERE `+column+` = ?`, value).
-		Scan(&id, &name, &active, &updated, &revision)
+		SELECT id, name, is_active, updated_at, revision, must_change_password FROM server_accounts WHERE `+column+` = ?`, value).
+		Scan(&id, &name, &active, &updated, &revision, &mustChange)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrServerAccountNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	acc := &ServerAccount{ID: id, Name: name, Active: active != 0, AuthMethod: AuthMethodPassword, Revision: revision}
+	acc := &ServerAccount{ID: id, Name: name, Active: active != 0, AuthMethod: AuthMethodPassword, Revision: revision,
+		MustChangePassword: mustChange != 0}
 	if t, err := time.Parse(time.RFC3339Nano, updated); err == nil {
 		acc.UpdatedAt = t
 	}
