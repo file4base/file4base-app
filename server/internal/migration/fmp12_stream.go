@@ -306,17 +306,23 @@ type nativeReadOptions struct {
 	recordIDs map[string]int
 }
 
-// nativeRecordID is the record ID a record's token in the page tree says:
-// the token is the record's path integer, as table and field ids are
-// (hbamPathInt), in one byte up to 127 and two up to 32,895. Tokens of
-// three bytes or more are not read: their encoding is not known well enough
-// (see readHBAM7RecordsWith).
+// nativeRecordID is the record ID a record's token in the page tree says.
+// The token is a prefix-length integer, read against files FileMaker Pro 26
+// wrote with record IDs 1 to 90,000 (#282):
+//
+//	0xxxxxxx                     1 to 127
+//	10xxxxxx xxxxxxxx            128 + the 14 bits: 128 to 16,511
+//	110xxxxx xxxxxxxx xxxxxxxx   16,512 + the 21 bits: 16,512 to 2,113,663
+//
+// Longer tokens are not read: no file with them has been seen.
 func nativeRecordID(token string) (int64, bool) {
 	switch {
 	case len(token) == 1 && token[0] >= 1 && token[0] < 0x80:
 		return int64(token[0]), true
-	case len(token) == 2 && token[0]&0x80 != 0:
-		return int64(hbamPathInt([]byte(token))), true
+	case len(token) == 2 && token[0]&0xc0 == 0x80:
+		return 128 + int64(token[0]&0x3f)<<8 + int64(token[1]), true
+	case len(token) == 3 && token[0]&0xe0 == 0xc0:
+		return 16512 + int64(token[0]&0x1f)<<16 + int64(token[1])<<8 + int64(token[2]), true
 	}
 	return 0, false
 }
