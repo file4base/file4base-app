@@ -85,7 +85,7 @@ func bindScriptStep(contextTable string, params map[string]interface{}, b formul
 			params["target_field"] = rewritten
 		}
 	}
-	for _, key := range []string{"value", "condition"} {
+	for _, key := range []string{"value", "condition", "url", "object_name"} {
 		text, _ := params[key].(string)
 		if text == "" || (key != "condition" && params[key+"_is_calculation"] != true) {
 			continue

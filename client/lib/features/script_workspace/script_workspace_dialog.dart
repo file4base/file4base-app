@@ -1661,6 +1661,118 @@ class _ScriptWorkspaceDialogState extends ConsumerState<ScriptWorkspaceDialog> {
           ],
         );
 
+      case 'set_web_viewer':
+        const actions = <String, String>{
+          'reload': 'Reload',
+          'reset': 'Reset',
+          'go_to_url': 'Go to URL',
+          'go_back': 'Go Back',
+          'go_forward': 'Go Forward',
+        };
+        final currentAction = actions.containsKey(step.params['action']?.toString())
+            ? step.params['action'].toString()
+            : 'reload';
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.language, color: theme.navColor, size: 16),
+                const SizedBox(width: 6),
+                Text('Parameters: ${step.displayName}',
+                    style: TextStyle(color: theme.textPrimary, fontSize: 12, fontWeight: FontWeight.bold)),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Text('Object name: ', style: TextStyle(color: theme.textSecondary, fontSize: 11)),
+                SizedBox(
+                  width: 180,
+                  height: 30,
+                  child: TextFormField(
+                    key: ValueKey('${step.id}-object-name'),
+                    initialValue: step.params['object_name']?.toString() ?? '',
+                    style: TextStyle(color: theme.textPrimary, fontSize: 12, fontFamily: 'monospace'),
+                    decoration: InputDecoration(
+                      hintText: '"website"',
+                      hintStyle: TextStyle(color: theme.textSecondary, fontSize: 11),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                      filled: true,
+                      fillColor: theme.surfaceContainer,
+                      border: OutlineInputBorder(borderSide: BorderSide(color: theme.border)),
+                    ),
+                    onChanged: (v) => _updateStepParam('object_name', v),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Text('Action: ', style: TextStyle(color: theme.textSecondary, fontSize: 11)),
+                Container(
+                  height: 30,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  decoration: BoxDecoration(
+                    color: theme.surfaceContainer,
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: theme.border),
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      value: currentAction,
+                      dropdownColor: theme.surface,
+                      style: TextStyle(color: theme.textPrimary, fontSize: 12),
+                      items: [
+                        for (final e in actions.entries)
+                          DropdownMenuItem(value: e.key, child: Text(e.value)),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) _updateStepParam('action', v);
+                      },
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (currentAction == 'go_to_url') ...[
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Text('Web address: ', style: TextStyle(color: theme.textSecondary, fontSize: 11)),
+                  Expanded(
+                    child: SizedBox(
+                      height: 30,
+                      child: TextFormField(
+                        key: ValueKey('${step.id}-wv-url'),
+                        initialValue: step.params['url']?.toString() ?? '',
+                        style: TextStyle(color: theme.textPrimary, fontSize: 12, fontFamily: 'monospace'),
+                        decoration: InputDecoration(
+                          hintText: '"https://example.com/" & Visits::Site',
+                          hintStyle: TextStyle(color: theme.textSecondary, fontSize: 11),
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                          filled: true,
+                          fillColor: theme.surfaceContainer,
+                          border: OutlineInputBorder(borderSide: BorderSide(color: theme.border)),
+                        ),
+                        onChanged: (v) => _updateStepParam('url', v),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton.icon(
+                    icon: const Icon(Icons.functions, size: 14),
+                    label: const Text('fx Specify...', style: TextStyle(fontSize: 11)),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: theme.primaryAccent,
+                      foregroundColor: theme.isDark ? const Color(0xFF0B1120) : Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    ),
+                    onPressed: () => _openCalculationDialogForParam('url'),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        );
+
       case 'relookup_field_contents':
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,

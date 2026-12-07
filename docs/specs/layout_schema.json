@@ -213,6 +213,10 @@
           "type": "string",
           "description": "Calculation evaluated against the record shown, giving the object's tooltip text. Set instead of tooltip when FileMaker's tooltip is a calculation."
         },
+        "url_formula": {
+          "type": "string",
+          "description": "Objects of type 'web_viewer': calculation evaluated against the record shown to produce the displayed URL (#192)."
+        },
         "hide_when": {
           "type": "string",
           "description": "Calculation evaluated against the record shown: when it is true, Browse mode hides the object (FileMaker's Hide object when)."
@@ -405,17 +409,40 @@
         },
         "chart_config": {
           "type": "object",
-          "description": "Objects of type 'chart': what it draws (#37).",
+          "description": "Objects of type 'chart': what it draws (#37, #192).",
           "properties": {
             "chart_type": {
               "type": "string",
               "enum": ["column", "bar", "line", "area", "pie", "scatter"],
               "default": "column"
             },
+            "data_source": {
+              "type": "string",
+              "enum": ["found_set", "current_record", "related_records"],
+              "default": "found_set"
+            },
+            "summarize_groups": {
+              "type": "boolean",
+              "default": true,
+              "description": "Found set charts: true summarizes/groups values by category; false plots one data point per record."
+            },
             "title": { "type": "string" },
+            "title_formula": { "type": "string" },
+            "x_axis_title": { "type": "string" },
+            "y_axis_title": { "type": "string" },
             "category_field": {
               "type": "string",
               "description": "Grouped charts: the field whose values are the categories. Scatter: the number field along the bottom."
+            },
+            "category_formula": {
+              "type": "string",
+              "description": "Optional calculation evaluated to produce categories when category_field is a formula."
+            },
+            "occurrence": { "type": "string" },
+            "relationship_id": { "type": "string" },
+            "occurrence_path": {
+              "type": "array",
+              "items": { "type": "string" }
             },
             "series": {
               "type": "array",
@@ -424,12 +451,15 @@
                 "properties": {
                   "field": {
                     "type": "string",
-                    "description": "Grouped charts: a summary field. Scatter: the number field up the side."
+                    "description": "Summary or numeric field for the series."
+                  },
+                  "formula": {
+                    "type": "string",
+                    "description": "Optional calculation evaluated per record when the series is computed rather than a bare field."
                   },
                   "label": { "type": "string" },
                   "color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" }
-                },
-                "required": ["field"]
+                }
               }
             },
             "show_values": { "type": "boolean", "default": true },

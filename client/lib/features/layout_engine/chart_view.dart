@@ -46,7 +46,7 @@ ChartData chartDataFromSummary(
   }
 
   return ChartData(
-    seriesLabels: [for (final s in series) s.label.isEmpty ? s.field : s.label],
+    seriesLabels: [for (final s in series) s.displayLabel],
     points: [
       for (final group in figures.groups)
         ChartPoint(
@@ -54,10 +54,132 @@ ChartData chartDataFromSummary(
               ? (group.values[category]?.toString() ?? '')
               : formatCategory(category, group.values[category]),
           values: [
-            for (final s in series) double.tryParse(group.summaries[s.field]?.toString() ?? ''),
+            for (final s in series) _asDouble(group.summaries[s.field]),
           ],
         ),
     ],
+  );
+}
+
+double? _asDouble(Object? raw) {
+  if (raw == null) return null;
+  if (raw is num) return raw.toDouble();
+  return double.tryParse(raw.toString().trim());
+}
+
+/// Builds grouped chart data directly from a list of records (#192), either
+/// summing numeric series fields per category group ([ChartConfigModel.summarizeGroups])
+/// or plotting one entry per record in order.
+ChartData chartDataFromGroupedRecords(
+  ChartConfigModel config,
+  List<Map<String, dynamic>> records, {
+  String Function(String fieldName, Object? value)? formatCategory,
+}) {
+  final series = config.drawnSeries;
+  final category = config.categoryField;
+  if (series.isEmpty || category == null || category.isEmpty || records.isEmpty) {
+    return const ChartData();
+  }
+
+  final labels = [for (final s in series) s.displayLabel];
+
+  if (!config.summarizeGroups) {
+    return ChartData(
+      seriesLabels: labels,
+      points: [
+        for (final record in records)
+          ChartPoint(
+            category: formatCategory == null
+                ? (record[category]?.toString() ?? '')
+                : formatCategory(category, record[category]),
+            values: [for (final s in series) _asDouble(record[s.field])],
+          ),
+      ],
+    );
+  }
+
+  final sums = <String, List<double>>{};
+  final hasValue = <String, List<bool>>{};
+  for (final record in records) {
+    final rawCat = record[category];
+    final label = formatCategory == null
+        ? (rawCat?.toString() ?? '')
+        : formatCategory(category, rawCat);
+    final acc = sums.putIfAbsent(label, () => List<double>.filled(series.length, 0));
+    final seen = hasValue.putIfAbsent(label, () => List<bool>.filled(series.length, false));
+    for (var i = 0; i < series.length; i++) {
+      final numVal = _asDouble(record[series[i].field]);
+      if (numVal != null) {
+        acc[i] += numVal;
+        seen[i] = true;
+      }
+    }
+  }
+
+  return ChartData(
+    seriesLabels: labels,
+    points: [
+      for (final entry in sums.entries)
+        ChartPoint(
+          category: entry.key,
+          values: [
+            for (var i = 0; i < series.length; i++)
+              hasValue[entry.key]![i] ? entry.value[i] : null,
+          ],
+        ),
+    ],
+  );
+}
+
+/// Builds chart data from delimited (newline/return-separated) values on a
+/// single record, matching FileMaker's Current Record chart data source (#192).
+ChartData chartDataFromCurrentRecord(
+  ChartConfigModel config,
+  Map<String, dynamic>? record, {
+  String Function(String fieldName, Object? value)? formatCategory,
+}) {
+  final series = config.drawnSeries;
+  if (record == null || series.isEmpty) return const ChartData();
+
+  final splitPattern = RegExp(r'\r\n|\r|\n');
+  final categoryField = config.categoryField;
+  final rawCatText = (categoryField != null && categoryField.isNotEmpty)
+      ? (record[categoryField]?.toString() ?? '')
+      : '';
+  final catParts = rawCatText.isEmpty ? const <String>[] : rawCatText.split(splitPattern);
+
+  final seriesParts = <List<String>>[
+    for (final s in series)
+      (record[s.field]?.toString() ?? '').isEmpty
+          ? const <String>[]
+          : (record[s.field]?.toString() ?? '').split(splitPattern),
+  ];
+
+  var pointCount = catParts.length;
+  for (final parts in seriesParts) {
+    if (parts.length > pointCount) pointCount = parts.length;
+  }
+  if (pointCount == 0) return const ChartData();
+
+  final points = <ChartPoint>[];
+  var anyNumeric = false;
+  for (var i = 0; i < pointCount; i++) {
+    final rawCat = i < catParts.length ? catParts[i] : '';
+    final catLabel = (categoryField != null && categoryField.isNotEmpty && formatCategory != null && catParts.length == 1)
+        ? formatCategory(categoryField, record[categoryField])
+        : (rawCat.isNotEmpty ? rawCat : '${i + 1}');
+    final vals = <double?>[
+      for (final parts in seriesParts)
+        if (i < parts.length) _asDouble(parts[i]) else null,
+    ];
+    if (vals.any((v) => v != null)) anyNumeric = true;
+    points.add(ChartPoint(category: catLabel, values: vals));
+  }
+  if (!anyNumeric) return const ChartData();
+
+  return ChartData(
+    seriesLabels: [for (final s in series) s.displayLabel],
+    points: points,
   );
 }
 
@@ -132,6 +254,12 @@ class ChartView extends StatelessWidget {
       // first things to go, so what is left is still a chart rather than an
       // overflow.
       final showTitle = config.title.isNotEmpty && constraints.maxHeight > 90;
+      final showYAxisTitle = config.yAxisTitle.isNotEmpty &&
+          config.chartType != ChartType.pie &&
+          constraints.maxWidth > 120;
+      final showXAxisTitle = config.xAxisTitle.isNotEmpty &&
+          config.chartType != ChartType.pie &&
+          constraints.maxHeight > 105;
       final hasLegend = config.showLegend &&
           (data.seriesLabels.length > 1 || config.chartType == ChartType.pie);
       final showLegend = hasLegend && constraints.maxHeight > 110 && constraints.maxWidth > 120;
@@ -152,12 +280,41 @@ class ChartView extends StatelessWidget {
         Expanded(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(6, 2, 8, 2),
-            child: CustomPaint(
-              painter: _ChartPainter(config: config, data: data, isDark: isDark),
-              child: const SizedBox.expand(),
+            child: Row(
+              children: [
+                if (showYAxisTitle)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 4),
+                    child: RotatedBox(
+                      quarterTurns: 3,
+                      child: Text(
+                        config.yAxisTitle,
+                        textAlign: TextAlign.center,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w500, color: foreground),
+                      ),
+                    ),
+                  ),
+                Expanded(
+                  child: CustomPaint(
+                    painter: _ChartPainter(config: config, data: data, isDark: isDark),
+                    child: const SizedBox.expand(),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
+        if (showXAxisTitle)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 2, left: 6, right: 6),
+            child: Text(
+              config.xAxisTitle,
+              textAlign: TextAlign.center,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w500, color: foreground),
+            ),
+          ),
         if (showLegend) _legend(foreground, constraints.maxWidth),
       ],
       );

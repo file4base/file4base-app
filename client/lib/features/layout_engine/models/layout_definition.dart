@@ -1160,6 +1160,7 @@ class LayoutObjectModel { // picture / document shown inside the object
     this.name,
     this.tooltip,
     this.tooltipFormula,
+    this.urlFormula,
     this.fieldBinding,
     this.style = const LayoutObjectStyle(),
     this.anchors,
@@ -1191,6 +1192,7 @@ class LayoutObjectModel { // picture / document shown inside the object
       name: json['name'] as String?,
       tooltip: json['tooltip'] as String?,
       tooltipFormula: json['tooltip_formula'] as String?,
+      urlFormula: json['url_formula'] as String?,
       fieldBinding: json['field_binding'] != null
           ? FieldBindingModel.fromJson(json['field_binding'] as Map<String, dynamic>)
           : null,
@@ -1224,9 +1226,9 @@ class LayoutObjectModel { // picture / document shown inside the object
   }
 
   static const _knownKeys = {
-    'id', 'type', 'x', 'y', 'width', 'height', 'text', 'name', 'tooltip', 'tooltip_formula', 'field_binding', 'style',
-    'anchors', 'is_locked', 'portal_config', 'chart_config', 'action', 'tab_order', 'media', 'hide_when',
-    'hide_in_find', 'tabs', 'default_panel', 'tab_height', 'panel',
+    'id', 'type', 'x', 'y', 'width', 'height', 'text', 'name', 'tooltip', 'tooltip_formula', 'url_formula',
+    'field_binding', 'style', 'anchors', 'is_locked', 'portal_config', 'chart_config', 'action', 'tab_order',
+    'media', 'hide_when', 'hide_in_find', 'tabs', 'default_panel', 'tab_height', 'panel',
   };
 
   /// Every other key of the stored object, kept as it was read, such as
@@ -1248,6 +1250,9 @@ class LayoutObjectModel { // picture / document shown inside the object
   /// A tooltip that is a calculation, evaluated against the record shown
   /// (FileMaker's tooltip calculation). Set when [tooltip] is not.
   final String? tooltipFormula;
+
+  /// A Web Viewer address calculation evaluated against the record shown (#192).
+  final String? urlFormula;
   final FieldBindingModel? fieldBinding;
   final LayoutObjectStyle style;
   final Map<String, bool>? anchors; // top, bottom, left, right
@@ -1343,6 +1348,7 @@ class LayoutObjectModel { // picture / document shown inside the object
         if (name != null) 'name': name,
         if (tooltip != null) 'tooltip': tooltip,
         if (tooltipFormula != null) 'tooltip_formula': tooltipFormula,
+        if (urlFormula != null) 'url_formula': urlFormula,
         if (fieldBinding != null) 'field_binding': fieldBinding!.toJson(),
         'style': style.toJson(),
         if (anchors != null) 'anchors': anchors,
@@ -1373,6 +1379,8 @@ class LayoutObjectModel { // picture / document shown inside the object
     String? name,
     String? tooltip,
     String? tooltipFormula,
+    String? urlFormula,
+    bool clearUrlFormula = false,
     FieldBindingModel? fieldBinding,
     LayoutObjectStyle? style,
     Map<String, bool>? anchors,
@@ -1409,6 +1417,7 @@ class LayoutObjectModel { // picture / document shown inside the object
       name: name ?? this.name,
       tooltip: tooltip ?? this.tooltip,
       tooltipFormula: tooltipFormula ?? this.tooltipFormula,
+      urlFormula: clearUrlFormula ? null : (urlFormula ?? this.urlFormula),
       fieldBinding: fieldBinding ?? this.fieldBinding,
       style: style ?? this.style,
       anchors: anchors ?? this.anchors,
