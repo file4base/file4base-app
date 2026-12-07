@@ -33,9 +33,11 @@ type AuthMiddleware struct {
 
 // serverAccountChecker is the part of the control store a session needs to
 // confirm its server account is still valid for its database, and to read
-// the grant it holds there now.
+// the grant it holds there now; and, for a console session, the account
+// with its roles.
 type serverAccountChecker interface {
 	ServerAccountSession(ctx context.Context, accountID, database string) (control.SessionAccess, error)
+	GetServerAccount(ctx context.Context, id string) (*control.ServerAccount, error)
 }
 
 // currentStamp returns the stamp the session's account has now: from the
@@ -156,6 +158,11 @@ func (m *AuthMiddleware) attach(w http.ResponseWriter, r *http.Request) (*http.R
 	}
 	sess, ok := m.sessions.Get(token)
 	if !ok {
+		// A console token is looked at only on the console's routes: it
+		// is not a session anywhere else.
+		if isServerPath(r) {
+			return m.attachConsole(w, r, token)
+		}
 		return r, false, false
 	}
 
@@ -197,6 +204,54 @@ func (m *AuthMiddleware) attach(w http.ResponseWriter, r *http.Request) (*http.R
 	return r.WithContext(ctx), true, false
 }
 
+// serverPathPrefix is where console sessions are accepted (spec 3.1).
+const serverPathPrefix = "/api/v1/server"
+
+// isServerPath reports whether a request is for /api/v1/server or below it.
+// Both the path chi routes, the escaped one when there is one, and the
+// decoded one must be.
+func isServerPath(r *http.Request) bool {
+	under := func(p string) bool {
+		return p == serverPathPrefix || strings.HasPrefix(p, serverPathPrefix+"/")
+	}
+	return under(r.URL.Path) && (r.URL.RawPath == "" || under(r.URL.RawPath))
+}
+
+// attachConsole loads a console session (#200). It is bound to no database:
+// the request carries no driver. The account must still be active, hold a
+// server role, and be in the state the session was opened with (spec 2.5);
+// its roles are read now, never taken from the session.
+func (m *AuthMiddleware) attachConsole(w http.ResponseWriter, r *http.Request, token string) (*http.Request, bool, bool) {
+	sess, ok := m.sessions.Console(token)
+	if !ok {
+		return r, false, false
+	}
+	if m.serverAccounts == nil {
+		m.sessions.Revoke(token)
+		return r, false, false
+	}
+	acc, err := m.serverAccounts.GetServerAccount(r.Context(), sess.ServerAccount)
+	if err != nil && !errors.Is(err, control.ErrServerAccountNotFound) {
+		telemetry.WriteProblem(w, r, http.StatusServiceUnavailable, "Accounts Unavailable",
+			"the account of this session could not be checked")
+		return r, false, true
+	}
+	if err != nil || !acc.Active || len(acc.Roles) == 0 || acc.SessionStamp() != sess.Stamp {
+		m.sessions.Revoke(token)
+		return r, false, false
+	}
+	sess.Username = acc.Name
+	sess.Role = ""
+	sess.SuperOwner = acc.HasRole(control.RoleAdministerServer)
+
+	clientIP, webContainer, userAgent := extractClientSessionMeta(r, m.clientIP)
+	m.sessions.TouchMeta(token, clientIP, webContainer, userAgent)
+
+	ctx := auth.WithSession(r.Context(), sess)
+	ctx = auth.WithToken(ctx, token)
+	return r.WithContext(ctx), true, false
+}
+
 // Authenticate rejects requests without a valid session. On success the
 // request context carries the session and the driver of the session's
 // database; a request can only ever reach the database it signed in to.
@@ -212,7 +267,9 @@ func (m *AuthMiddleware) Authenticate(next http.Handler) http.Handler {
 		}
 
 		sess, _ := auth.FromContext(authed.Context())
-		if requested := requestedDatabase(authed); requested != "" && !strings.EqualFold(requested, sess.Database) {
+		// A console session is bound to no database, and the routes that
+		// accept it never use the request's.
+		if requested := requestedDatabase(authed); sess.Kind != auth.KindConsole && requested != "" && !strings.EqualFold(requested, sess.Database) {
 			telemetry.WriteProblem(w, r, http.StatusForbidden, "Forbidden",
 				"this session is bound to another database; sign in to the requested database first")
 			return
@@ -246,6 +303,37 @@ func RequireSession(next http.Handler) http.Handler {
 		}
 		if _, ok := dbal.DriverFromContext(r.Context()); !ok {
 			writeUnauthorized(w, r, "the session is not bound to a database")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// RequireServerSession is RequireSession for /api/v1/server, which also
+// takes a console session (#200): that one has no database, so no driver.
+func RequireServerSession(next http.Handler) http.Handler {
+	bound := RequireSession(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if sess, ok := auth.FromContext(r.Context()); ok && sess.Kind == auth.KindConsole {
+			next.ServeHTTP(w, r)
+			return
+		}
+		bound.ServeHTTP(w, r)
+	})
+}
+
+// codeDatabaseSessionRequired refuses a console session on a route that
+// works on the database a session signed in to.
+const codeDatabaseSessionRequired = "database_session_required"
+
+// RequireDatabaseSession refuses a console session (403) on the routes of
+// /api/v1/server that work on the session's own database: a console
+// session has none. Other sessions pass.
+func RequireDatabaseSession(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if sess, ok := auth.FromContext(r.Context()); ok && sess.Kind == auth.KindConsole {
+			writeCodedProblem(w, r, http.StatusForbidden, "Database Session Required",
+				"this tool works on the database a session signed in to; a console session has none", codeDatabaseSessionRequired)
 			return
 		}
 		next.ServeHTTP(w, r)

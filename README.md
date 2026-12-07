@@ -138,8 +138,38 @@ another machine sends the password and the code in clear text.
 
 After that, the owner creates the next solutions while signed in
 (**File > New Database...**, or a FileMaker migration). Server accounts (#185)
-and a first-run administrator in the server console (#200) will replace this
-step.
+and the server console's first administrator (below) will replace this step.
+
+#### Server console
+The API serves a server console at `/admin/`: http://localhost:3000/admin/
+through the Web Client, or http://localhost:8080/admin/ on the API itself.
+On a server with no administrator yet, it asks for the setup code, then a name
+and a password, and creates the first server administrator (a server account
+with `administer_server`):
+
+```bash
+# Printed at every start while the server has no administrator
+docker logs file4base-api 2>&1 | grep 'setup code'
+```
+
+Setup happens once: afterwards the page answers that the server is set up, and
+administrators sign in there with their server account. The console manages
+the server accounts (create, enable or disable, delete, password, server roles),
+each account's access to the solutions, and an overview of every account's
+access to every solution. A code set in `FILE4BASE_SETUP_CODE` is used instead
+of the printed one and is never logged; a printed code is valid until the
+server restarts. Wrong codes are throttled per client address, but a printed code is
+still accepted from a throttled address, so wrong guesses cannot lock you out.
+A `FILE4BASE_SETUP_CODE` value never changes, so it is also locked server-wide
+after many wrong codes; `create-admin` (below) still works then. Through the
+Web Client, every browser has Nginx's address, and so shares one throttle,
+unless `FILE4BASE_TRUSTED_PROXIES` names the `file4base-net` subnet
+(`.env.example`). As for the first solution, work on the server itself, through an SSH
+tunnel, or over HTTPS: plain HTTP to another machine sends the code and the
+password in clear text. `create-admin` (below) does the same from the host.
+
+The existing ways of administering the server (`FILE4BASE_SUPER_OWNER`,
+`FILE4BASE_ADMIN_DATABASE`, super-owners) keep working for now.
 
 #### Server administrator recovery
 A server administrator (a server account with `administer_server`) who lost

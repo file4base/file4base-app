@@ -156,6 +156,10 @@ type ServerAdminHandler struct {
 	// scheduler runs the server schedules (server_schedules.go).
 	scheduler *serverScheduler
 
+	// console holds the setup code and throttles of the console's first
+	// run and sign-in (server_console.go).
+	console consoleAuth
+
 	// restoring holds the databases a restore is running on (lockRestore).
 	// backingUp counts the backups being taken of each (beginBackup).
 	restoreMu sync.Mutex
@@ -462,21 +466,26 @@ func (h *ServerAdminHandler) recordAudit(category, action, actor, database, targ
 // outside RequireSession (see desktop_update_handler.go).
 func (h *ServerAdminHandler) RegisterPublicRoutes(r chi.Router) {
 	r.Get("/api/v1/updates/desktop", h.GetDesktopUpdate)
+	h.registerConsolePublicRoutes(r)
 }
 
 // RegisterRoutes mounts the /api/v1/server endpoints (admin/owner only).
+// They take console sessions too (#200), which have no database.
 func (h *ServerAdminHandler) RegisterRoutes(r chi.Router) {
 	r.Route("/api/v1/server", func(r chi.Router) {
-		r.Use(RequireSession)
+		r.Use(RequireServerSession)
 
 		r.Get("/access", h.GetAccess)
+		r.Post("/auth/logout", h.ConsoleLogout)
+		r.Get("/auth/session", h.ConsoleSession)
 
 		// Tools of one database: its owners and admins, for their own
 		// database only (a server administrator may name any database).
+		// A console session has no database of its own: refused here.
 		r.Group(func(r chi.Router) {
 			// A backup holds every table: a server account needs a full
 			// grant (spec 2.2 and 2.3).
-			r.Use(RequireAdmin, RequireFullAccess)
+			r.Use(RequireDatabaseSession, RequireAdmin, RequireFullAccess)
 			r.Get("/backups", h.ListBackups)
 			r.Post("/backups", h.CreateBackup)
 			r.Post("/backups/upload", h.UploadBackup)
@@ -900,8 +909,17 @@ func (h *ServerAdminHandler) CheckContainerUpdates(w http.ResponseWriter, r *htt
 }
 
 // ApplyContainerUpdate creates an automatic pre-update database backup snapshot and prepares/triggers stack update.
+//
+// The snapshot is of the session's database, or of the one the request
+// names. A console session has no database, so it is refused (403
+// database_session_required) rather than updating with no snapshot.
 func (h *ServerAdminHandler) ApplyContainerUpdate(w http.ResponseWriter, r *http.Request) {
 	sess := currentSession(r)
+	if sess.Kind == auth.KindConsole {
+		writeCodedProblem(w, r, http.StatusForbidden, "Database Session Required",
+			"an update first backs up the session's database; a console session has none", codeDatabaseSessionRequired)
+		return
+	}
 	var req struct {
 		Container string `json:"container"`
 		Database  string `json:"database"`
@@ -1035,8 +1053,11 @@ func (h *ServerAdminHandler) GetContainerLogs(w http.ResponseWriter, r *http.Req
 		lines = append(lines,
 			fmt.Sprintf("%s [LOG] database system is ready to accept connections on file4base-net", time.Now().UTC().Add(-30*time.Minute).Format(time.RFC3339)),
 			fmt.Sprintf("%s [LOG] checkpoint complete: wrote catalog buffers; 0 WAL file(s) added, 0 removed", time.Now().UTC().Add(-2*time.Minute).Format(time.RFC3339)),
-			fmt.Sprintf("%s [LOG] active database '%s' verified healthy", time.Now().UTC().Format(time.RFC3339), currentSession(r).Database),
 		)
+		// A console session has no database to report on.
+		if db := currentSession(r).Database; db != "" {
+			lines = append(lines, fmt.Sprintf("%s [LOG] active database '%s' verified healthy", time.Now().UTC().Format(time.RFC3339), db))
+		}
 	default:
 		for _, req := range snap.RecentRequests {
 			lines = append(lines, fmt.Sprintf("%s [%s] %s %s -> %d (%.2f ms) trace=%s",

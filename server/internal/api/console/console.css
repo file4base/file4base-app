@@ -1,0 +1,192 @@
+/* File4Base server console: a neutral look, system fonts, no external
+   resource. Contrast aims at WCAG AA. */
+
+:root {
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --text: #1d2430;
+  --muted: #5a6475;
+  --border: #d5d9e0;
+  --top: #26324a;
+  --accent: #2456a6;
+  --accent-text: #ffffff;
+  --danger: #b3261e;
+  --focus: #f2a900;
+  --full-bg: #1f6b3a;
+  --full-text: #ffffff;
+  --rw-bg: #cfe9d6;
+  --rw-text: #174d2a;
+  --ro-bg: #d6e4f5;
+  --ro-text: #1d3f6e;
+  --none-bg: #eceef1;
+  --none-text: #5a6475;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 15px;
+  line-height: 1.45;
+  color: var(--text);
+  background: var(--bg);
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+[hidden] { display: none !important; }
+
+a { color: var(--accent); }
+code, .mono, pre { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* Header */
+.top {
+  display: flex; align-items: center; gap: 24px;
+  padding: 0 24px; height: 52px;
+  background: var(--top); color: #ffffff;
+}
+.brand { font-weight: 600; font-size: 16px; }
+.brand-sub { font-weight: 400; opacity: 0.8; margin-left: 6px; }
+.nav { display: flex; gap: 4px; flex: 1; }
+.nav a {
+  color: #ffffff; text-decoration: none; padding: 6px 12px; border-radius: 6px;
+}
+.nav a:hover { background: rgba(255, 255, 255, 0.12); }
+.nav a[aria-current="page"] { background: rgba(255, 255, 255, 0.2); }
+.who { margin-left: auto; display: flex; align-items: center; gap: 12px; }
+.top .btn-quiet { color: #ffffff; border-color: rgba(255, 255, 255, 0.5); background: transparent; }
+
+/* Layout */
+main { max-width: 1240px; margin: 0 auto; padding: 24px; outline: none; }
+h1 { font-size: 22px; margin: 0 0 16px; }
+h2 { font-size: 17px; margin: 0 0 8px; }
+.card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  padding: 16px 20px; margin-bottom: 16px;
+}
+.narrow { max-width: 520px; }
+details.card > summary { cursor: pointer; font-weight: 600; }
+details.card[open] > summary { margin-bottom: 12px; }
+.hint { color: var(--muted); font-size: 13px; margin: 4px 0; }
+.hint.block { display: block; }
+.tag {
+  display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 4px;
+  font-size: 12px; background: var(--none-bg); color: var(--muted);
+}
+pre.command {
+  background: #eef0f3; border: 1px solid var(--border); border-radius: 6px;
+  padding: 8px 12px; overflow-x: auto; user-select: all;
+}
+
+/* Forms */
+.field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
+.field label { font-weight: 600; font-size: 14px; }
+input[type="text"], input[type="password"], input[type="search"], select {
+  font: inherit; padding: 6px 8px; border: 1px solid #a9b0bc; border-radius: 6px;
+  background: #ffffff; color: var(--text); min-height: 34px;
+}
+.grid-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 16px; align-items: start; }
+.grid-form .checks, .grid-form .actions { grid-column: 1 / -1; }
+.checks { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 4px 0 12px; }
+.check { display: inline-flex; align-items: center; gap: 4px; }
+.check.reserved { color: var(--muted); }
+fieldset { border: 1px solid var(--border); border-radius: 6px; display: flex; flex-direction: column; gap: 6px; }
+
+.actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.actions.spread { justify-content: space-between; }
+.inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.btn {
+  font: inherit; cursor: pointer; padding: 6px 14px; min-height: 34px;
+  border: 1px solid #a9b0bc; border-radius: 6px; background: #ffffff; color: var(--text);
+}
+.btn:hover:not(:disabled) { background: #eef0f3; }
+.btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.btn-primary:hover:not(:disabled) { background: #1b4685; }
+.btn-danger { color: var(--danger); border-color: var(--danger); }
+.btn-danger:hover:not(:disabled) { background: #fbeceb; }
+.btn-small { padding: 2px 10px; min-height: 28px; font-size: 13px; }
+
+/* Messages */
+.notice { border-radius: 6px; padding: 10px 14px; margin-bottom: 12px; border: 1px solid; }
+.notice-info { background: #eaf1fb; border-color: #b6cdee; }
+.notice-success { background: #e8f5ec; border-color: #a9d5b6; }
+.notice-warning { background: #fdf4e1; border-color: #e8c97c; }
+.notice-error { background: #fbeceb; border-color: #e3a7a3; }
+
+/* Tables */
+.table-wrap { overflow-x: auto; }
+.table { border-collapse: collapse; width: 100%; }
+.table th, .table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.table thead th { font-size: 13px; color: var(--muted); font-weight: 600; white-space: nowrap; }
+.table tbody tr:hover { background: #f8f9fb; }
+.table .center { text-align: center; }
+.row-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.grants th.reserved, .grants td.reserved { color: var(--muted); background: #f6f7f9; }
+.default-row { background: #f8f9fb; }
+.default-row th { font-weight: 600; }
+
+.badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; }
+.badge-on { background: var(--rw-bg); color: var(--rw-text); }
+.badge-off { background: var(--none-bg); color: var(--none-text); }
+
+.account-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.account-name { font-size: 18px; font-weight: 600; margin: 0; }
+
+/* Access overview */
+.matrix th, .matrix td { padding: 6px 8px; }
+.matrix thead th.col-account { text-align: center; }
+.matrix .inactive a { color: var(--muted); }
+.matrix tbody td { text-align: center; }
+.level {
+  display: inline-block; min-width: 64px; padding: 3px 8px; border-radius: 12px;
+  border: 1px solid transparent; font: inherit; font-size: 13px; font-weight: 600; text-align: center;
+}
+button.level { cursor: pointer; }
+.level-full { background: var(--full-bg); color: var(--full-text); }
+.level-read_write { background: var(--rw-bg); color: var(--rw-text); }
+.level-read_only { background: var(--ro-bg); color: var(--ro-text); }
+.level-none { background: var(--none-bg); color: var(--none-text); }
+.level.inherited { font-style: italic; font-weight: 400; border: 1px dashed currentColor; }
+.level.nogrant { font-weight: 400; }
+.level.pending { outline: 2px solid var(--focus); outline-offset: 1px; }
+.legend { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; padding: 0; font-size: 13px; }
+.legend .level { min-width: 48px; }
+
+.savebar {
+  position: sticky; bottom: 0; display: flex; justify-content: flex-end; align-items: center; gap: 12px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 16px;
+  box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.08);
+}
+
+/* Dialogs */
+.dialog { border: 1px solid var(--border); border-radius: 8px; padding: 20px 24px; max-width: 480px; width: 100%; }
+.dialog::backdrop { background: rgba(20, 26, 38, 0.45); }
+
+@media (max-width: 900px) {
+  .grid-form { grid-template-columns: 1fr; }
+  .account-head { flex-direction: column; align-items: flex-start; }
+}
+
+/* Phones: the header wraps instead of overflowing, and the page keeps to
+   the screen; wide tables scroll inside their card. */
+@media (max-width: 640px) {
+  .top { flex-wrap: wrap; height: auto; min-height: 52px; padding: 8px 12px; gap: 4px 12px; }
+  .brand { white-space: nowrap; }
+  .brand-sub { display: none; }
+  .nav { order: 3; flex-basis: 100%; flex-wrap: wrap; }
+  .who { gap: 8px; }
+  main { padding: 12px; }
+  .card { padding: 12px; }
+}
+
+/* The overview keeps its header row and solution column in view. */
+.matrix-wrap { max-height: 70vh; overflow: auto; }
+.matrix thead th { position: sticky; top: 0; background: var(--surface); z-index: 2; }
+.matrix tbody th { position: sticky; left: 0; background: var(--surface); z-index: 1; text-align: left; }
+.matrix thead th:first-child { left: 0; z-index: 3; }
+.matrix .default-row th, .matrix .default-row td { background: #f8f9fb; }
+main:focus-visible { outline: none; }
+.table.matrix { width: auto; min-width: 50%; }
