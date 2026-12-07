@@ -7,7 +7,10 @@ import (
 	"github.com/file4base/file4base-app/server/internal/schema"
 )
 
-// A record's token in the page tree is its record ID, as a path integer.
+// A record's token in the page tree is its record ID, as a prefix-length
+// integer. The boundaries are those of files FileMaker Pro 26 wrote with
+// record IDs 1 to 90,000 (#282): the last two-byte token is bf ff (16,511),
+// 16,512 is c0 00 00, 41,000 is c0 5f a8, and 82,048 is c1 00 00.
 func TestNativeRecordID(t *testing.T) {
 	for _, tc := range []struct {
 		token string
@@ -19,11 +22,21 @@ func TestNativeRecordID(t *testing.T) {
 		{"\x80\x00", 128, true},
 		{"\x80\x05", 133, true},
 		{"\x81\x02", 386, true},
-		{"\xff\xff", 32895, true},
+		{"\xbf\xff", 16511, true},
+		{"\xc0\x00\x00", 16512, true},
+		{"\xc0\x5f\xa8", 41000, true},
+		{"\xc0\xff\xff", 82047, true},
+		{"\xc1\x00\x00", 82048, true},
+		{"\xc1\x1f\x10", 90000, true},
+		{"\xdf\xff\xff", 2113663, true},
 		{"", 0, false},
 		{"\x00", 0, false},
 		{"\x05\x01", 0, false},
-		{"\xc0\x01\x02", 0, false},
+		{"\xc0\x00", 0, false},
+		{"\xff\xff", 0, false},
+		{"\x80\x00\x00", 0, false},
+		{"\xe0\x00\x00", 0, false},
+		{"\xe0\x00\x00\x00", 0, false},
 	} {
 		got, ok := nativeRecordID(tc.token)
 		if got != tc.want || ok != tc.ok {
