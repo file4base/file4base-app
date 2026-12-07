@@ -12,12 +12,14 @@ import (
 	"time"
 
 	"github.com/file4base/file4base-app/server/internal/auth"
+	"github.com/file4base/file4base-app/server/internal/containermeta"
 	"github.com/file4base/file4base-app/server/internal/data"
 	"github.com/file4base/file4base-app/server/internal/dataio"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/extsource"
 	"github.com/file4base/file4base-app/server/internal/repetition"
 	"github.com/file4base/file4base-app/server/internal/schema"
+	"github.com/file4base/file4base-app/server/internal/sourcetext"
 	"github.com/file4base/file4base-app/server/internal/telemetry"
 	"github.com/file4base/file4base-app/server/internal/validation"
 	"github.com/go-chi/chi/v5"
@@ -134,9 +136,24 @@ func fieldPolicyOf(ctx context.Context, driver dbal.DatabaseDriver, sess auth.Se
 	}
 	p := fieldPolicy{}
 	for name, access := range restricted {
-		p[strings.ToLower(name)] = access
+		p[normalizeFieldKey(name)] = access
 	}
 	return p, nil
+}
+
+// normalizeFieldKey reduces a record, sort or criterion key to the
+// lower-cased column name of the field it names: surrounding spaces, an
+// optional "Occurrence::" qualifier (for related reads and layouts) and a
+// "[n]" repetition suffix (repetition.Split) are stripped in one place.
+func normalizeFieldKey(key string) string {
+	key = strings.TrimSpace(key)
+	if i := strings.LastIndex(key, "::"); i >= 0 {
+		key = strings.TrimSpace(key[i+2:])
+	}
+	if field, _, ok := repetition.Split(key); ok {
+		key = field
+	}
+	return strings.ToLower(key)
 }
 
 // policyFor is the field policy of a table for the request's session.
@@ -150,13 +167,9 @@ func policyFor(w http.ResponseWriter, r *http.Request, table string) (fieldPolic
 	return policy, true
 }
 
-// access is the restriction of the field a record key names. A repetition
-// key, "field[n]", names the field it repeats: its access is the field's.
+// access is the restriction of the field a record key names.
 func (p fieldPolicy) access(name string) string {
-	if field, _, ok := repetition.Split(name); ok {
-		name = field
-	}
-	return p[strings.ToLower(name)]
+	return p[normalizeFieldKey(name)]
 }
 
 // hides reports whether a field may not be read: no_access.
@@ -181,12 +194,36 @@ func (p fieldPolicy) refusesRoute(write bool) bool {
 	return false
 }
 
-// strip takes the hidden fields out of records before they are sent.
+// strip takes the hidden fields out of records, and out of their attached
+// source texts and container metadata, before they are sent.
 func (p fieldPolicy) strip(rows ...map[string]interface{}) {
+	if len(p) == 0 {
+		return
+	}
 	for _, row := range rows {
 		for name := range row {
 			if p.hides(name) {
 				delete(row, name)
+			}
+		}
+		if texts, ok := row[sourcetext.Key].(map[string]string); ok {
+			for name := range texts {
+				if p.hides(name) {
+					delete(texts, name)
+				}
+			}
+			if len(texts) == 0 {
+				delete(row, sourcetext.Key)
+			}
+		}
+		if meta, ok := row[containermeta.Key].(map[string]containermeta.Entry); ok {
+			for name := range meta {
+				if p.hides(name) {
+					delete(meta, name)
+				}
+			}
+			if len(meta) == 0 {
+				delete(row, containermeta.Key)
 			}
 		}
 	}
@@ -845,7 +882,7 @@ func (h *DataHandler) FindRows(w http.ResponseWriter, r *http.Request) {
 	names := []string{body.Options.SortBy}
 	for _, req := range body.Requests {
 		for _, c := range req.Criteria {
-			if c.RelationshipID == "" {
+			if c.RelationshipID == "" && len(c.OccurrencePath) == 0 {
 				names = append(names, c.FieldName)
 			}
 		}
