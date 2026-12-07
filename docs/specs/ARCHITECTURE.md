@@ -77,9 +77,12 @@ file4base-app/
 ├── AGENTS.md                         # Root agent guidelines
 ├── CHANGELOG.md
 ├── VERSION                           # Single source of truth for the version
-├── docker-compose.yml                # PostgreSQL + API + Web Client services
-├── docker-compose.mariadb.yml        # the same stack on MariaDB
-├── docker-compose.sqlite.yml         # the API alone, solutions in SQLite files
+├── docker-compose.yml                # Unified Compose stack (includes deploy/${DB_ENGINE:-postgres}/compose.yml)
+├── deploy/
+│   ├── compose.base.yml              # Shared API and Web Client services
+│   ├── postgres/compose.yml          # PostgreSQL 16 engine overlay
+│   ├── mariadb/compose.yml           # MariaDB 11 engine overlay
+│   └── sqlite/compose.yml            # Embedded SQLite engine overlay
 ├── .env.example                      # Template for docker-compose configuration
 ├── docs/
 │   ├── index.html                    # GitHub Pages landing page
@@ -151,7 +154,7 @@ To guarantee predictable container orchestration, monitoring, and avoid namespac
 | **Container & Image** | Go API Server | `file4base-api` | `8080:8080` | Core Go REST engine |
 | **Container & Image** | File4Base Web Client | `file4base-web` | `3000:80` | Nginx reverse proxy & Flutter Web |
 | **Container & Image** | PostgreSQL DB | `file4base-postgres` | `5432:5432` | Primary relational database engine |
-| **Container & Image** | MariaDB DB | `file4base-mariadb` | `3306:3306` | Alternative engine (`docker-compose.mariadb.yml`) |
+| **Container & Image** | MariaDB DB | `file4base-mariadb` | `3306:3306` | Alternative engine (`DB_ENGINE=mariadb`) |
 | **Bridge Network** | System Network | `file4base-net` | N/A | Isolated inter-container communications |
 | **Named Volume** | PostgreSQL Storage | `file4base-postgres-data` | N/A | Persistent PostgreSQL data catalog |
 | **Named Volume** | MariaDB Storage | `file4base-mariadb-data` | N/A | Persistent MariaDB data catalog |
@@ -159,7 +162,7 @@ To guarantee predictable container orchestration, monitoring, and avoid namespac
 ### Strict Enforcement Rules
 1. **Explicit Container Names**: Never omit `container_name:` in `docker-compose.yml`. Relying on Docker Compose default naming generates irregular names like `<dir>-api-1` or `api`. The API container must always be explicitly named `file4base-api`.
 2. **Versioned Images**: Images are tagged with the application version (`cloudresources/file4base-api:X.Y.Z`, `cloudresources/file4base-web:X.Y.Z`), never left untagged. The default tag in `docker-compose.yml` follows the root `VERSION` file and can be overridden with `FILE4BASE_VERSION` (namespace: `FILE4BASE_REGISTRY`). `scripts/publish_images.sh` publishes multi-arch (`linux/amd64`, `linux/arm64`, `linux/arm/v7`) images (macOS, Windows, Linux, Intel and Raspberry Pi) to Docker Hub with the version tag and `latest`.
-3. **Persistent Volumes**: Database data lives only in the named volumes above, which survive `docker compose down` (only `down -v` removes them). Whole-server dumps are taken with `engine-backup` (the engine's own tools, on PostgreSQL and MariaDB; see the README, "Data persistence and backups"), and `scripts/backup_postgres.sh` remains for PostgreSQL. The control store is not in these dumps yet; its planned encryption key is `FILE4BASE_BACKUP_KEY`.
+3. **Persistent Volumes**: Database data lives only in the named volumes above, which survive `docker compose down` (only `down -v` removes them). Whole-server dumps are taken with `engine-backup` (`docker exec file4base-api /app/server engine-backup /app/data/backups/<name>.sql.gz` for PostgreSQL and MariaDB, or `sqlite-backup` for SQLite; see the README, "Backups and restore"). The control store is not in these dumps yet; its planned encryption key is `FILE4BASE_BACKUP_KEY`.
 4. **Network Aliases**: The `file4base-api` container must declare network aliases `api`, `server`, and `file4base-api` within `file4base-net` so internal reverse proxies and services can resolve it deterministically.
 
 ## 6. Security Architecture

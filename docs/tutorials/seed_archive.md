@@ -79,10 +79,11 @@ docker compose up -d --build
 ```bash
 # Or MariaDB (fresh install only; an existing .env is kept)
 if [ -e .env ]; then echo ".env exists: kept as is"; else (umask 077 &&
-  echo "MARIADB_PASSWORD=$(openssl rand -hex 32)" > .env &&
+  echo "DB_ENGINE=mariadb" > .env &&
+  echo "MARIADB_PASSWORD=$(openssl rand -hex 32)" >> .env &&
   echo "MARIADB_ROOT_PASSWORD=$(openssl rand -hex 32)" >> .env); fi
 echo "FILE4BASE_SUPER_OWNER=boreal_seed_archive_db:curator" >> .env
-docker compose -f docker-compose.mariadb.yml up -d --build
+docker compose up -d --build
 ```
 
 This starts three containers: `file4base-postgres` (or `file4base-mariadb`),
@@ -100,8 +101,8 @@ connect to the same API over an AES-256-GCM encrypted payload channel and
 behave identically: the desktop app to `http://127.0.0.1:8080` by default, the
 Web Client to the address it was opened from.
 
-With MariaDB, add `-f docker-compose.mariadb.yml` to every `docker compose`
-command of this tutorial.
+With `DB_ENGINE=mariadb` set in `.env`, the same `docker compose` commands apply
+throughout this tutorial.
 
 ---
 
@@ -641,8 +642,9 @@ Choose **File > Manage > Security...**:
   complete `.f4p` bundle (including tables, records, layouts, scripts, value
   lists, accounts, and table/layout permissions) to your configured reference
   folder.
-- **PostgreSQL Cluster Backup**: Run `./scripts/backup_postgres.sh backup` from
-  the host terminal to create a full `pg_dumpall` archive in `./backups`.
+- **PostgreSQL / MariaDB Cluster Backup**: Run
+  `docker exec file4base-api /app/server engine-backup /app/data/backups/<name>.sql.gz`
+  from the host terminal to create a full engine dump in `./data/backups`.
 
 ---
 
