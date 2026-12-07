@@ -16,6 +16,7 @@ import (
 	"github.com/file4base/file4base-app/server/internal/dataio"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/extsource"
+	"github.com/file4base/file4base-app/server/internal/repetition"
 	"github.com/file4base/file4base-app/server/internal/schema"
 	"github.com/file4base/file4base-app/server/internal/telemetry"
 	"github.com/file4base/file4base-app/server/internal/validation"
@@ -149,14 +150,23 @@ func policyFor(w http.ResponseWriter, r *http.Request, table string) (fieldPolic
 	return policy, true
 }
 
+// access is the restriction of the field a record key names. A repetition
+// key, "field[n]", names the field it repeats: its access is the field's.
+func (p fieldPolicy) access(name string) string {
+	if field, _, ok := repetition.Split(name); ok {
+		name = field
+	}
+	return p[strings.ToLower(name)]
+}
+
 // hides reports whether a field may not be read: no_access.
 func (p fieldPolicy) hides(name string) bool {
-	return p[strings.ToLower(name)] == schema.FieldNoAccess
+	return p.access(name) == schema.FieldNoAccess
 }
 
 // blocksWrite reports whether a field may not be written: view_only or no_access.
 func (p fieldPolicy) blocksWrite(name string) bool {
-	a := p[strings.ToLower(name)]
+	a := p.access(name)
 	return a == schema.FieldViewOnly || a == schema.FieldNoAccess
 }
 
