@@ -267,8 +267,11 @@ func compileLayoutContract(definition []byte) (*LayoutContract, error) {
 type LayoutField struct {
 	ContractField
 	// Occurrence is the field's occurrence, resolved: the layout's when
+	// OccurrenceName is the occurrence the object names, or its parent's if
 	// the object names none.
 	OccurrenceName string
+	// TableName is the base table of OccurrenceName.
+	TableName string
 	// Related is a field read from another occurrence than the layout's,
 	// or in a portal: the Data API names it Occurrence::Field.
 	Related bool
@@ -387,6 +390,7 @@ func (s *Service) ResolveLayout(ctx context.Context, id string) (*ResolvedLayout
 		if t == nil {
 			return f, false
 		}
+		f.TableName = t.Name
 		found := false
 		for i, c := range t.Columns {
 			if c.Name == cf.Field {

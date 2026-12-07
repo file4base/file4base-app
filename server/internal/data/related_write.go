@@ -27,15 +27,24 @@ func (s *Service) OnTransaction(tx dbal.DatabaseDriver) *Service {
 	return &c
 }
 
+// PathTarget resolves the last occurrence side of path, seen from the occurrence
+// contextName of tableName. Only the catalog (and table read access) is read.
+func (s *Service) PathTarget(ctx context.Context, tableName, contextName string, path []string) (RelationSide, error) {
+	w, err := s.walkOf(ctx, tableName, contextName, path)
+	if err != nil {
+		return RelationSide{}, err
+	}
+	return w.hops[len(w.hops)-1].to, nil
+}
+
 // PathEnd names the table of the last occurrence of path, seen from the
 // occurrence contextName of tableName, and whether that occurrence is another
 // solution's. Only the catalog is read.
 func (s *Service) PathEnd(ctx context.Context, tableName, contextName string, path []string) (string, bool, error) {
-	w, err := s.walkOf(ctx, tableName, contextName, path)
+	end, err := s.PathTarget(ctx, tableName, contextName, path)
 	if err != nil {
 		return "", false, err
 	}
-	end := w.hops[len(w.hops)-1].to
 	return end.TableName, end.External != nil, nil
 }
 

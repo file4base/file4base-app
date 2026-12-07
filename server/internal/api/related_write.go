@@ -58,7 +58,7 @@ type RelatedFirstWriteBody struct {
 // conflicting concurrent change that the database refused answers 409 too.
 func (h *DataHandler) UpdateFirstRelatedAlong(w http.ResponseWriter, r *http.Request) {
 	table := requestTable(r)
-	reader, ok := h.authorize(w, r, table, false)
+	reader, ok := h.authorizeFields(w, r, table, false, "", true)
 	if !ok {
 		return
 	}
@@ -118,6 +118,9 @@ func (h *DataHandler) UpdateFirstRelatedAlong(w http.ResponseWriter, r *http.Req
 		body.RecordID, body.ExpectID, body.Record)
 	switch {
 	case errors.Is(err, data.ErrFirstRelatedChanged):
+		if current != nil {
+			policy.strip(current)
+		}
 		writeRelatedChanged(w, current)
 		return
 	case isTxConflict(err):

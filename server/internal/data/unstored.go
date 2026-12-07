@@ -13,6 +13,7 @@ import (
 	"github.com/file4base/file4base-app/server/internal/calc"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/fmsql"
+	"github.com/file4base/file4base-app/server/internal/repetition"
 )
 
 // Unstored calculations, and the related records they read.
@@ -62,9 +63,11 @@ type relatedReader struct {
 	// list whose records share a key, or several formulas reading through the
 	// same relationship, query it once; plans keeps what reading across a
 	// relationship needs, resolved once.
-	hops     map[string][]map[string]interface{}
-	plans    map[string]*hopPlan
-	readable map[string]error
+	hops      map[string][]map[string]interface{}
+	plans     map[string]*hopPlan
+	readable  map[string]error
+	hidden    map[string]map[string]bool
+	hiddenErr map[string]error
 	// opened keeps the reader of each table of another solution an external
 	// occurrence names, or why it cannot be read.
 	opened map[string]openedTable
@@ -112,7 +115,8 @@ func (st *readState) reader(s *Service, scope string) *relatedReader {
 	r := &relatedReader{s: s, readState: st, scope: scope,
 		calcs: map[string][]calculation{}, fields: map[string]fieldSet{},
 		hops: map[string][]map[string]interface{}{}, plans: map[string]*hopPlan{},
-		readable: map[string]error{}, opened: map[string]openedTable{},
+		readable: map[string]error{}, hidden: map[string]map[string]bool{}, hiddenErr: map[string]error{},
+		opened: map[string]openedTable{},
 		routes: map[routeKey]resolvedRoute{}, overflow: map[string]bool{}, sums: map[string]calc.RelatedTotals{}}
 	st.readers[db] = r
 	return r
@@ -123,6 +127,14 @@ func (st *readState) reader(s *Service, scope string) *relatedReader {
 // which is what an administrator and the server's own work get.
 func (s *Service) WithReadAccess(canRead func(ctx context.Context, tableName string) (bool, error)) *Service {
 	s.canRead = canRead
+	return s
+}
+
+// WithHiddenFields makes the service ask which fields of a table the caller
+// may not read (FileMaker's <No Access>), enforced in calculations,
+// EvaluateExpression, ExecuteSQL, DistinctValues, and serial reads (#233).
+func (s *Service) WithHiddenFields(fn func(ctx context.Context, tableName string) (map[string]bool, error)) *Service {
+	s.hiddenFields = fn
 	return s
 }
 
@@ -140,6 +152,51 @@ func (r *relatedReader) checkRead(ctx context.Context, tableName string) error {
 	}
 	r.readable[tableName] = err
 	return err
+}
+
+// hiddenIn returns the lower-cased fields of tableName the caller may not read.
+func (r *relatedReader) hiddenIn(ctx context.Context, tableName string) (map[string]bool, error) {
+	if r.s.hiddenFields == nil {
+		return nil, nil
+	}
+	if err, failed := r.hiddenErr[tableName]; failed {
+		return nil, err
+	}
+	if m, known := r.hidden[tableName]; known {
+		return m, nil
+	}
+	raw, err := r.s.hiddenFields(ctx, tableName)
+	if err != nil {
+		r.hiddenErr[tableName] = err
+		return nil, err
+	}
+	norm := make(map[string]bool, len(raw))
+	for name, hidden := range raw {
+		if hidden {
+			norm[strings.ToLower(strings.TrimSpace(name))] = true
+		}
+	}
+	r.hidden[tableName] = norm
+	return norm, nil
+}
+
+// checkFieldRead returns ErrNoAccess when field in tableName is hidden from the caller.
+func (r *relatedReader) checkFieldRead(ctx context.Context, tableName, field string) error {
+	hidden, err := r.hiddenIn(ctx, tableName)
+	if err != nil {
+		return err
+	}
+	if len(hidden) == 0 {
+		return nil
+	}
+	key := strings.TrimSpace(field)
+	if base, _, ok := repetition.Split(key); ok {
+		key = base
+	}
+	if hidden[strings.ToLower(key)] {
+		return fmt.Errorf("%w: %s.%s", ErrNoAccess, tableName, field)
+	}
+	return nil
 }
 
 // fillUnstored computes the unstored calculations of every row.
@@ -218,8 +275,15 @@ func (r *relatedReader) fill(ctx context.Context, tableName string, rows []map[s
 			}
 			r.computing[key] = true
 			env := &unstoredContext{
-				RecordContext: c.recordContext(row),
-				reader:        r, ctx: ctx, table: tableName, occurrence: c.occurrence, row: row,
+				RecordContext:  c.recordContext(row),
+				reader:         r,
+				ctx:            ctx,
+				table:          tableName,
+				occurrence:     c.occurrence,
+				row:            row,
+				checkOwnFields: true,
+				ownReader:      r,
+				ownTable:       tableName,
 			}
 			answer, err := calc.EvaluateWith(c.expr, env, c.result)
 			delete(r.computing, key)

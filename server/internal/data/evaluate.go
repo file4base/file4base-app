@@ -385,9 +385,17 @@ func (e *evaluator) evaluate(ctx context.Context, recordID string) ([]Expression
 		// own occurrence, as a formula typed in the Data Viewer is in
 		// FileMaker.
 		env := &envContext{unstoredContext: &unstoredContext{
-			RecordContext: calc.RecordContext{Record: record, Repeats: fields.repeating(), Variables: scope},
-			reader:        e.reader, ctx: ctx, table: at.from.table, occurrence: at.from.occurrence, row: at.from.row,
-			pin: at.pin}, get: e.get}
+			RecordContext:  calc.RecordContext{Record: record, Repeats: fields.repeating(), Variables: scope},
+			reader:         e.reader,
+			ctx:            ctx,
+			table:          at.from.table,
+			occurrence:     at.from.occurrence,
+			row:            at.from.row,
+			pin:            at.pin,
+			checkOwnFields: true,
+			ownReader:      at.rows,
+			ownTable:       at.table,
+		}, get: e.get}
 		if i < len(e.in.Self) && e.in.Self[i].bound() {
 			env.self = e.in.Self[i]
 		}
@@ -480,6 +488,9 @@ func (s *Service) overlayEdit(ctx context.Context, reader *relatedReader, tableN
 	}
 	for name, v := range values {
 		if _, known := fields[name]; known && !isCalculation[name] && name != "id" {
+			if reader != nil && reader.checkFieldRead(ctx, tableName, name) != nil {
+				continue
+			}
 			row[name] = v
 		}
 	}

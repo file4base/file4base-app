@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -64,11 +65,22 @@ type NextSerialValue struct {
 // number field: FileMaker's GetNextSerialValue.
 func (h *DataHandler) GetNextSerialValue(w http.ResponseWriter, r *http.Request) {
 	table, field := requestTable(r), chi.URLParam(r, "field")
-	svc, ok := h.authorize(w, r, table, false)
+	svc, ok := h.authorizeFields(w, r, table, false, "", true)
 	if !ok {
 		return
 	}
+	policy, ok := policyFor(w, r, table)
+	if !ok {
+		return
+	}
+	if !refuseHidden(w, r, policy, field) {
+		return
+	}
 	next, err := svc.NextSerialValue(r.Context(), table, field)
+	if errors.Is(err, data.ErrNoAccess) {
+		writeForbidden(w, r, err.Error())
+		return
+	}
 	if err != nil {
 		writeDataError(w, r, http.StatusBadRequest, "Serial Number Error", err)
 		return
@@ -81,8 +93,16 @@ func (h *DataHandler) GetNextSerialValue(w http.ResponseWriter, r *http.Request)
 // field: FileMaker's Set Next Serial Value. It needs the edit privilege.
 func (h *DataHandler) SetNextSerialValue(w http.ResponseWriter, r *http.Request) {
 	table, field := requestTable(r), chi.URLParam(r, "field")
-	svc, ok := h.authorizeAction(w, r, table, true, data.ActionEdit)
+	svc, ok := h.authorizeFields(w, r, table, true, data.ActionEdit, true)
 	if !ok {
+		return
+	}
+	policy, ok := policyFor(w, r, table)
+	if !ok {
+		return
+	}
+	if policy.blocksWrite(field) {
+		writeForbidden(w, r, "you do not have permission to modify the field "+field)
 		return
 	}
 	// The value is a number or a text, such as "INV0001".
