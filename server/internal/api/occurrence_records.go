@@ -174,7 +174,7 @@ func (h *DataHandler) relatedOrigin(w http.ResponseWriter, r *http.Request) (*da
 		return nil, origin, false
 	}
 	if origin.External == nil {
-		svc, ok := h.authorize(w, r, origin.Table, false)
+		svc, ok := h.authorizeFields(w, r, origin.Table, false, "", true)
 		return svc, origin, ok
 	}
 	return svc, origin, true
@@ -234,7 +234,7 @@ func (h *DataHandler) OccurrenceTable(w http.ResponseWriter, r *http.Request) {
 	sess := currentSession(r)
 	if end != nil {
 		driver, sess = end.driver, end.session
-	} else if _, ok := h.authorize(w, r, origin.Table, false); !ok {
+	} else if _, ok := h.authorizeFields(w, r, origin.Table, false, "", true); !ok {
 		return
 	}
 	table, found, err := schema.NewService(driver).TableByName(r.Context(), origin.Table)

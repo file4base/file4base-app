@@ -1,0 +1,74 @@
+--- server/testdata/dataapi/gen_reference.py
++++ gen_recordids.py
+@@ -1,5 +1,9 @@
+ #!/usr/bin/env python3
+-"""Generate F4B_DataAPI_Reference.xml (FMSaveAsXML 2.3.0.0) for FMUpgradeTool --generateDBFile.
++"""Generate F4B_RecordIDs.xml: the Data API reference design plus a Seq table whose
++"Build Seq Records" script creates 90,000 records (F4B_SEQ_BATCHES x 1,000), so record IDs cross 16,511 and 82,047 (3-byte
++record tokens, issue #282). Derived from gen_reference.py; all data synthetic.
++
++Original docstring: Generate F4B_DataAPI_Reference.xml (FMSaveAsXML 2.3.0.0) for FMUpgradeTool --generateDBFile.
+ 
+ Synthetic reference file for the File4Base Data API conformance suite (issue #208, P0).
+ All names and values are synthetic. Records are not part of Save-as-XML: the
+@@ -11,7 +15,7 @@
+ import json, os, sys, base64
+ from xml.sax.saxutils import escape as _esc
+ 
+-FILE = "F4B_DataAPI_Reference"
++FILE = "F4B_RecordIDs"
+ 
+ def q(s):
+     return _esc(str(s), {'"': "&quot;"})
+@@ -144,6 +148,11 @@
+     F("Price", "Number"),
+     F("Active", "Number"),
+ ])
++table("Seq", 134, [
++    F("SeqNo", "Number", serial=True, index="All"),
++    F("cRecID", "Number", "Calculated", calc="Get ( RecordID )", stored=True),
++    F("gSeqReport", "Text", glob=True, comment="Build Seq Records output"),
++])
+ 
+ # Table occurrences: name -> base table
+ TOS = [
+@@ -154,6 +163,7 @@
+     ("Line_Product", "Products"),
+     ("Contacts", "Contacts"), ("Contact_Customer", "Customers"),
+     ("Products", "Products"),
++    ("Seq", "Seq"),
+ ]
+ TO = {}
+ for i, (n, bt) in enumerate(TOS):
+@@ -448,6 +458,7 @@
+     ("layout", "OrderLines", "OrderLines", all_fields("OrderLines")),
+     ("layout", "Contacts", "Contacts", all_fields("Contacts")),
+     ("layout", "Products", "Products", all_fields("Products")),
++    ("layout", "Seq", "Seq", all_fields("Seq")),
+     ("layout", "Setup_Report", "Customers", [("big", E(C, "gReport"))]),
+     ("sep", "-", "Customers"),
+     # FMUpgradeTool --generateDBFile turns layout folder end markers (isFolder="Marker") into
+@@ -624,6 +635,8 @@
+     ("folder", "Setup"),
+     ("script", "Build Reference Data"),
+     ("script", "Self Check"),
++    ("script", "Make 1000 Seq"),
++    ("script", "Build Seq Records"),
+     ("end", "Setup"),
+ ] + ([("script", n) for n in ("DBG_IfFalse", "DBG_IfTrue", "DBG_Loop")] if os.environ.get("F4B_DEBUG") else [])
+ SCRIPT_ID = {n: i for i, (k, n) in enumerate(SCRIPTS, 1) if k == "script"}
+@@ -785,6 +798,14 @@
+     d["API_ReturnContext"] = s
+     d["Build Reference Data"] = build_data_script()
+     d["Self Check"] = self_check_script()
++    t = S()
++    for _ in range(1000): st_new(t)
++    st_commit(t); d["Make 1000 Seq"] = t
++    t = S(); st_errcap(t, True); st_goto_layout(t, "Seq")
++    for _ in range(int(os.environ.get("F4B_SEQ_BATCHES", "90"))): st_perform(t, "Make 1000 Seq")
++    st_showall(t)
++    st_setfield(t, "Seq", "gSeqReport", '"SEQ count=" & Get ( FoundCount ) & " maxRecID=" & ExecuteSQL ( "SELECT MAX(cRecID) FROM \\"Seq\\"" ; "" ; "" ) & " maxSeqNo=" & ExecuteSQL ( "SELECT MAX(SeqNo) FROM \\"Seq\\"" ; "" ; "" ) & " err=" & Get ( LastError )')
++    st_commit(t); st_exit(t, "Seq::gSeqReport"); d["Build Seq Records"] = t
+     if os.environ.get("F4B_DEBUG"):  # control-flow probes (generateDBFile linkage)
+         t = S(); st_if(t, "0"); st_setvar(t, "$x", '"inside"'); st_endif(t); st_exit(t, '"iffalse ok"'); d["DBG_IfFalse"] = t
+         t = S(); st_if(t, "1"); st_setvar(t, "$x", '"inside"'); st_endif(t); st_exit(t, '"iftrue ok " & $x'); d["DBG_IfTrue"] = t

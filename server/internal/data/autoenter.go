@@ -701,7 +701,11 @@ func (a *autoEnter) nearest(ctx context.Context, f *autoField, row map[string]in
 		return nil, false, nil
 	}
 	target := path[0].to.TableName
-	if err := a.relatedReader().checkRead(ctx, target); err != nil {
+	rd := a.relatedReader()
+	if err := rd.checkRead(ctx, target); err != nil {
+		return nil, false, nil
+	}
+	if err := rd.checkFieldRead(ctx, target, o.LookedUpField); err != nil {
 		return nil, false, nil
 	}
 	types, err := a.s.tableFields(ctx, target)
@@ -943,6 +947,9 @@ func (s *Service) NextSerialValue(ctx context.Context, tableName, field string) 
 
 func (s *Service) nextSerialValue(ctx context.Context, reader *relatedReader, tableName, field string) (string, error) {
 	if err := reader.checkRead(ctx, tableName); err != nil {
+		return "", err
+	}
+	if err := reader.checkFieldRead(ctx, tableName, field); err != nil {
 		return "", err
 	}
 	col, err := s.serialColumn(ctx, s.driver.DB(), tableName, field, false)

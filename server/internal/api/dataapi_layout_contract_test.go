@@ -201,7 +201,7 @@ func withoutValueLists(keys []string) []string {
 }
 
 // noAccessEntry is the entry FileMaker Server gives for a field the
-// account may not see.
+// account may not see; skipped until #213 migrates privilege-set field rules.
 func noAccessEntry(raw json.RawMessage) bool {
 	var e struct {
 		Name string `json:"name"`

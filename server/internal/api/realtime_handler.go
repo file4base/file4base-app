@@ -271,7 +271,10 @@ func changeEventFor(r *http.Request, occurrenceTable string) (realtime.Event, bo
 			// records are shown, and telling every client the table changed
 			// each time would make them all reload and evaluate again.
 			switch strings.ToLower(rest[i:]) {
-			case "/related", "/related-first", "/related-along", "/evaluate":
+			// A write along a path changes the table at its end, which the
+			// handler reports once committed (data.NoteWrite), not the one in
+			// its path.
+			case "/related", "/related-first", "/related-along", "/evaluate", "/related-first/update":
 				return realtime.Event{}, false
 			}
 		}

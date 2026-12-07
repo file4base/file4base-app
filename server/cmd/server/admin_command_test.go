@@ -88,17 +88,68 @@ func TestAdminCommands(t *testing.T) {
 	if after.Revision <= acc.Revision {
 		t.Errorf("revision %d after recovery, was %d: open sessions would survive", after.Revision, acc.Revision)
 	}
+	if after.MustChangePassword {
+		t.Error("a password chosen at the host is not to be changed")
+	}
 
-	code, out, _, _ = adminRun(t, path, "", nil, "reset-password", "--generate", "spare")
+	// The output holds the generated password: failures never print it.
+	code, out, _, audit = adminRun(t, path, "", nil, "reset-password", "--generate", "spare")
 	if code != 0 || !strings.Contains(out, "Password: ") {
-		t.Fatalf("--generate: code %d out %q", code, out)
+		t.Fatalf("--generate: code %d", code)
 	}
 	generated := strings.TrimSpace(strings.SplitN(strings.SplitN(out, "Password: ", 2)[1], "\n", 2)[0])
 	if len(generated) != 20 {
-		t.Fatalf("generated password %q, want 20 characters", generated)
+		t.Fatalf("generated password of %d characters, want 20", len(generated))
 	}
-	if _, err := store.AuthenticateServerAccount(ctx, "spare", generated); err != nil {
-		t.Errorf("the generated password does not sign in: %v", err)
+	spare, err := store.AuthenticateServerAccount(ctx, "spare", generated)
+	if err != nil {
+		t.Fatalf("the generated password does not sign in: %v", err)
+	}
+	if !spare.MustChangePassword || !strings.Contains(out, "must be changed at the next sign-in") {
+		t.Error("a generated password is to be changed at the next sign-in")
+	}
+	if len(audit) != 1 || !strings.Contains(audit[0], "to be changed at the next sign-in") || strings.Contains(audit[0], generated) {
+		t.Error("the log line says the password is to be changed, without the password")
+	}
+
+	// Each command is in the control store's audit, newest first, without
+	// a password.
+	events, err := store.ListHostEvents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"reset-password Spare", "reset-password Boss", "create-admin Boss"}
+	if len(events) != len(want) {
+		t.Fatalf("%d host events, want %d", len(events), len(want))
+	}
+	for i, ev := range events {
+		if ev.Action+" "+ev.AccountName != want[i] {
+			t.Errorf("host event %d is %q %q, want %q", i, ev.Action, ev.AccountName, want[i])
+		}
+		if strings.Contains(ev.Details, generated) || strings.Contains(ev.Details, "pass-1") {
+			t.Errorf("host event %d holds a password", i)
+		}
+	}
+	if !strings.Contains(events[0].Details, "to be changed at the next sign-in") || !strings.Contains(events[1].Details, "enabled") {
+		t.Errorf("host events do not say what changed: %+v", events)
+	}
+}
+
+// A first administrator created with a generated password changes it at the
+// first sign-in; one the person at the host typed does not.
+func TestAdminCommandCreateAdminGeneratedMustBeChanged(t *testing.T) {
+	path, store := newControlStoreFile(t)
+	code, out, errOut, _ := adminRun(t, path, "", nil, "create-admin", "--generate", "Boss")
+	if code != 0 || !strings.Contains(out, "Password: ") {
+		t.Fatalf("create-admin --generate: code %d err %q", code, errOut)
+	}
+	generated := strings.TrimSpace(strings.SplitN(strings.SplitN(out, "Password: ", 2)[1], "\n", 2)[0])
+	acc, err := store.AuthenticateServerAccount(context.Background(), "boss", generated)
+	if err != nil {
+		t.Fatalf("the generated password does not sign in: %v", err)
+	}
+	if !acc.MustChangePassword || !strings.Contains(out, "must be changed at the next sign-in") {
+		t.Error("a generated first password is to be changed at the first sign-in")
 	}
 }
 

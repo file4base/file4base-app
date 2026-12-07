@@ -54,6 +54,11 @@ function statusBadge(active) {
   return el('span', { class: active ? 'badge badge-on' : 'badge badge-off', text: active ? 'Active' : 'Disabled' });
 }
 
+// mustChangeBadge marks an account whose holder has to change its password.
+function mustChangeBadge(account) {
+  return account.must_change_password ? el('span', { class: 'badge badge-off', text: 'Password to change' }) : null;
+}
+
 // --- setup and sign-in -------------------------------------------------------
 
 export function renderSetup(main, ctx) {
@@ -110,24 +115,35 @@ export function renderSignIn(main, ctx) {
   const name = el('input', { type: 'text', autocomplete: 'username', required: true, maxLength: 64 });
   const password = el('input', { type: 'password', autocomplete: 'current-password', required: true });
   const submit = el('button', { type: 'submit', class: 'btn btn-primary', text: 'Sign in' });
+  // Any server account changes its own password with the current one.
+  const change = el('button', { type: 'button', class: 'btn', text: 'Change my password', on: { click: () => {
+    if (!form.reportValidity()) return;
+    const current = password.value;
+    password.value = '';
+    renderChangePassword(main, ctx, name.value.trim(), current, false);
+  } } });
   const form = el('form', { class: 'card narrow' },
     el('p', { text: 'Sign in with a server account that has the administer_server role.' }),
     msg.node,
     field('Username', name),
     field('Password', password),
-    el('div', { class: 'actions' }, submit));
+    el('div', { class: 'actions' }, change, submit));
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (!form.reportValidity()) return;
     msg.clear();
     await busy(submit, async () => {
+      const current = password.value;
+      password.value = '';
       try {
-        const res = await api.login(name.value.trim(), password.value);
-        password.value = '';
+        const res = await api.login(name.value.trim(), current);
         setToken(res.token);
         ctx.navigate('#/accounts');
       } catch (err) {
-        password.value = '';
+        if (err.code === 'password_change_required') {
+          renderChangePassword(main, ctx, name.value.trim(), current, true);
+          return;
+        }
         msg.show('error', err.status === 401 ? 'The username or the password is not right.' : err.message);
       }
     });
@@ -136,14 +152,69 @@ export function renderSignIn(main, ctx) {
   name.focus();
 }
 
+// renderChangePassword asks for a new password, after a sign-in was refused
+// with password_change_required (required) or at the holder's request. The
+// current password stays in this page's closure only, and is dropped once
+// the change is sent.
+function renderChangePassword(main, ctx, name, current, required) {
+  const msg = messages();
+  const pw = passwordInputs('New password');
+  const submit = el('button', { type: 'submit', class: 'btn btn-primary', text: 'Change the password' });
+  const cancel = el('button', { type: 'button', class: 'btn', text: 'Cancel', on: { click: () => { current = ''; renderSignIn(main, ctx); } } });
+  const form = el('form', { class: 'card narrow' },
+    el('p', { text: required
+      ? `An administrator set the password of ${name} to be changed. Choose a new one to sign in.`
+      : `Choose a new password for ${name}. Its other sessions end when it changes.` }),
+    msg.node,
+    ...pw.fields,
+    el('div', { class: 'actions' }, cancel, submit));
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!form.reportValidity()) return;
+    const next = pw.check();
+    if (next === null) return;
+    msg.clear();
+    await busy(submit, async () => {
+      try {
+        await api.changePassword(name, current, next);
+      } catch (err) {
+        if (err.status === 401 || err.status === 409) {
+          current = '';
+          ctx.flash('error', err.status === 401 ? 'The username or the password is not right.' : err.message);
+          renderSignIn(main, ctx);
+          return;
+        }
+        msg.error(err);
+        return;
+      }
+      current = '';
+      try {
+        const res = await api.login(name, next);
+        setToken(res.token);
+        ctx.flash('success', 'The password was changed.');
+        ctx.navigate('#/accounts');
+      } catch (err) {
+        ctx.flash(err.code === 'no_server_role' ? 'info' : 'error', `The password was changed. ${err.message}`);
+        renderSignIn(main, ctx);
+      }
+    });
+  });
+  page(main, 'Change your password', form);
+  pw.first.focus();
+}
+
 // --- account actions shared by the list and the account page ----------------
 
 async function askPassword(account) {
   return openDialog(`Set the password of ${account.name}`, (close) => {
     const pw = passwordInputs('New password');
+    // Checked by default: whoever sets a password for someone else knows it.
+    const mustChange = el('input', { type: 'checkbox', checked: true });
     const form = el('form', {},
       el('p', { class: 'hint', text: 'The account\'s sessions end when its password changes.' }),
       ...pw.fields,
+      el('div', { class: 'checks' },
+        el('label', {}, mustChange, ' Must be changed at the next sign-in')),
       el('div', { class: 'actions' },
         el('button', { type: 'button', class: 'btn', text: 'Cancel', on: { click: () => close(null) } }),
         el('button', { type: 'submit', class: 'btn btn-primary', text: 'Set the password' })));
@@ -151,7 +222,7 @@ async function askPassword(account) {
       event.preventDefault();
       if (!form.reportValidity()) return;
       const value = pw.check();
-      if (value !== null) close(value);
+      if (value !== null) close({ password: value, mustChange: mustChange.checked });
     });
     setTimeout(() => pw.first.focus(), 0);
     return form;
@@ -165,7 +236,7 @@ const accountActions = {
   async password(account) {
     const value = await askPassword(account);
     if (value === null) return null;
-    return api.setPassword(account.id, account.revision, value);
+    return api.setPassword(account.id, account.revision, value.password, value.mustChange);
   },
   async remove(account) {
     const ok = await confirmDialog(`Delete ${account.name}?`,
@@ -224,7 +295,7 @@ export async function renderAccounts(main, ctx) {
       el('th', { attrs: { scope: 'row' } },
         el('a', { href: `#/accounts/${encodeURIComponent(a.id)}`, text: a.name }),
         self ? el('span', { class: 'tag', text: 'you' }) : null),
-      el('td', {}, statusBadge(a.active)),
+      el('td', {}, statusBadge(a.active), ' ', mustChangeBadge(a)),
       el('td', { text: rolesText(a.roles) }),
       el('td', { text: formatDate(a.updated_at) }),
       el('td', {}, el('div', { class: 'row-actions' }, toggle, pwd, del)));
@@ -328,7 +399,7 @@ export async function renderAccount(main, ctx, id) {
 
   const summary = el('div', { class: 'card account-head' },
     el('div', {},
-      el('p', { class: 'account-name' }, account.name, ' ', statusBadge(account.active)),
+      el('p', { class: 'account-name' }, account.name, ' ', statusBadge(account.active), ' ', mustChangeBadge(account)),
       el('p', { class: 'hint', text: `Revision ${account.revision}, last changed ${formatDate(account.updated_at)}. Any change ends the account's open sessions.` })),
     el('div', { class: 'actions' }, toggle, pwd, del));
 

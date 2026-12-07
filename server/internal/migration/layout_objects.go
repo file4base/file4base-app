@@ -32,8 +32,8 @@ import (
 // layout's library, each with its style (layout_css.go), its name, tooltip
 // and hide condition. Objects grouped together are kept one by one. A tab
 // control or slide control shows the objects of its front panel.
-// Buttons, portals, popovers, web viewers and charts are not converted here
-// yet; the report says, once per layout, which ones were left out.
+// Buttons, portals, popovers, web viewers and charts convert here too; any
+// remaining unsupported kinds are listed once per layout in the report.
 
 // LayoutObjectCount counts the layout objects of one FileMaker kind: how many
 // the source has, and how many were migrated.
@@ -246,8 +246,6 @@ var pendingObjectKinds = map[string]string{
 	"Portal":          "portal",
 	"Popover Button":  "popover button",
 	"PopoverPanel":    "popover",
-	"Web Viewer":      "web viewer",
-	"Chart":           "chart",
 	"Group":           "group",
 	"External Object": "external object",
 }
@@ -264,9 +262,12 @@ type nativeLayout struct {
 	ids            map[string]bool
 	objectIDs      map[*xmlNode]string
 
-	pending        map[string]int // FileMaker kinds left out, by readable name
-	hideUnbound    int
-	tooltipUnbound int // tooltip calculations that could not be bound, left without a tooltip
+	pending          map[string]int // FileMaker kinds left out, by readable name
+	hideUnbound      int
+	tooltipUnbound   int // tooltip calculations that could not be bound, left without a tooltip
+	webViewerUnbound int // web viewer URL calculations that could not be bound
+	chartEmpty       int // charts whose <Chart> XML was omitted (e.g. FMDeveloperTool --saveAsXML)
+	chartUnbound     int // chart calculations that could not be bound
 	unreachable    int
 	alongPath      int
 	missingField   int
@@ -523,6 +524,10 @@ func (l *nativeLayout) convertObject(obj *xmlNode) {
 		ok = l.graphic(obj, base)
 	case kind == "Button":
 		ok = l.button(obj, findFirstChild(obj, "Button"), base)
+	case kind == "Web Viewer":
+		ok = l.webViewer(obj, base)
+	case kind == "Chart":
+		ok = l.chart(obj, base)
 	default:
 		readable := pendingObjectKinds[kind]
 		if readable == "" {
@@ -1463,6 +1468,15 @@ func (l *nativeLayout) report() []ReportItem {
 	if l.tooltipUnbound > 0 {
 		review = append(review, plural(l.tooltipUnbound, "tooltip calculation")+" that could not be bound to the imported fields, left without a tooltip")
 	}
+	if l.webViewerUnbound > 0 {
+		review = append(review, plural(l.webViewerUnbound, "web viewer")+" whose URL calculation could not be bound to the imported fields, left empty")
+	}
+	if l.chartEmpty > 0 {
+		review = append(review, plural(l.chartEmpty, "chart")+" whose <Chart> definition is empty (FMDeveloperTool --saveAsXML omits chart specifications; re-export with FileMaker Pro Tools > Save a Copy as XML)")
+	}
+	if l.chartUnbound > 0 {
+		review = append(review, plural(l.chartUnbound, "chart")+" with a series or title calculation that could not be bound to the imported fields")
+	}
 	if l.unreachable > 0 {
 		review = append(review, plural(l.unreachable, "field")+" of an occurrence no relationship joins to the layout's, shown as unavailable")
 	}
@@ -2143,4 +2157,327 @@ func forEachLayoutObject(def map[string]interface{}, fn func(map[string]interfac
 			}
 		}
 	}
+}
+
+func (l *nativeLayout) webViewer(obj *xmlNode, out map[string]interface{}) bool {
+	out["type"] = "web_viewer"
+	out["style"] = l.style(obj, []string{"web_viewer"}, false)
+	var paramNode *xmlNode
+	if ext := findFirstChild(obj, "External"); ext != nil {
+		if wv := findFirstChild(ext, "WebViewer"); wv != nil {
+			if pvs := findFirstChild(wv, "ParameterValues"); pvs != nil {
+				for _, p := range pvs.Children {
+					if p.Name == "Parameter" && (firstAttr(p, "id") == "0" || paramNode == nil) {
+						paramNode = p
+						if firstAttr(p, "id") == "0" {
+							break
+						}
+					}
+				}
+			}
+			if paramNode == nil {
+				paramNode = findFirstChild(wv, "Calculation")
+			}
+		}
+	}
+	if paramNode != nil {
+		formula := calculationText(paramNode)
+		if lit, isLit := calcLiteral(formula); isLit {
+			out["text"] = lit
+		} else if strings.TrimSpace(formula) != "" {
+			if bound, ok := l.bindFormula(formula); ok {
+				out["url_formula"] = bound
+				out["text"] = ""
+			} else {
+				l.webViewerUnbound++
+				out["text"] = ""
+			}
+		} else {
+			out["text"] = ""
+		}
+	} else {
+		out["text"] = ""
+	}
+	return true
+}
+
+func (l *nativeLayout) chart(obj *xmlNode, out map[string]interface{}) bool {
+	out["type"] = "chart"
+	out["style"] = l.style(obj, []string{"chart"}, false)
+
+	cfg := map[string]interface{}{
+		"chart_type":       "column",
+		"data_source":      "found_set",
+		"summarize_groups": true,
+		"series":           []interface{}{},
+		"show_values":      false,
+		"show_legend":      false,
+		"show_percentages": false,
+	}
+
+	var ch *xmlNode
+	if ext := findFirstChild(obj, "External"); ext != nil {
+		ch = findFirstChild(ext, "Chart")
+	}
+	if ch == nil {
+		ch = findFirstChild(obj, "Chart")
+	}
+	if ch == nil || len(ch.Children) == 0 {
+		l.chartEmpty++
+		out["chart_config"] = cfg
+		return true
+	}
+
+	// Title
+	if titleNode := childPath(ch, "Title", "Text"); titleNode != nil {
+		if txt, formula, unbound := l.bindChartText(titleNode); txt != "" {
+			cfg["title"] = txt
+		} else if formula != "" {
+			cfg["title_formula"] = formula
+		} else if unbound {
+			l.chartUnbound++
+		}
+	}
+
+	// Visual & Legend
+	if vis := findFirstChild(ch, "Visual"); vis != nil {
+		if tp := findFirstChild(vis, "Type"); tp != nil {
+			cfg["chart_type"] = normalizeChartType(tp.Text)
+		}
+		if sdp := findFirstChild(vis, "ShowDataPoints"); sdp != nil {
+			cfg["show_values"] = parseBoolAttr(sdp, "value") || parseBoolAttr(sdp, "pieShowActual")
+			cfg["show_percentages"] = parseBoolAttr(sdp, "pieShowPercent")
+		}
+	}
+	if leg := findFirstChild(ch, "Legend"); leg != nil {
+		st := strings.TrimSpace(firstAttr(leg, "style"))
+		cfg["show_legend"] = st != "" && !strings.EqualFold(st, "None")
+	}
+
+	// Palette colors from VisualExtension > SeriesColor > Color (#RRGGBBAA -> #RRGGBB)
+	var palette []string
+	if sc := childPath(ch, "VisualExtension", "SeriesColor"); sc != nil {
+		for _, c := range sc.Children {
+			if c.Name == "Color" {
+				if hex := normalizeChartColor(c.Text); hex != "" {
+					palette = append(palette, hex)
+				}
+			}
+		}
+	}
+
+	// Axis titles
+	if xTitle := childPath(ch, "ChartAxis", "XAxisList", "Axis", "Title", "Text"); xTitle != nil {
+		if txt, formula, _ := l.bindChartText(xTitle); txt != "" {
+			cfg["x_axis_title"] = txt
+		} else if formula != "" {
+			cfg["x_axis_title"] = formula
+		}
+	}
+	if yTitle := childPath(ch, "ChartAxis", "YAxisList", "Axis", "Title", "Text"); yTitle != nil {
+		if txt, formula, _ := l.bindChartText(yTitle); txt != "" {
+			cfg["y_axis_title"] = txt
+		} else if formula != "" {
+			cfg["y_axis_title"] = formula
+		}
+	}
+
+	// Data source & related path
+	preferredOcc := l.occName
+	if src := findFirstChild(ch, "SeriesSource"); src != nil {
+		switch strings.ToLower(strings.TrimSpace(firstAttr(src, "source"))) {
+		case "current record", "current record (delimited data)":
+			cfg["data_source"] = "current_record"
+			cfg["summarize_groups"] = false
+		case "related records":
+			cfg["data_source"] = "related_records"
+			cfg["summarize_groups"] = true
+			if grp := findFirstChild(src, "ShowRecordGroupDataWhenSorted"); grp != nil {
+				cfg["summarize_groups"] = strings.EqualFold(strings.TrimSpace(grp.Text), "True")
+			}
+			if ref := findFirstChild(src, "TableOccurrenceReference"); ref != nil {
+				if occName := strings.TrimSpace(firstAttr(ref, "name")); occName != "" {
+					preferredOcc = occName
+				}
+			}
+		default:
+			cfg["data_source"] = "found_set"
+			if grp := findFirstChild(src, "ShowRecordGroupDataWhenSorted"); grp != nil {
+				cfg["summarize_groups"] = strings.EqualFold(strings.TrimSpace(grp.Text), "True")
+			} else {
+				cfg["summarize_groups"] = false
+			}
+		}
+	}
+
+	// X & Y Series
+	series := []interface{}{}
+	if cs := findFirstChild(ch, "ChartSeries"); cs != nil {
+		if xs := findFirstChild(cs, "XSeriesList"); xs != nil {
+			for _, s := range xs.Children {
+				if s.Name != "Series" {
+					continue
+				}
+				valNode := findFirstChild(s, "Value")
+				raw := calculationText(valNode)
+				if strings.TrimSpace(raw) == "" {
+					continue
+				}
+				field, formula, occ, unbound := l.bindChartFieldOrFormula(raw, preferredOcc)
+				if unbound {
+					l.chartUnbound++
+				}
+				if cfg["data_source"] == "related_records" && occ != "" && !strings.EqualFold(occ, l.occName) {
+					preferredOcc = occ
+				}
+				if field != "" {
+					cfg["category_field"] = field
+				} else if formula != "" {
+					cfg["category_formula"] = formula
+				}
+				break
+			}
+		}
+		if ys := findFirstChild(cs, "YSeriesList"); ys != nil {
+			idx := 0
+			for _, s := range ys.Children {
+				if s.Name != "Series" {
+					continue
+				}
+				valNode := findFirstChild(s, "Value")
+				raw := calculationText(valNode)
+				if strings.TrimSpace(raw) == "" {
+					continue
+				}
+				field, formula, occ, unbound := l.bindChartFieldOrFormula(raw, preferredOcc)
+				if unbound {
+					l.chartUnbound++
+				}
+				if cfg["data_source"] == "related_records" && occ != "" && !strings.EqualFold(occ, l.occName) {
+					preferredOcc = occ
+				}
+				if field == "" && formula == "" {
+					continue
+				}
+				entry := map[string]interface{}{
+					"field": field,
+				}
+				if formula != "" {
+					entry["formula"] = formula
+				}
+				if titleNode := childPath(s, "Title", "Text"); titleNode != nil {
+					if txt, fTitle, _ := l.bindChartText(titleNode); txt != "" {
+						entry["label"] = txt
+					} else if fTitle != "" {
+						entry["label"] = fTitle
+					}
+				}
+				if idx < len(palette) {
+					entry["color"] = palette[idx]
+				}
+				idx++
+				series = append(series, entry)
+			}
+		}
+	}
+	cfg["series"] = series
+
+	// Resolve relationship / occurrence path if data_source == "related_records"
+	if cfg["data_source"] == "related_records" && preferredOcc != "" && !strings.EqualFold(preferredOcc, l.occName) {
+		cfg["occurrence"] = preferredOcc
+		if o, ok := l.ctx.binding.occByName[strings.ToLower(preferredOcc)]; ok && o.id != l.occID {
+			occs, rels := l.ctx.occurrencePath(l.occID, o.id)
+			if len(rels) == 1 {
+				cfg["relationship_id"] = rels[0]
+			} else if len(occs) > 1 {
+				path := make([]interface{}, len(occs))
+				for i, id := range occs {
+					path[i] = l.ctx.occNames[id]
+				}
+				cfg["occurrence_path"] = path
+			}
+		}
+	}
+
+	out["chart_config"] = cfg
+	return true
+}
+
+func (l *nativeLayout) bindChartText(textNode *xmlNode) (literal, formula string, unbound bool) {
+	raw := calculationText(textNode)
+	if strings.TrimSpace(raw) == "" {
+		return "", "", false
+	}
+	if lit, ok := calcLiteral(raw); ok {
+		return lit, "", false
+	}
+	if bound, ok := l.bindFormula(raw); ok {
+		return "", bound, false
+	}
+	return "", "", true
+}
+
+var reSimpleFieldRef = regexp.MustCompile(`^(?:([A-Za-z0-9_À-ÿ ]+)::)?([A-Za-z0-9_À-ÿ ]+)$`)
+
+func (l *nativeLayout) bindChartFieldOrFormula(raw, preferredOcc string) (field, formula, resolvedOcc string, unbound bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", "", false
+	}
+	if m := reSimpleFieldRef.FindStringSubmatch(trimmed); m != nil {
+		occRef := strings.TrimSpace(m[1])
+		fieldRef := strings.TrimSpace(m[2])
+		lookupOcc := preferredOcc
+		if occRef != "" {
+			lookupOcc = occRef
+		} else if lookupOcc == "" {
+			lookupOcc = l.occName
+		}
+		if o, found := l.ctx.binding.occByName[strings.ToLower(lookupOcc)]; found {
+			if names := l.ctx.binding.fields[o.table]; names != nil {
+				if col, ok := names.resolve(fieldRef); ok {
+					// If an explicit occurrence matches preferredOcc (or the layout's),
+					// store its column name so chart grouping works directly.
+					if o.id == l.occID || strings.EqualFold(o.name, preferredOcc) || strings.EqualFold(lookupOcc, preferredOcc) {
+						return col, "", o.name, false
+					}
+				}
+			}
+		}
+	}
+	if bound, ok := l.bindFormula(trimmed); ok {
+		return "", bound, "", false
+	}
+	return "", "", "", true
+}
+
+func normalizeChartType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "bar", "horizontal bar":
+		return "bar"
+	case "line":
+		return "line"
+	case "area":
+		return "area"
+	case "pie":
+		return "pie"
+	case "scatter":
+		return "scatter"
+	default:
+		return "column"
+	}
+}
+
+func normalizeChartColor(raw string) string {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(s, "#") {
+		return ""
+	}
+	if len(s) == 9 {
+		return strings.ToUpper(s[:7])
+	}
+	if len(s) == 7 {
+		return strings.ToUpper(s)
+	}
+	return ""
 }

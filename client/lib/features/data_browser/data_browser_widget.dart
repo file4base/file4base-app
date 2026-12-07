@@ -21,6 +21,8 @@ import 'package:file4base_client/features/layout_engine/models/chart_definition.
 import 'package:file4base_client/features/layout_engine/models/layout_definition.dart';
 import 'package:file4base_client/features/layout_engine/script_trigger_runtime.dart';
 import 'package:file4base_client/features/layout_engine/view_format_tools.dart';
+import 'package:file4base_client/features/layout_engine/web_viewer_controller.dart';
+import 'package:file4base_client/features/layout_engine/web_viewer_widget.dart';
 import 'package:file4base_client/main.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
@@ -166,6 +168,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
         RelatedFieldHost,
         PortalRowHost,
         ScriptTriggerHost,
+        WebViewerActionHost,
         DocumentActionHost,
         ImportRecordsHost {
   /// Without privileges, this solution's records take every command, the
@@ -980,9 +983,24 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
   /// The figures each chart draws, by the id of its object. A chart groups by
   /// its own category field, which need not be what the layout groups by.
   final Map<String, SummaryResultModel> _chartFigures = {};
+  final Map<String, List<Map<String, dynamic>>> _chartRelatedRows = {};
+  String? _chartRelatedRecordId;
 
   List<LayoutObjectModel> get _chartObjects =>
       widget.layout?.objects.where((o) => o.type == 'chart').toList() ?? const [];
+
+  bool _usesSummaryEndpoint(ChartConfigModel config) =>
+      config.dataSource == ChartDataSource.foundSet &&
+      config.summarizeGroups &&
+      ChartType.isGrouped(config.chartType) &&
+      (config.categoryField?.isNotEmpty ?? false) &&
+      config.drawnSeries.isNotEmpty &&
+      config.drawnSeries.every(
+        (s) => s.field.isNotEmpty &&
+            widget.table.columns.any(
+              (c) => c.name == s.field && c.fieldType.toUpperCase() == 'SUMMARY',
+            ),
+      );
 
   /// Reads the figures of every chart on the layout, over the found set.
   Future<void> _loadChartFigures() async {
@@ -992,8 +1010,7 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
 
     for (final object in charts) {
       final config = object.chart;
-      // A scatter plots the records themselves, so it needs no figures.
-      if (!ChartType.isGrouped(config.chartType)) continue;
+      if (!_usesSummaryEndpoint(config)) continue;
       try {
         final figures = await widget.apiClient.summarize(
           widget.table.name,
@@ -1006,6 +1023,74 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
       } catch (_) {
         // The chart draws its notice; the rest of the layout is unaffected.
         if (mounted) setState(() => _chartFigures.remove(object.id));
+      }
+    }
+    if (charts.any((o) => o.chart.usesRelatedRecords)) {
+      unawaited(_loadRelatedChartRows());
+    }
+  }
+
+  /// Loads related rows for charts configured with `related_records` (#192).
+  Future<void> _loadRelatedChartRows() async {
+    final relatedCharts = _chartObjects
+        .where((o) => o.chart.isBound && o.chart.usesRelatedRecords)
+        .toList();
+    if (relatedCharts.isEmpty) return;
+
+    final current = _records.elementAtOrNull(_currentIndex);
+    final recordId = current?['id']?.toString() ?? '';
+    if (recordId.isEmpty || current?[_draftKey] == true) {
+      if (mounted && _chartRelatedRows.isNotEmpty) {
+        setState(() {
+          _chartRelatedRecordId = null;
+          _chartRelatedRows.clear();
+        });
+      }
+      return;
+    }
+
+    if (_chartRelatedRecordId != recordId) {
+      _chartRelatedRecordId = recordId;
+      _chartRelatedRows.clear();
+    }
+
+    for (final object in relatedCharts) {
+      final config = object.chart;
+      try {
+        late final List<Map<String, dynamic>> rows;
+        if (config.occurrencePath.isNotEmpty) {
+          final res = await widget.apiClient.listRelatedAlong(
+            widget.table.name,
+            recordId,
+            path: config.occurrencePath,
+            context: widget.layout?.tableOccurrence,
+          );
+          rows = res.records;
+        } else {
+          final occName = config.occurrence?.trim() ?? '';
+          final occ = occName.isEmpty
+              ? null
+              : _occurrences.values
+                  .where((o) => o.name.toLowerCase() == occName.toLowerCase())
+                  .firstOrNull;
+          final target = occ == null ? null : _relationshipTo(occ);
+          final relId = target?.relationship.id ?? config.relationshipId;
+          if (relId == null || relId.isEmpty) continue;
+          final page = await widget.apiClient.listRelatedRows(
+            widget.table.name,
+            recordId,
+            relationshipId: relId,
+            occurrence: target?.occurrence.name ?? (occName.isEmpty ? null : occName),
+            side: target?.side,
+          );
+          rows = page.records;
+        }
+        if (!mounted || _records.elementAtOrNull(_currentIndex)?['id']?.toString() != recordId) {
+          return;
+        }
+        setState(() => _chartRelatedRows[object.id] = rows);
+      } catch (_) {
+        if (mounted) setState(() => _chartRelatedRows.remove(object.id));
       }
     }
   }
@@ -1022,26 +1107,50 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
       );
     }
 
-    // A series must name a summary field for a grouped chart; a plain field
-    // has no figure over a group.
-    final data = ChartType.isGrouped(config.chartType)
-        ? chartDataFromSummary(
+    final current = _records.elementAtOrNull(_currentIndex);
+    final savedRecords = _records.where((r) => r[_draftKey] != true).toList();
+    late final ChartData data;
+    String? notice;
+
+    switch (config.dataSource) {
+      case ChartDataSource.currentRecord:
+        data = chartDataFromCurrentRecord(config, current, formatCategory: _mergeFieldText);
+      case ChartDataSource.relatedRecords:
+        final relRows = _chartRelatedRows[object.id];
+        if (relRows == null) {
+          data = const ChartData();
+          notice = 'Reading the figures…';
+        } else {
+          data = ChartType.isGrouped(config.chartType)
+              ? chartDataFromGroupedRecords(config, relRows, formatCategory: _mergeFieldText)
+              : chartDataFromRecords(config, relRows);
+        }
+      default:
+        if (!ChartType.isGrouped(config.chartType)) {
+          data = chartDataFromRecords(config, savedRecords);
+        } else if (_usesSummaryEndpoint(config)) {
+          data = chartDataFromSummary(
             config,
             _chartFigures[object.id],
             formatCategory: _mergeFieldText,
-          )
-        : chartDataFromRecords(
-            config,
-            _records.where((r) => r[_draftKey] != true).toList(),
           );
+          if (data.isEmpty && _chartFigures[object.id] == null) {
+            notice = 'Reading the figures…';
+          }
+        } else {
+          data = chartDataFromGroupedRecords(
+            config,
+            savedRecords,
+            formatCategory: _mergeFieldText,
+          );
+        }
+    }
 
     return ChartView(
       config: config,
       data: data,
       isDark: isDark,
-      notice: data.isEmpty && _chartFigures[object.id] == null
-          ? 'Reading the figures…'
-          : null,
+      notice: notice,
     );
   }
 
@@ -1099,6 +1208,9 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
           for (final t in results[2] as List<TableModel>) t.id: t,
         };
       });
+      if (_chartObjects.any((o) => o.chart.usesRelatedRecords)) {
+        unawaited(_loadRelatedChartRows());
+      }
     } catch (_) {
       // Left empty on purpose: see _relatedContext.
     }
@@ -1109,7 +1221,12 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
   bool get _layoutUsesRelationships {
     final objects = widget.layout?.objects;
     if (objects == null) return false;
-    return objects.any((o) => o.type == 'portal' || (o.fieldBinding?.readsRelated ?? false));
+    return objects.any(
+      (o) =>
+          o.type == 'portal' ||
+          (o.fieldBinding?.readsRelated ?? false) ||
+          (o.type == 'chart' && o.chart.usesRelatedRecords),
+    );
   }
 
   // ─── Value lists (#31) ─────────────────────────────────────────────────────
@@ -1503,6 +1620,9 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
     _fieldDebounceTimers.clear();
     _fieldSaving.clear();
     _resolveRelatedValueLists();
+    if (_chartObjects.any((o) => o.chart.usesRelatedRecords)) {
+      unawaited(_loadRelatedChartRows());
+    }
 
     if (_records.isEmpty) return;
     final record = _records[_currentIndex];
@@ -2641,6 +2761,8 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
     // (#32, #37).
     if (layoutChanged && oldWidget.layout?.id != widget.layout?.id) {
       _chartFigures.clear();
+      _chartRelatedRows.clear();
+      _chartRelatedRecordId = null;
       unawaited(_loadChartFigures());
       if (_layoutIsReport) {
         _reportFigures = const {};
@@ -2694,6 +2816,10 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
     for (final t in _fieldDebounceTimers.values) {
       t?.cancel();
     }
+    for (final wv in _webViewerControllers.values) {
+      wv.dispose();
+    }
+    _webViewerControllers.clear();
     super.dispose();
   }
 
@@ -5218,139 +5344,163 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
     return child;
   }
 
+  final Map<String, WebViewerController> _webViewerControllers = {};
+  final Map<String, String> _webViewerUrls = {};
+  final Map<String, ({LayoutDefinitionModel layout, LayoutObjectModel obj, String recordId})>
+      _webViewerUrlQueue = {};
+  final Set<String> _webViewerUrlPending = {};
+
+  WebViewerController _webViewerControllerFor(String objectId) =>
+      _webViewerControllers.putIfAbsent(objectId, WebViewerController.new);
+
+  String? _webViewerUrlOf(
+    LayoutDefinitionModel layout,
+    LayoutObjectModel obj,
+    Map<String, dynamic> record,
+  ) {
+    final formula = obj.urlFormula;
+    if (formula == null || formula.trim().isEmpty) return obj.text;
+    final recordId = record['id']?.toString() ?? '';
+    if (recordId.isEmpty || record[_draftKey] == true) return '';
+    final key = '${obj.id}|$recordId|$_hiddenGeneration|${_hiddenRecordGeneration[recordId] ?? 0}';
+    final known = _webViewerUrls[key];
+    if (known != null) return known;
+    if (_webViewerUrlPending.add(key)) {
+      if (_webViewerUrlQueue.isEmpty) {
+        scheduleMicrotask(() => unawaited(_evaluateWebViewerUrls()));
+      }
+      _webViewerUrlQueue[key] = (layout: layout, obj: obj, recordId: recordId);
+    }
+    return null;
+  }
+
+  Future<void> _evaluateWebViewerUrls() async {
+    final queued = Map.of(_webViewerUrlQueue);
+    _webViewerUrlQueue.clear();
+    final answers = <String, String>{};
+    final byLayout = <String, List<String>>{};
+    for (final e in queued.entries) {
+      byLayout.putIfAbsent(e.value.layout.id, () => []).add(e.key);
+    }
+    for (final keys in byLayout.values) {
+      final layout = queued[keys.first]!.layout;
+      final formulas = {for (final k in keys) queued[k]!.obj.urlFormula!}.toList();
+      final formulaIndex = {for (final (i, f) in formulas.indexed) f: i};
+      final recordIds = {for (final k in keys) queued[k]!.recordId}.toList();
+      final texts = <String, Map<int, String>>{};
+      for (var f = 0; f < formulas.length; f += 50) {
+        final chunk = formulas.sublist(f, math.min(f + 50, formulas.length));
+        for (var r = 0; r < recordIds.length; r += ApiClient.maxEvaluatedRecords) {
+          final chunkIds =
+              recordIds.sublist(r, math.min(r + ApiClient.maxEvaluatedRecords, recordIds.length));
+          try {
+            final results = await widget.apiClient.evaluateForRecords(
+              widget.table.name,
+              expressions: chunk,
+              self: [for (final _ in chunk) null],
+              recordIds: chunkIds,
+              occurrence: layout.tableOccurrence,
+              resultType: 'Text',
+            );
+            for (final id in chunkIds) {
+              final answered = results[id] ?? const <EvaluationModel>[];
+              for (final (j, result) in answered.indexed) {
+                if (j < chunk.length) {
+                  (texts[id] ??= {})[f + j] = result.error.isEmpty ? result.text : '';
+                }
+              }
+            }
+          } on Exception catch (_) {
+            // Unanswered URL formulas stay empty until the next attempt.
+          }
+          if (!mounted) return;
+        }
+      }
+      for (final k in keys) {
+        final entry = queued[k]!;
+        final i = formulaIndex[entry.obj.urlFormula!]!;
+        answers[k] = texts[entry.recordId]?[i] ?? '';
+      }
+    }
+    if (!mounted) return;
+    if (_webViewerUrls.length > 2000) _webViewerUrls.clear();
+    setState(() {
+      for (final e in answers.entries) {
+        _webViewerUrlPending.remove(e.key);
+        _webViewerUrls[e.key] = e.value;
+      }
+    });
+  }
+
   Widget _buildWebViewerObject(
     LayoutObjectModel obj,
     Map<String, dynamic> record,
     bool isDark,
     bool isFindMode,
   ) {
-    final resolvedUrl = isFindMode ? obj.text : _resolveTextForRecord(obj.text, record).trim();
-    final photoBytes = _tryDecodeBase64Image(record['photo']?.toString());
-    final recipeTitle = record['name']?.toString() ?? '';
-    final recipeDesc = record['description']?.toString() ?? '';
-    final recipeAuthor = record['author']?.toString() ?? '';
+    final layout = widget.layout;
+    final hasFormula = obj.urlFormula != null && obj.urlFormula!.trim().isNotEmpty;
+    final String resolvedUrl;
+    if (isFindMode) {
+      resolvedUrl = '';
+    } else if (hasFormula && layout != null) {
+      resolvedUrl = (_webViewerUrlOf(layout, obj, record) ?? '').trim();
+    } else {
+      resolvedUrl = _resolveTextForRecord(obj.text, record).trim();
+    }
 
-    return Container(
-      key: ValueKey('web-viewer-${obj.id}'),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF161B22) : Colors.white,
-        border: Border.all(
-          color: isDark ? const Color(0xFF38404B) : const Color(0xFFD1D5DB),
-        ),
-        borderRadius: BorderRadius.circular(obj.style.cornerRadius),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF21262D) : const Color(0xFFF3F4F6),
-              border: Border(
-                bottom: BorderSide(
-                  color: isDark ? const Color(0xFF30363D) : const Color(0xFFE5E7EB),
-                ),
-              ),
-            ),
-            child: Row(
-              children: [
-                const Icon(Icons.public, size: 16, color: Color(0xFF0066CC)),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: isDark ? const Color(0xFF0D1117) : Colors.white,
-                      borderRadius: BorderRadius.circular(4),
-                      border: Border.all(
-                        color: isDark ? const Color(0xFF30363D) : const Color(0xFFD1D5DB),
-                      ),
-                    ),
-                    child: Text(
-                      resolvedUrl.isNotEmpty ? resolvedUrl : '(No URL specified for this record)',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: resolvedUrl.isNotEmpty
-                            ? const Color(0xFF0066CC)
-                            : Colors.grey.shade500,
-                      ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                if (resolvedUrl.startsWith('http'))
-                  FilledButton.tonalIcon(
-                    onPressed: () => actionOpenUrl(resolvedUrl),
-                    icon: const Icon(Icons.open_in_new, size: 15),
-                    label: const Text('Open in Browser', style: TextStyle(fontSize: 12)),
-                  ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: resolvedUrl.isEmpty
-                ? Center(
-                    child: Text(
-                      'No URL is set on this record.',
-                      style: TextStyle(fontSize: 13, color: Colors.grey.shade500),
-                    ),
-                  )
-                : SingleChildScrollView(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (recipeTitle.isNotEmpty) ...[
-                          Text(
-                            recipeTitle,
-                            style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
-                          ),
-                          if (recipeAuthor.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 4),
-                              child: Text(
-                                'Recipe by $recipeAuthor',
-                                style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
-                              ),
-                            ),
-                          const SizedBox(height: 12),
-                        ],
-                        if (recipeDesc.isNotEmpty) ...[
-                          Text(
-                            '"$recipeDesc"',
-                            style: const TextStyle(fontSize: 14, fontStyle: FontStyle.italic),
-                          ),
-                          const SizedBox(height: 16),
-                        ],
-                        if (photoBytes != null && photoBytes.isNotEmpty)
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxHeight: 340, maxWidth: 520),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(6),
-                              child: Image.memory(photoBytes, fit: BoxFit.contain, gaplessPlayback: true),
-                            ),
-                          ),
-                        const SizedBox(height: 16),
-                        InkWell(
-                          onTap: () => actionOpenUrl(resolvedUrl),
-                          child: Text(
-                            resolvedUrl,
-                            style: const TextStyle(
-                              fontSize: 13,
-                              color: Color(0xFF0066CC),
-                              decoration: TextDecoration.underline,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-          ),
-        ],
-      ),
+    final controller = _webViewerControllerFor(obj.id)..syncDefaultUrl(resolvedUrl);
+
+    return WebViewerWidget(
+      objectId: obj.id,
+      controller: controller,
+      isDark: isDark,
+      cornerRadius: obj.style.cornerRadius,
+      isFindMode: isFindMode,
+      onOpenExternal: actionOpenUrl,
     );
+  }
+
+  @override
+  Future<int> actionSetWebViewer({
+    required String objectName,
+    required String action,
+    String? url,
+  }) async {
+    final layout = widget.layout;
+    if (layout == null) return 116;
+    final needle = objectName.trim().toLowerCase();
+    final found = layout.objects
+        .where(
+          (o) =>
+              o.type == 'web_viewer' &&
+              ((o.name ?? '').toLowerCase() == needle || o.id.toLowerCase() == needle),
+        )
+        .firstOrNull;
+    if (found == null) return 116;
+
+    final controller = _webViewerControllerFor(found.id);
+    switch (action) {
+      case 'reset':
+        controller.reset();
+        return 0;
+      case 'reload':
+        controller.reload();
+        return 0;
+      case 'go_back':
+        controller.goBack();
+        return 0;
+      case 'go_forward':
+        controller.goForward();
+        return 0;
+      case 'go_to_url':
+        final next = (url ?? '').trim();
+        if (next.isEmpty || !WebViewerController.isSafeScheme(next)) return 5;
+        controller.goToUrl(next);
+        return 0;
+      default:
+        return 5;
+    }
   }
 
   /// Runs the button's assigned action.
@@ -6404,9 +6554,11 @@ class DataBrowserWidgetState extends State<DataBrowserWidget>
   Future<bool> actionGoToObject(String objectName) async {
     final layout = widget.layout;
     if (layout == null) return false;
+    final needle = objectName.toLowerCase();
     final found = layout.objects.where((o) =>
-        o.id.toLowerCase() == objectName.toLowerCase() ||
-        (o.fieldBinding?.fieldName.toLowerCase() == objectName.toLowerCase())).firstOrNull;
+        o.id.toLowerCase() == needle ||
+        (o.name ?? '').toLowerCase() == needle ||
+        (o.fieldBinding?.fieldName.toLowerCase() == needle)).firstOrNull;
     if (found == null) return false;
     if (found.fieldBinding != null) {
       _lastFocusedBrowseField = found.fieldBinding!.fieldName;

@@ -266,6 +266,7 @@ var supportedScriptSteps = map[string]string{
 	"go to field":               "Go to Field",
 	"go to next field":          "Go to Next Field",
 	"go to object":              "Go to Object",
+	"set web viewer":            "Set Web Viewer",
 	"go to related record":      "Go to Related Record",
 	"go to portal row":          "Go to Portal Row",
 	"enter browse mode":         "Enter Browse Mode",
@@ -599,6 +600,8 @@ func AnalyzeAndConvert(req MigrationRequest) (*ConvertedSolution, error) {
 			// this table names it when it could not read its name (#107).
 			if sourceID := strings.TrimSpace(firstAttr(fn, "id", "ID")); schema.ValidSourceFieldID(sourceID) {
 				col.SourceFieldID = sourceID
+				// A step may name the field by this id alone (#206).
+				fieldRenames.claimID(sourceID, colName)
 			}
 			bTable.Columns = append(bTable.Columns, col)
 			// What the source called the field is the authoritative name: a
@@ -3107,6 +3110,17 @@ func decodeStepParams(stNode *xmlNode, canonicalStep string) (map[string]interfa
 			if _, ok := params["object_name"]; !ok {
 				params["object_name"] = calcText
 				params["object_name_is_calculation"] = true
+			}
+		case "Set Web Viewer":
+			if _, ok := params["object_name"]; !ok {
+				params["object_name"] = calcText
+				params["object_name_is_calculation"] = true
+			} else if _, ok := params["url"]; !ok {
+				params["url"] = calcText
+				params["url_is_calculation"] = true
+				if _, hasAction := params["action"]; !hasAction {
+					params["action"] = "go_to_url"
+				}
 			}
 		case "Set Error Logging":
 			params["custom_debug_info"] = calcText

@@ -19,8 +19,9 @@ import (
 // A file in which no two fields are sanitised alike keeps its formulas as
 // the source wrote them: the names resolve as they always did. A step whose
 // field or formula cannot be placed is switched off and reported, as a
-// button's is. A field named by its FileMaker id alone (target_field_id) is
-// not bound here: the migration does not keep the id of each source field.
+// button's is. A field a step names by its FileMaker id alone, because the
+// source gave it no name, is bound by that id to the column the import gave
+// it (#206), whether or not two fields are sanitised alike.
 
 // bindScriptSteps binds the steps of every imported script (see above).
 func bindScriptSteps(bundle *schema.SolutionBundle, b formulaBinding) []ReportItem {
@@ -59,9 +60,15 @@ func bindScriptStep(contextTable string, params map[string]interface{}, b formul
 		return ""
 	}
 	var problems []string
-	if label, _ := params["field_label"].(string); label != "" && !strings.HasPrefix(label, "$") {
+	label, _ := params["field_label"].(string)
+	switch {
+	case label != "" && !strings.HasPrefix(label, "$"):
 		if !bindScriptField(b, contextTable, params, label) {
 			problems = append(problems, "a field it names is not among the imported fields")
+		}
+	case label == "":
+		if id, _ := params["filemaker_field_id"].(string); id != "" && !bindScriptFieldByID(b, contextTable, params, id) {
+			problems = append(problems, "a field it names by its FileMaker id is not among the imported fields")
 		}
 	}
 	if text, _ := params["target_field"].(string); params["target_field_is_calculation"] == true && text != "" {
@@ -78,7 +85,7 @@ func bindScriptStep(contextTable string, params map[string]interface{}, b formul
 			params["target_field"] = rewritten
 		}
 	}
-	for _, key := range []string{"value", "condition"} {
+	for _, key := range []string{"value", "condition", "url", "object_name"} {
 		text, _ := params[key].(string)
 		if text == "" || (key != "condition" && params[key+"_is_calculation"] != true) {
 			continue
@@ -103,6 +110,32 @@ func bindScriptField(b formulaBinding, contextTable string, params map[string]in
 		return true
 	}
 	column, ok := names.resolve(label)
+	if !ok {
+		return false
+	}
+	params["field"] = column
+	return true
+}
+
+// bindScriptFieldByID binds a field the step names by its FileMaker id alone,
+// read through the occurrence it names (field_table) or else the table of the
+// script's context. A field of another file, or an occurrence the import does
+// not know, is left as written. It answers false when the id is not among the
+// imported fields of the table.
+func bindScriptFieldByID(b formulaBinding, contextTable string, params map[string]interface{}, id string) bool {
+	table := contextTable
+	if occ, _ := params["field_table"].(string); occ != "" {
+		o, found := b.occByName[strings.ToLower(occ)]
+		if !found || o.external {
+			return true
+		}
+		table = o.table
+	}
+	names := b.fields[table]
+	if names == nil {
+		return true
+	}
+	column, ok := names.resolveID(id)
 	if !ok {
 		return false
 	}

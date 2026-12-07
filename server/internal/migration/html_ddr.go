@@ -348,6 +348,9 @@ func analyzeAndConvertHTMLDDR(req MigrationRequest) (*ConvertedSolution, error) 
 			}
 			seenCols[rf.colName] = true
 			fieldNames.claim(rf.rawName, rf.colName, true)
+			if rf.fmpFieldID > 0 {
+				fieldNames.claimID(strconv.Itoa(rf.fmpFieldID), rf.colName)
+			}
 
 			var col schema.BundleColumn
 			if isHTMLCalculationType(rf.rawType) {

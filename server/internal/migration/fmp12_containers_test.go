@@ -430,7 +430,7 @@ func TestNativeContainerPrefersEPSOverItsPreviews(t *testing.T) {
 // never object 12, and a two-byte key such as "805A" is object 128+0x5A.
 func TestResolveSection31ObjectIDReadsHexPathKeys(t *testing.T) {
 	objects := map[int]*hbam7ContainerForks{}
-	for _, id := range []int{12, 18, 210, 218, 0x7f, 128 + 0x1234} {
+	for _, id := range []int{12, 18, 210, 218, 0x7f, 16512 + 0x1234, 16512 + 0x11234} {
 		objects[id] = newHBAM7ContainerForks()
 	}
 	ref := func(digits string) []byte {
@@ -446,12 +446,14 @@ func TestResolveSection31ObjectIDReadsHexPathKeys(t *testing.T) {
 		{"8052", 210, true},
 		{"805A", 218, true},
 		{"805a", 218, true},
-		{"C01234", 128 + 0x1234, true},
+		{"C01234", 16512 + 0x1234, true},
+		{"C11234", 16512 + 0x11234, true},
 		{"0C", 12, true},
 		{"8", 0, false},             // odd length is not a key
 		{"13", 0, false},            // object 0x13 does not exist
 		{"", 0, false},              // no digits
 		{"8099", 0, false},          // object 281 does not exist
+		{"E01234", 0, false},        // invalid 3-byte prefix
 		{"C01234FF", 0, false},      // longer than any key
 		{"805A/plan.jpg", 0, false}, // a path, not a key
 	} {

@@ -88,6 +88,9 @@ var localizedScriptSteps = map[string]string{
 	"importer des enregistrements":      "Import Records",
 	"exporter des enregistrements":      "Export Records",
 	"insérer depuis url":                "Insert from URL",
+	"définir web viewer":                "Set Web Viewer",
+	"configurer le web viewer":          "Set Web Viewer",
+	"establecer visualizador web":       "Set Web Viewer",
 	"imprimer":                          "Print",
 }
 

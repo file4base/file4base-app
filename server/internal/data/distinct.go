@@ -38,7 +38,8 @@ type DistinctQuery struct {
 // FileMaker gives a container: a container whose file name is not known
 // offers nothing. A table the caller may not read is ErrNoAccess.
 func (s *Service) DistinctValues(ctx context.Context, tableName string, q DistinctQuery) (rows []map[string]string, more bool, err error) {
-	if err := s.newRelatedReader().checkRead(ctx, tableName); err != nil {
+	reader := s.newRelatedReader()
+	if err := reader.checkRead(ctx, tableName); err != nil {
 		return nil, false, err
 	}
 	fields, err := s.tableFields(ctx, tableName)
@@ -51,6 +52,9 @@ func (s *Service) DistinctValues(ctx context.Context, tableName string, q Distin
 	}
 	for _, name := range names {
 		if err := checkField(fields, tableName, name); err != nil {
+			return nil, false, err
+		}
+		if err := reader.checkFieldRead(ctx, tableName, name); err != nil {
 			return nil, false, err
 		}
 	}

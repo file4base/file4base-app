@@ -67,6 +67,18 @@ func CheckEnd(
 		return fmt.Errorf("%w: the account on %s has read-only access to the table %s, which a transfer writes to",
 			ErrNotAuthorized, describeEnd(database), tableName)
 	}
+	if !(auth.Session{Role: account.Role}).IsAdmin() {
+		restricted, err := svc.RestrictedFields(ctx, account.ID, tableName)
+		if err != nil {
+			return err
+		}
+		for _, fieldAccess := range restricted {
+			if fieldAccess == schema.FieldNoAccess || (writing && fieldAccess == schema.FieldViewOnly) {
+				return fmt.Errorf("%w: the account on %s has restricted fields in the table %s",
+					ErrNotAuthorized, describeEnd(database), tableName)
+			}
+		}
+	}
 	return nil
 }
 
@@ -112,8 +124,22 @@ func readingAs(driver dbal.DatabaseDriver, account Account) *data.Service {
 		return svc
 	}
 	tables := schema.NewService(driver)
-	return svc.WithReadAccess(func(ctx context.Context, table string) (bool, error) {
+	svc.WithReadAccess(func(ctx context.Context, table string) (bool, error) {
 		level, err := tables.TableAccess(ctx, account.ID, table)
 		return level != schema.AccessNone, err
 	})
+	svc.WithHiddenFields(func(ctx context.Context, table string) (map[string]bool, error) {
+		restricted, err := tables.RestrictedFields(ctx, account.ID, table)
+		if err != nil {
+			return nil, err
+		}
+		hidden := make(map[string]bool, len(restricted))
+		for name, access := range restricted {
+			if access == schema.FieldNoAccess {
+				hidden[strings.ToLower(name)] = true
+			}
+		}
+		return hidden, nil
+	})
+	return svc
 }

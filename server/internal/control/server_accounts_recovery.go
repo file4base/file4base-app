@@ -30,6 +30,18 @@ func countActiveAdministrators(ctx context.Context, q queryer) (int, error) {
 // ErrAlreadySetUp (spec 6.2, "setup happens once"). A taken name answers
 // ErrServerAccountExists.
 func (s *Store) CreateFirstAdministrator(ctx context.Context, name, password string) (*ServerAccount, error) {
+	return s.createFirstAdministrator(ctx, name, password, false, nil)
+}
+
+// CreateFirstAdministratorFromHost is CreateFirstAdministrator for the host's
+// create-admin command: mustChange makes the holder change a generated
+// password at the first sign-in, and the creation is audited as a host event
+// in the same transaction.
+func (s *Store) CreateFirstAdministratorFromHost(ctx context.Context, name, password string, mustChange bool, details []string) (*ServerAccount, error) {
+	return s.createFirstAdministrator(ctx, name, password, mustChange, details)
+}
+
+func (s *Store) createFirstAdministrator(ctx context.Context, name, password string, mustChange bool, hostDetails []string) (*ServerAccount, error) {
 	display, key, err := normalizeServerAccountName(name)
 	if err != nil {
 		return nil, err
@@ -59,15 +71,20 @@ func (s *Store) CreateFirstAdministrator(ctx context.Context, name, password str
 			return ErrServerAccountExists
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO server_accounts (id, name_key, name, password_hash, is_active, revision, updated_at)
-			VALUES (?, ?, ?, ?, 1, 0, ?)`, id, key, display, hash, serverAccountNowText()); err != nil {
+			INSERT INTO server_accounts (id, name_key, name, password_hash, must_change_password, is_active, revision, updated_at)
+			VALUES (?, ?, ?, ?, ?, 1, 0, ?)`, id, key, display, hash, boolToInt(mustChange), serverAccountNowText()); err != nil {
 			return err
 		}
 		if err := writeServerRoles(ctx, tx, id, []string{RoleAdministerServer}); err != nil {
 			return err
 		}
-		acc, err = loadServerAccount(ctx, tx, "id", id)
-		return err
+		if acc, err = loadServerAccount(ctx, tx, "id", id); err != nil {
+			return err
+		}
+		if hostDetails != nil {
+			return recordHostEvent(ctx, tx, "create-admin", acc, hostDetails)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -80,10 +97,17 @@ func (s *Store) CreateFirstAdministrator(ctx context.Context, name, password str
 type ServerAccountRecovery struct {
 	// Password replaces the password when not empty.
 	Password string
+	// MustChangePassword, with a Password, makes its holder choose a new one
+	// before any session opens (a generated password). Without it, a new
+	// password clears an earlier requirement: the person at the host chose it.
+	MustChangePassword bool
 	// Enable makes the account active.
 	Enable bool
 	// GrantAdmin adds administer_server to its roles.
 	GrantAdmin bool
+	// HostDetails, when not nil, audits the recovery as a host event, in
+	// the same transaction: what changed, in words, never the password.
+	HostDetails []string
 }
 
 // RecoverServerAccount applies a recovery from the host to the account of
@@ -108,7 +132,8 @@ func (s *Store) RecoverServerAccount(ctx context.Context, name string, r ServerA
 			return err
 		}
 		if hash != "" {
-			if _, err := tx.ExecContext(ctx, `UPDATE server_accounts SET password_hash = ? WHERE id = ?`, hash, acc.ID); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE server_accounts SET password_hash = ?, must_change_password = ? WHERE id = ?`,
+				hash, boolToInt(r.MustChangePassword), acc.ID); err != nil {
 				return err
 			}
 		}
@@ -125,8 +150,13 @@ func (s *Store) RecoverServerAccount(ctx context.Context, name string, r ServerA
 		if err := bumpServerAccountRevision(ctx, tx, acc.ID); err != nil {
 			return err
 		}
-		out, err = loadServerAccount(ctx, tx, "id", acc.ID)
-		return err
+		if out, err = loadServerAccount(ctx, tx, "id", acc.ID); err != nil {
+			return err
+		}
+		if r.HostDetails != nil {
+			return recordHostEvent(ctx, tx, "reset-password", out, r.HostDetails)
+		}
+		return nil
 	})
 	return out, err
 }

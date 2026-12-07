@@ -14,7 +14,7 @@ ABOUT_DIALOG="${ROOT_DIR}/client/lib/features/about/about_dialog.dart"
 # is what sets the Windows file and product version.
 OPENAPI_SPEC="${ROOT_DIR}/server/internal/api/swagger/ui/openapi.json"
 DOCS_INDEX="${ROOT_DIR}/docs/index.html"
-COMPOSE_FILES=("${ROOT_DIR}/docker-compose.yml" "${ROOT_DIR}/docker-compose.mariadb.yml")
+COMPOSE_FILES=("${ROOT_DIR}/deploy/compose.base.yml")
 
 if [ ! -f "${VERSION_FILE}" ]; then
     echo "0.2.0" > "${VERSION_FILE}"
@@ -101,9 +101,7 @@ for COMPOSE_FILE in "${COMPOSE_FILES[@]}"; do
 done
 
 # 7. Synchronize GitHub Pages documentation site (docs/index.html, docs/openapi.json, docs/swagger/)
-if [ -x "${SCRIPT_DIR}/sync_docs_site.sh" ]; then
-    "${SCRIPT_DIR}/sync_docs_site.sh"
-elif [ -f "${SCRIPT_DIR}/sync_docs_site.py" ]; then
+if [ -f "${SCRIPT_DIR}/sync_docs_site.py" ]; then
     python3 "${SCRIPT_DIR}/sync_docs_site.py"
 fi
 

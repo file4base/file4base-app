@@ -82,7 +82,27 @@ type unstoredContext struct {
 	row        map[string]interface{}
 	// pin is the portal row a layout's formula is evaluated on, if any
 	// (see ContextRecord).
-	pin *pinnedRecord
+	pin            *pinnedRecord
+	checkOwnFields bool
+	ownReader      *relatedReader
+	ownTable       string
+}
+
+// Field enforces hidden-field access on the evaluated record when checkOwnFields
+// is true (unstored calculations and /evaluate; never auto-enter/validation).
+func (c *unstoredContext) Field(name string, rep int) (any, error) {
+	if c.checkOwnFields {
+		rd, tbl := c.ownReader, c.ownTable
+		if rd == nil {
+			rd, tbl = c.reader, c.table
+		}
+		if rd != nil && tbl != "" {
+			if err := rd.checkFieldRead(c.ctx, tbl, name); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return c.RecordContext.Field(name, rep)
 }
 
 func (c *unstoredContext) Related(occurrence, field string) ([]any, error) {
@@ -441,6 +461,9 @@ func (r *relatedReader) endpoint(ctx context.Context, o occurrence, field string
 		return end, wrap(err)
 	}
 	end.fields = fields
+	if err := end.reader.checkFieldRead(ctx, end.table, end.base()); err != nil {
+		return end, wrap(err)
+	}
 	return end, nil
 }
 

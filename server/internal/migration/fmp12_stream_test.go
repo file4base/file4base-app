@@ -20,23 +20,32 @@ type testHBAM7FieldSpec struct {
 	dataType   byte
 }
 
+func appendHBAM7PathID(payload []byte, id int) []byte {
+	switch {
+	case id < 128:
+		return append(payload, 0x20, byte(id))
+	case id < 16512:
+		d := id - 128
+		return append(payload, 0x28, byte(0x80|(d>>8)), byte(d&0xff))
+	default:
+		d := id - 16512
+		return append(payload, 0x30, byte(0xc0|((d>>16)&0x1f)), byte((d>>8)&0xff), byte(d&0xff))
+	}
+}
+
 func appendHBAM7TableCatalog(payload []byte, tableID int, tableName string, fields []testHBAM7FieldSpec) []byte {
-	tHi := byte(0x80 | ((tableID - 128) >> 8))
-	tLo := byte((tableID - 128) & 0xff)
 	// [3].[16].[5].[tableID] key 16 = tableName
-	payload = append(payload, 0x20, 3, 0x20, 16, 0x20, 5, 0x28, tHi, tLo)
+	payload = append(payload, 0x20, 3, 0x20, 16, 0x20, 5)
+	payload = appendHBAM7PathID(payload, tableID)
 	payload = append(payload, 0x06, 16, byte(len(tableName)))
 	payload = append(payload, nativeEncoded([]byte(tableName))...)
 	payload = append(payload, 0x40, 0x40, 0x40, 0x40)
 	// [tableID].[3].[5].[fid] key 2 = [class, dataType], key 16 = fieldName
 	if len(fields) > 0 {
-		payload = append(payload, 0x28, tHi, tLo, 0x20, 3, 0x20, 5)
+		payload = appendHBAM7PathID(payload, tableID)
+		payload = append(payload, 0x20, 3, 0x20, 5)
 		for _, f := range fields {
-			if f.id < 128 {
-				payload = append(payload, 0x20, byte(f.id))
-			} else {
-				payload = append(payload, 0x28, byte(0x80|((f.id-128)>>8)), byte((f.id-128)&0xff))
-			}
+			payload = appendHBAM7PathID(payload, f.id)
 			if f.fieldClass != 0 || f.dataType != 0 {
 				payload = append(payload, 0x02, 2, f.fieldClass, f.dataType)
 			}

@@ -38,20 +38,7 @@ WebDirect are trademarks of Claris International Inc. See the
 - **Environment & Preflight Engine**: Automated startup check verifying Docker presence, daemon state, and host architecture, with direct download and auto-launch prompts.
 - **Data Persistence**: Relational storage in PostgreSQL, MariaDB or SQLite (one file per solution, no database server) with dynamic schema metadata tables.
 
-
-## Repository Documentation
-- [Architecture Specification](docs/specs/ARCHITECTURE.md)
-- [API Best Practices & Telemetry Specification](docs/specs/API_BEST_PRACTICES.md)
-- [REST API Reference](docs/api/API_REFERENCE.md)
-- [Implementation Roadmap](docs/specs/ROADMAP.md)
-- [Database Abstraction Layer (DBAL) Spec](docs/specs/DBAL_SPECIFICATION.md)
-- [Functional Specification (Feature Mapping)](docs/specs/FUNCTIONAL_SPECIFICATION.md)
-- [Dynamic Layout JSON Schema](docs/specs/layout_schema.json)
-- [Menu Bar & Functional Command Reference](docs/specs/file4base_menu_reference_guide.md)
-- [Assisted FileMaker Migration Specification](docs/specs/filemaker_migration.md)
-- [FileMaker to File4Base Migration Guide & Case Study (`Recipes`)](docs/tutorials/filemaker_migration_guide.md)
-- [File4Base Mobile: Android and iOS, building, signing and testing](docs/mobile.md)
-
+---
 
 ## Security Model
 - **Sessions**: `POST /api/v1/auth/login` returns a bearer token bound to one user and one database. Every schema, data, security and solution endpoint requires it; only the health probes, Swagger UI, sign-in and the database selector are public.
@@ -59,37 +46,37 @@ WebDirect are trademarks of Claris International Inc. See the
 - **Roles enforced by the server**: `owner`, `admin` and `user`, plus per-layout permissions (`read_write`, `read_only`, `none`) that also govern record access through the data API.
 - **No default accounts**: a database gets its first owner with the credentials chosen when it is created.
 - **Secure defaults**: only a signed-in owner creates databases, no other web origin may call the API from a browser, there is no default database password, and the database is not published outside the Docker network.
-- **Configuration** (environment variables of the API server): `DATABASE_URL` (required), `SESSION_TTL` (default `12h`), `CORS_ALLOWED_ORIGINS` (default empty: same origin only; list other web origins as `scheme://host:port`), `ALLOW_PUBLIC_DATABASE_CREATION` (default `false`; `true` lets anyone who reaches the server create a database, which a new server does not need, see [First solution](#first-solution)), `FILE4BASE_ADMIN_DATABASE` (deprecated, to be replaced by server accounts: the owners of that database administer the server through the server-wide Server Tools; empty disables them), `FILE4BASE_SUPER_OWNER` (bootstrap super-owners as `database:username`), `FILE4BASE_SETUP_CODE` (the code that creates those reserved databases without a super-owner; random and printed in the server log when unset).
+- **Configuration** (environment variables of the API server): `DB_ENGINE` (`postgres`, `mariadb`, or `sqlite`), `DATABASE_URL` (required), `SESSION_TTL` (default `12h`), `CORS_ALLOWED_ORIGINS` (default empty: same origin only; list other web origins as `scheme://host:port`), `ALLOW_PUBLIC_DATABASE_CREATION` (default `false`; `true` lets anyone who reaches the server create a database, which a new server does not need, see [First solution](#first-solution)), `FILE4BASE_ADMIN_DATABASE` (deprecated, to be replaced by server accounts: the owners of that database administer the server through the server-wide Server Tools; empty disables them), `FILE4BASE_SUPER_OWNER` (bootstrap super-owners as `database:username`), `FILE4BASE_SETUP_CODE` (the code that creates those reserved databases without a super-owner; random and printed in the server log when unset).
 
 Details: [REST API Reference - Authentication & Authorization](docs/api/API_REFERENCE.md#authentication--authorization).
 
-## Execution Modalities
+---
+
+## Operators: Server Deployment & Administration
 
 ### 1. Server Deployment (Docker Compose)
-When launched via Docker Compose, File4Base acts as a full multi-user application server:
-- **PostgreSQL 16**: not published on the host. Only the API reaches it, inside the `file4base-net` network (MariaDB: see below). Developers who need it from the host use an override file ([CONTRIBUTING.md](CONTRIBUTING.md#database-access-from-the-host)).
-- **Backend Core API (Go)**: Port `8080` (`/healthz`, `/api/v1/schemas`, `/api/v1/data`)
-- **File4Base Web Client (Nginx)**: Port `3000` (browser-accessible client), and `3443` for HTTPS once the certificate exists. The API creates a local certificate authority on its first start and keeps it in the `file4base-tls` volume: download it from **Server Tools > Domain & SSL/TLS**, install it once per machine, and `https://localhost:3443` is trusted — restarts and renewals do not invalidate it.
+A single `docker-compose.yml` deploys the File4Base server stack and selects the
+database engine through `DB_ENGINE` in `.env` (`postgres` by default, `mariadb`,
+or `sqlite`):
+- **Backend Core API (`file4base-api`)**: Port `8080` (`/healthz`, `/api/v1/*`, `/admin/`, `/fmi/data/*`).
+- **File4Base Web Client (`file4base-web`, Nginx)**: Port `3000` (HTTP), and `3443` for HTTPS once a certificate exists. The API creates a local certificate authority on its first start and keeps it in the `file4base-tls` volume: download it from **Server Tools > Domain & SSL/TLS**, install it once per machine, and `https://localhost:3443` is trusted — restarts and renewals do not invalidate it.
+- **Database engine**: `file4base-postgres` (PostgreSQL 16, default) or `file4base-mariadb` (MariaDB 11) inside `file4base-net` (never published on the host), or embedded SQLite (`DB_ENGINE=sqlite`) stored inside `file4base-sqlite-api-data` with no database server.
 
 #### Installation
-The stack does not start without a database password: there is no default
-one. Generate it into `.env` next to `docker-compose.yml` once, and keep `.env`
-with your backups (the password is needed to use the database volume):
+The stack does not start without a database password (`postgres` and `mariadb`):
+there is no default one. Generate `.env` once next to `docker-compose.yml`, and
+keep it with your backups (the password is needed to use the database volume):
 
 ```bash
-# New install only: create .env (readable by you only) from the documented
-# settings, with a generated database password (letters and digits only).
-# If .env exists it is kept: its password matches the database.
+# PostgreSQL (default DB_ENGINE=postgres; creates .env readable by you only)
 if [ -e .env ]; then echo ".env exists: kept as is"; else (umask 077 &&
   cp .env.example .env && echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)" >> .env); fi
 
-# Start complete File4Base server stack (builds the API and the web client images)
-docker compose up -d --build
+# Pull published images (or use `docker compose up -d --build` to build locally)
+docker compose up -d
 
-# Check server health
+# Check server health and open the Web Client
 curl http://localhost:8080/healthz
-
-# Access web application
 open http://localhost:3000
 ```
 
@@ -98,17 +85,37 @@ Without `POSTGRES_PASSWORD`, `docker compose up` stops with
 **Upgrading an install that never set it?** Its volume was created with
 `dev_password`: see the upgrade notes in [CHANGELOG.md](CHANGELOG.md).
 
-`--build` builds the images from this checkout. Images of 0.22.0 and earlier
-(already pulled, or from Docker Hub) still have the old defaults: CORS open to
-every origin and a Web Client that calls `127.0.0.1:8080`. Use `--build` until
-a release with these defaults is published.
-
 On a new Docker volume, PostgreSQL starts with its administrative `postgres`
 database and no File4Base solution database. Docker's `POSTGRES_DB` setting
 only applies when PostgreSQL initializes an empty data volume: existing volumes
-keep their databases and data, which remain available in the database
-selector. Do not remove a volume to change this behavior unless you intend to
-delete its persisted data.
+keep their databases and data, which remain available in the database selector.
+Do not remove a volume to change this behavior unless you intend to delete its
+persisted data.
+
+#### Switching Database Engine (`DB_ENGINE`)
+Run one engine at a time (all three bind the same API and Web Client ports).
+Solutions do not move between engines by copying volumes: export a solution and
+its data and import them into the target stack.
+
+- **MariaDB 11 (`DB_ENGINE=mariadb`)**:
+  ```bash
+  if [ -e .env ]; then echo ".env exists: kept as is"; else (umask 077 &&
+    cp .env.example .env &&
+    echo "DB_ENGINE=mariadb" >> .env &&
+    echo "MARIADB_PASSWORD=$(openssl rand -hex 32)" >> .env &&
+    echo "MARIADB_ROOT_PASSWORD=$(openssl rand -hex 32)" >> .env); fi
+  docker compose up -d
+  ```
+- **SQLite (`DB_ENGINE=sqlite`, no database server)**:
+  Each solution database is one `<name>.sqlite` file on the
+  `file4base-sqlite-api-data` named volume. Keep solutions on that named volume
+  — the server refuses network shares and Docker Desktop bind mounts, where
+  SQLite's locks do not protect a WAL database. See
+  [docs/specs/sqlite_engine.md](docs/specs/sqlite_engine.md).
+  ```bash
+  echo "DB_ENGINE=sqlite" >> .env
+  docker compose up -d
+  ```
 
 #### First solution
 Only a signed-in owner can create a database, so a new server, which has no
@@ -118,8 +125,8 @@ administers the server (server-wide Server Tools):
 
 ```bash
 echo "FILE4BASE_SUPER_OWNER=<database>:<username>" >> .env   # e.g. main:admin
-docker compose up -d     # applies it (MariaDB: -f docker-compose.mariadb.yml)
-# The setup code (a new random one at each start of the API)
+docker compose up -d
+# Print the one-time setup code
 docker logs file4base-api 2>&1 | grep 'setup code'
 ```
 
@@ -158,15 +165,15 @@ the server accounts (create, enable or disable, delete, password, server roles),
 each account's access to the solutions, and an overview of every account's
 access to every solution. A code set in `FILE4BASE_SETUP_CODE` is used instead
 of the printed one and is never logged; a printed code is valid until the
-server restarts. Wrong codes are throttled per client address, but a printed code is
-still accepted from a throttled address, so wrong guesses cannot lock you out.
+server restarts. Wrong codes are throttled per client address, but a printed code
+is still accepted from a throttled address, so wrong guesses cannot lock you out.
 A `FILE4BASE_SETUP_CODE` value never changes, so it is also locked server-wide
 after many wrong codes; `create-admin` (below) still works then. Through the
 Web Client, every browser has Nginx's address, and so shares one throttle,
 unless `FILE4BASE_TRUSTED_PROXIES` names the `file4base-net` subnet
-(`.env.example`). As for the first solution, work on the server itself, through an SSH
-tunnel, or over HTTPS: plain HTTP to another machine sends the code and the
-password in clear text. `create-admin` (below) does the same from the host.
+(`.env.example`). As for the first solution, work on the server itself, through
+an SSH tunnel, or over HTTPS: plain HTTP to another machine sends the code and
+the password in clear text. `create-admin` (below) does the same from the host.
 
 The existing ways of administering the server (`FILE4BASE_SUPER_OWNER`,
 `FILE4BASE_ADMIN_DATABASE`, super-owners) keep working until a server
@@ -189,17 +196,28 @@ FileMaker Server. Nothing of this is reachable from the network:
 docker exec -it file4base-api /app/server reset-password <name>
 # Also reactivate it, and give it administer_server again
 docker exec -it file4base-api /app/server reset-password --enable --grant-admin <name>
-# Without a terminal: from standard input, or a generated one printed once
+# Without a terminal: from standard input, or a generated one printed once,
+# which must be changed at the next sign-in
 printf '%s\n' "$NEW_PASSWORD" | docker exec -i file4base-api /app/server reset-password --password-stdin <name>
 docker exec file4base-api /app/server reset-password --generate <name>
-# A server with no administrator yet (unattended install)
+# A server with no administrator yet (unattended install); --generate works
+# here too, and that password must also be changed at the first sign-in
 docker exec -it file4base-api /app/server create-admin <name>
 ```
 
 The password is never an argument. The commands write the control store
-(`CONTROL_DB_PATH`) while the server runs, and each one writes a
-`server_access: ... by host` line to the server log (`docker logs file4base-api`).
-`create-admin` is refused once the server has an active administrator.
+(`CONTROL_DB_PATH`) while the server runs. Each one is audited there, in the
+same transaction as the change, and shows in the console's audit trail as
+`Host reset-password` or `Host create-admin` by `host`, kept even when the
+trail is cleared; it also writes a `server_access: ... by host` line to the
+server log (`docker logs file4base-api`). `create-admin` is refused once the
+server has an active administrator.
+
+An administrator who sets someone's password in the console can tick *Must be
+changed at the next sign-in* (`must_change_password`). Until its holder
+changes it, the console and the File4Base client refuse to sign in with it
+(`password_change_required`); the console's sign-in page then asks for a new
+password.
 
 #### Web Client and CORS
 The Web Client calls the API on the address it was opened from
@@ -211,198 +229,106 @@ from a browser: list their origins, e.g.
 `CORS_ALLOWED_ORIGINS=https://intranet.example.lan`.
 
 #### Changing the database password
-PostgreSQL reads `POSTGRES_PASSWORD` only when it creates an empty volume, so
-editing `.env` alone does not change the password of an existing database.
-Change it in PostgreSQL first, then in `.env`:
+PostgreSQL and MariaDB read passwords only when they initialize an empty data
+volume, so editing `.env` alone does not change the password of an existing
+database. Change it in the engine first, then update `.env`:
 
-```bash
-openssl rand -hex 32    # the new password
-docker compose exec postgres psql -U file4base -d postgres -c '\password file4base'
-# Paste it twice, set POSTGRES_PASSWORD=<new password> in .env, then:
-docker compose up -d
-```
+- **PostgreSQL**:
+  ```bash
+  openssl rand -hex 32    # new password
+  docker compose exec postgres psql -U file4base -d postgres -c '\password file4base'
+  # Set POSTGRES_PASSWORD=<new password> in .env, then:
+  docker compose up -d
+  ```
+- **MariaDB**:
+  Use `ALTER USER` in MariaDB first (`docker compose exec mariadb mariadb -uroot -p`),
+  then update `MARIADB_PASSWORD` / `MARIADB_ROOT_PASSWORD` in `.env` and run `docker compose up -d`.
 
 #### Images and versions
-The images are published on Docker Hub for `linux/amd64`, `linux/arm64` and
-`linux/arm/v7`, so they run on macOS and Windows (Docker Desktop, Intel or Apple
-Silicon / ARM), Linux on Intel/AMD or ARM, and Raspberry Pi with a 64-bit or
-32-bit OS:
+Multi-arch images (`linux/amd64`, `linux/arm64`, `linux/arm/v7`) are published on
+Docker Hub at
 [`cloudresources/file4base-api`](https://hub.docker.com/r/cloudresources/file4base-api) and
 [`cloudresources/file4base-web`](https://hub.docker.com/r/cloudresources/file4base-web),
-tagged with the version in the root `VERSION` file (and `latest`).
+tagged with the root `VERSION` file (and `latest`):
 
 ```bash
-docker compose pull && docker compose up -d   # run the published images
-docker compose up -d --build                  # or build them locally
-./scripts/publish_images.sh                   # maintainers: build and push a release
+docker compose pull && docker compose up -d   # run published images
+docker compose up -d --build                  # or build from this checkout
 ```
 
 Set `FILE4BASE_VERSION` (tag) or `FILE4BASE_REGISTRY` (Docker Hub namespace)
 in `.env` to run another release or registry.
 
-#### Data persistence and backups
-PostgreSQL stores all its databases in the named Docker volume
-`file4base-postgres-data`. It survives `docker compose down` and image rebuilds;
-only `docker compose down -v` or `docker volume rm` delete it.
+#### Backups and restore
+Database volumes (`file4base-postgres-data`, `file4base-mariadb-data`,
+`file4base-sqlite-api-data`, `file4base-api-data`, `file4base-tls`) survive
+`docker compose down` and image rebuilds; only `docker compose down -v` or
+`docker volume rm` deletes them.
 
-```bash
-# Back up every database (and roles) to backups/file4base-postgres-v<version>-<date>.sql.gz
-./scripts/backup_postgres.sh backup
+- **PostgreSQL & MariaDB (`engine-backup`)**:
+  `engine-backup` writes a gzipped whole-server dump (every database, routine,
+  event, trigger, and role/account) with mode `0600` using `pg_dumpall --clean
+  --if-exists` or `mariadb-dump --all-databases --single-transaction --routines
+  --events --triggers`:
+  ```bash
+  # Back up to ./data/backups/<name>.sql.gz (mounted at /app/data/backups)
+  docker exec file4base-api /app/server engine-backup /app/data/backups/<name>.sql.gz
+  ```
+  Move or copy dumps off the server together with `.env` (and copy `/app/data/file4base_control.db`
+  separately with the API stopped, since server accounts, grants, schedules, and
+  mail profiles live in the control store rather than the database engine).
 
-# List backups / restore one (asks for confirmation, stops the API meanwhile)
-./scripts/backup_postgres.sh list
-./scripts/backup_postgres.sh restore backups/<file>.sql.gz
-```
+  To restore a dump, stop the API, feed the archive into the engine, and start
+  the API again:
+  ```bash
+  # PostgreSQL
+  docker compose stop api
+  gunzip -c ./data/backups/<name>.sql.gz | docker compose exec -T postgres psql -U file4base -d postgres
+  docker compose start api
 
-#### Whole-server dump with the engine's own tools
-`engine-backup` writes one gzip file with every database and every role
-(PostgreSQL) or account (MariaDB) on the server. It uses the engine's own dump
-tool: `pg_dumpall --clean --if-exists`, or
-`mariadb-dump --all-databases --single-transaction --routines --events --triggers`.
-It works on both stacks. The file is written under a `.partial` name, renamed
-only when the dump has finished, and created with mode `0600`. The command
-refuses to overwrite an existing file.
+  # MariaDB
+  docker compose stop api
+  gunzip -c ./data/backups/<name>.sql.gz | docker compose exec -T mariadb sh -c 'exec mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"'
+  docker compose start api
+  ```
+  Because engine dumps include account password hashes, keep `.env` matching the
+  dump (or update passwords afterwards).
+- **SQLite (`sqlite-backup` / `sqlite-restore`)**:
+  ```bash
+  docker exec file4base-api /app/server sqlite-backup <database> /app/data/backups/<name>.sqlite
+  ```
 
-```bash
-# 1. Create the dump inside the API container (replace <name>, for example file4base-2026-12-02)
-docker exec file4base-api /app/server engine-backup /app/data/backups/<name>.sql.gz
+### 2. Standalone Desktop & Mobile Clients
+Native builds target macOS (Apple Silicon & Intel), Windows, Linux, Android, and iOS:
+- Connects via configurable server URL (default `http://localhost:8080`).
+- Desktop builds perform startup preflight checks (connectivity, Docker daemon, database engine status).
+- See [docs/mobile.md](docs/mobile.md) for Android/iOS build, signing, and simulator testing details.
 
-# 2. Copy it out of the container (the target folder must exist)
-mkdir -p backups
-docker cp file4base-api:/app/data/backups/<name>.sql.gz ./backups/
+---
 
-# 3. Delete the copy that is left on the server
-docker exec file4base-api rm /app/data/backups/<name>.sql.gz
-```
+## Developers & Maintainers
 
-With `docker-compose.yml`, `/app/data/backups` is bind-mounted to
-`./data/backups`, so the dump also appears there; step 3 removes it from that
-folder too. The MariaDB stack has no such mount, so steps 2 and 3 are the only
-way to get the file out of the container.
+- **Contribution & legal rules**: Read [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/LEGAL.md](docs/LEGAL.md) before submitting PRs.
+- **Publish multi-arch Docker images**: `./scripts/publish_images.sh`
+- **Desktop local dev & packaging**:
+  ```bash
+  cd client && flutter run -d macos    # or windows, linux
+  ./scripts/build_desktop.sh macos     # dist/File4Base-macOS-universal.zip
+  ./scripts/build_desktop.sh windows   # dist/File4Base-Windows-x64.zip
+  ./scripts/build_desktop.sh linux     # dist/File4Base-Linux-x64.tar.gz
+  ```
+- **Local database access & tests**: Publish `127.0.0.1:5432` (or `3306`) via `docker-compose.override.yml`, verify compose defaults with `./scripts/tests/compose_defaults_test.sh`, and run Go/Flutter tests (`F4B_TEST_ENGINE=postgres|mariadb|sqlite`). See [CONTRIBUTING.md](CONTRIBUTING.md#development-environment).
+- **CI/CD Workflows**: `.github/workflows/code_quality.yml` (`go vet`, ARMv7 build check, SQLite Go suite, compose defaults check, `flutter analyze`), `.github/workflows/desktop_release.yml` (PostgreSQL & MariaDB Go suites, Flutter tests, multi-platform native builds), `.github/workflows/mobile.yml`, and `.github/workflows/deploy_docs.yml`.
 
-**What the dump contains:** every database, every table, routines, events and
-triggers, and every PostgreSQL role or MariaDB account with its privileges.
-Accounts come with their password hashes. The MariaDB 10.11 client writes a
-sandbox comment that MariaDB 11 cannot read; the tool drops that line so the dump
-restores on the current image.
-
-**What it does not contain:**
-- The control store, `file4base_control.db` in `/app/data`: server accounts,
-  grants, schedules, mail profiles, projects and permission tables. It is a
-  SQLite file, not part of the database engine, so the dump does not include it.
-  Copying it is a manual step for now, with the API stopped.
-- The TLS files in `/app/data/tls`.
-- Your `.env` file.
-- The per-solution backups made from the app (`.f4b.json`, `BackupsDir`).
-
-**What to keep, and where:**
-- **The dump file**, in at least one place outside the server. It holds your data
-  and the password hashes of every account.
-- **Your `.env` from the same install.** A restore brings back the database
-  accounts and their passwords as they were when the dump was made, so the
-  passwords in `.env` must match them.
-- **The control-store file**, copied separately (see above) until the dump covers it.
-- **`FILE4BASE_BACKUP_KEY` (planned, not implemented yet).** When the control
-  store joins the dump, it will be encrypted with this key. Keep the key outside
-  the server and apart from the dump file: without it, the control-store part
-  cannot be restored. Nothing needs to be set until that change ships.
-
-**Restore**
-
-PostgreSQL: place the file in `backups/` and run the script. It asks for
-confirmation and stops the API while it restores:
-
-```bash
-./scripts/backup_postgres.sh restore backups/<name>.sql.gz
-```
-
-MariaDB: stop the API, load the dump into the server, start the API again:
-
-```bash
-docker compose -f docker-compose.mariadb.yml stop api
-gunzip -c backups/<name>.sql.gz | docker exec -i file4base-mariadb sh -c 'exec mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"'
-docker compose -f docker-compose.mariadb.yml start api
-```
-
-The password is read inside the container from `MARIADB_ROOT_PASSWORD`, so it
-never appears in the host's command line. Because the dump includes accounts, a
-restore also resets the database passwords to those in effect at dump time. If
-`MARIADB_PASSWORD` or `MARIADB_ROOT_PASSWORD` changed after the dump, set them
-again with `ALTER USER` after the restore, and keep `.env` matching.
-
-`scripts/backup_postgres.sh` stays in place for now; this change does not replace it.
-
-#### MariaDB instead of PostgreSQL
-`docker-compose.mariadb.yml` is the same stack on MariaDB 11: the API runs with
-`DB_ENGINE=mariadb` and a MySQL-format DSN, and `deploy/mariadb/init.sql` grants
-the API account the privileges it needs to create one database per solution.
-
-```bash
-# New install only (an existing .env is kept), as for PostgreSQL
-if [ -e .env ]; then echo ".env exists: kept as is"; else (umask 077 &&
-  cp .env.example .env && echo "MARIADB_PASSWORD=$(openssl rand -hex 32)" >> .env &&
-  echo "MARIADB_ROOT_PASSWORD=$(openssl rand -hex 32)" >> .env); fi
-docker compose -f docker-compose.mariadb.yml up -d --build
-```
-
-Both passwords are required, and MariaDB is not published on the host either.
-To change one on an existing volume, use `ALTER USER` in MariaDB first
-(`docker compose -f docker-compose.mariadb.yml exec mariadb mariadb -uroot -p`),
-then update `.env`.
-
-It is a separate stack, not an overlay: run one engine at a time (both bind the
-same host ports), and note that solutions do not move between engines by
-copying volumes — export a solution and its data and import them into the other
-stack. The Go test suite runs against both engines in CI
-(`F4B_TEST_ENGINE=mariadb`).
-
-#### SQLite instead of PostgreSQL
-`docker-compose.sqlite.yml` runs the API alone, with `DB_ENGINE=sqlite`: each
-solution database is one file in the API's named volume, with no database
-server. Keep it on that volume — the server refuses network shares and Docker
-Desktop bind mounts, where SQLite's locks do not protect a database.
-
-```bash
-docker compose -f docker-compose.sqlite.yml up -d
-docker exec file4base-api /app/server sqlite-backup <database> /app/data/backups/<file>
-```
-
-PostgreSQL stays the default engine. See
-[docs/specs/sqlite_engine.md](docs/specs/sqlite_engine.md) for the defaults,
-the differences (sort order, numbers) and the benchmarks; the Go test suite
-runs on SQLite in CI too (`F4B_TEST_ENGINE=sqlite`).
-
-A restore checks the archive before stopping anything and stops at the first
-SQL error. Its exit status says what happened: `0` restored (the API is
-started again if it was running), `1` nothing was changed, `2` the restore
-failed part-way (the databases may be partially restored; the API is left
-stopped until a backup is restored again), `3` restored but the API could not
-be started. `RESTORE_CONFIRM=restore` skips the confirmation prompt;
-`scripts/tests/backup_postgres_test.sh` tests these outcomes.
-
-### 2. Standalone Desktop Client (macOS / Windows / Linux)
-The native desktop client runs locally on developer workstations (including Apple Silicon M-series Macs, Windows, and Linux):
-- Connects through configurable port (default: `http://localhost:8080`), with interactive Host & Port Settings dialog (accessible by clicking the server status pill in the AppBar).
-- Performs generic preflight checks (connectivity, Docker daemon, database engine status).
-- Official adaptive light/dark branding icons integrated into macOS `.appiconset`, Windows `app_icon.ico`, and Linux headers.
-
-```bash
-# Run locally in development
-cd client
-flutter run -d macos    # or windows, linux
-
-# Build native release bundles with packaging script
-./scripts/build_desktop.sh macos     # outputs dist/File4Base-macOS-universal.zip
-./scripts/build_desktop.sh windows   # outputs dist/File4Base-Windows-x64.zip
-./scripts/build_desktop.sh linux     # outputs dist/File4Base-Linux-x64.tar.gz
-```
-
-### 3. Automated CI/CD Workflows
-A GitHub Actions workflow (`.github/workflows/desktop_release.yml`) runs the Go server checks (`go vet` and the test suite against a PostgreSQL service) and the Flutter tests, and automatically compiles and packages native release builds for macOS, Windows, and Linux on every release tag or workflow dispatch.
+---
 
 ## Documentation
-
-- **[Complete File4Base v0.19.2 Manual (`docs/manual-file4base-0.19.2.md`)](docs/manual-file4base-0.19.2.md)** — Full User, Visual Designer, Schema & Scripting Engineer, and Server Administrator manual with 20 UI screenshots (`docs/images/manual-0.19.2/`).
-- **[REST API & Realtime Reference (`docs/api/API_REFERENCE.md`)](docs/api/API_REFERENCE.md)** — Complete `/api/v1/*` and WebSocket protocol documentation.
-- **[Menu Reference Guide (`docs/specs/file4base_menu_reference_guide.md`)](docs/specs/file4base_menu_reference_guide.md)** — Detailed menu bar and shortcut reference.
-- **[Server Tools & MFA Specification (`docs/specs/server_tools_and_mfa.md`)](docs/specs/server_tools_and_mfa.md)** — Architecture and operational guide for the 9 Server Tools modules and TOTP 2FA.
+- **[Complete File4Base Manual](docs/manual-file4base-0.19.2.md)** — User, Visual Designer, Schema & Scripting, and Server Administrator guide.
+- **[Architecture Specification](docs/specs/ARCHITECTURE.md)** & **[Implementation Roadmap](docs/specs/ROADMAP.md)**
+- **[REST API Reference](docs/api/API_REFERENCE.md)** & **[API Best Practices & Telemetry](docs/specs/API_BEST_PRACTICES.md)**
+- **[Database Abstraction Layer (DBAL)](docs/specs/DBAL_SPECIFICATION.md)** & **[SQLite Engine Spec](docs/specs/sqlite_engine.md)**
+- **[Functional Specification](docs/specs/FUNCTIONAL_SPECIFICATION.md)** & **[Dynamic Layout JSON Schema](docs/specs/layout_schema.json)**
+- **[Menu Bar & Functional Command Reference](docs/specs/file4base_menu_reference_guide.md)**
+- **[Server Tools & MFA Specification](docs/specs/server_tools_and_mfa.md)**
+- **[Assisted FileMaker Migration Spec](docs/specs/filemaker_migration.md)** & **[Migration Case Study (`Recipes`)](docs/tutorials/filemaker_migration_guide.md)**
+- **[File4Base Mobile Guide](docs/mobile.md)**
