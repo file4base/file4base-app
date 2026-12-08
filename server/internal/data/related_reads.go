@@ -1089,19 +1089,27 @@ func losesNumbers(engine dbal.EngineType) bool {
 // on MariaDB and SQLite so page reads execute O(1) extra statements regardless
 // of page size.
 func (r *relatedReader) mariaTableNumberTexts(ctx context.Context, s *Service, table string) sourcetext.Texts {
+	// By solution and table: one reader reads the tables of several.
+	key := numberTextsKey{s: s, table: table}
 	if r.mariaTextsLoaded == nil {
-		r.mariaTextsLoaded = map[string]bool{}
-		r.mariaNumberTexts = map[string]sourcetext.Texts{}
+		r.mariaTextsLoaded = map[numberTextsKey]bool{}
+		r.mariaNumberTexts = map[numberTextsKey]sourcetext.Texts{}
 	}
-	if r.mariaTextsLoaded[table] {
-		return r.mariaNumberTexts[table]
+	if r.mariaTextsLoaded[key] {
+		return r.mariaNumberTexts[key]
 	}
 	texts, err := sourcetext.LoadTable(ctx, s.driver.DB(), s.driver.Dialect(), table)
 	if err == nil {
-		r.mariaTextsLoaded[table] = true
-		r.mariaNumberTexts[table] = texts
+		r.mariaTextsLoaded[key] = true
+		r.mariaNumberTexts[key] = texts
 	}
-	return r.mariaNumberTexts[table]
+	return r.mariaNumberTexts[key]
+}
+
+// numberTextsKey is a table of a solution, whose Service reads it.
+type numberTextsKey struct {
+	s     *Service
+	table string
 }
 
 // adjustExactTotals preserves the full precision of Sum(...) over MariaDB
@@ -1112,6 +1120,7 @@ func (r *relatedReader) adjustExactTotals(
 ) error {
 	texts := r.mariaTableNumberTexts(ctx, p.to.s, p.table)
 	exactByID := map[string]decimal.Decimal{}
+	exactText := map[string]string{}
 	for id, perField := range texts {
 		txt, ok := perField[field]
 		if !ok {
@@ -1123,9 +1132,10 @@ func (r *relatedReader) adjustExactTotals(
 			continue
 		}
 		if p.to.s.driver.Dialect().Engine() == dbal.EngineSQLite {
-			if !dbal.SQLiteKeepsNumber(txt) {
-				exactByID[id] = d
-			}
+			// Whether the double held is a rounding of it is known once
+			// the value is read (dbal.RoundingOf).
+			exactByID[id] = d
+			exactText[id] = txt
 		} else if _, frac, hasDot := strings.Cut(dbal.TrimNumericText(d.String()), "."); hasDot && len(frac) > 10 {
 			exactByID[id] = d
 		}
@@ -1167,6 +1177,9 @@ func (r *relatedReader) adjustExactTotals(
 				recID := fmt.Sprint(row["id"])
 				exact, ok := exactByID[recID]
 				if !ok {
+					continue
+				}
+				if txt, onSQLite := exactText[recID]; onSQLite && !dbal.RoundingOf(txt, row[field]) {
 					continue
 				}
 				var stored decimal.Decimal

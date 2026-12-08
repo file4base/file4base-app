@@ -13,7 +13,6 @@ import (
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/repetition"
 	"github.com/file4base/file4base-app/server/internal/sourcetext"
-	"github.com/shopspring/decimal"
 )
 
 // Containers in calculations.
@@ -118,11 +117,12 @@ func typedValue(table string, fields fieldSet, record map[string]interface{}, ke
 		}
 		return calc.Container{Table: ref.Table, Record: ref.Record, Field: ref.Field, Database: ref.Database, Describe: describe}
 	case dbal.FieldTypeNumber:
+		// The exact number of which the column holds a rounding (SQLite's
+		// double, MariaDB's 10 decimals); not a text that reads as another
+		// number, such as one in another locale.
 		if texts, ok := record[sourcetext.Key].(map[string]string); ok {
-			if raw := strings.TrimSpace(texts[key]); raw != "" {
-				if _, err := decimal.NewFromString(raw); err == nil {
-					return calc.Typed(calc.ResultNumber, raw)
-				}
+			if raw := strings.TrimSpace(texts[key]); raw != "" && dbal.RoundingOf(raw, record[key]) {
+				return calc.Typed(calc.ResultNumber, raw)
 			}
 		}
 	}

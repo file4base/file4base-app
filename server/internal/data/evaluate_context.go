@@ -162,6 +162,9 @@ func (r *relatedReader) evaluationScope(
 		} else if err != nil {
 			return nil, err
 		}
+		if _, err = attachExactInputs(ctx, r.s.driver.DB(), r.s.driver.Dialect(), layout.table, []map[string]interface{}{sc.from.row}); err != nil {
+			return nil, err
+		}
 	}
 
 	// The rows, where their records are.
@@ -188,6 +191,12 @@ func (sc *evaluationScope) at(ctx context.Context, recordID string) (*evaluatedR
 	if recordID != "" {
 		var err error
 		if at.row, err = sc.rows.s.GetRow(ctx, sc.table, recordID); err != nil {
+			return nil, wrapExternal(sc.portal, err)
+		}
+		// Expressions read the numbers SQLite holds as doubles from their
+		// kept texts, as the record's formulas do.
+		db := sc.rows.s.driver
+		if _, err = attachExactInputs(ctx, db.DB(), db.Dialect(), sc.table, []map[string]interface{}{at.row}); err != nil {
 			return nil, wrapExternal(sc.portal, err)
 		}
 	}

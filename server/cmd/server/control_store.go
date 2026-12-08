@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -31,7 +32,9 @@ func openControlStore(path string) (store *control.Store, persistent bool, err e
 // control file, before the server serves anything (see
 // control.ImportControlDatabase). A copy that fails stops the server: it
 // would otherwise start without the accounts, grants and cutover of 0.23.0.
-func importControlDatabase(ctx context.Context, mgr *dbal.MultiDatabaseManager, store *control.Store) error {
+// So does a database already copied into another control file, unless again
+// is set (FILE4BASE_CONTROL_REIMPORT=1).
+func importControlDatabase(ctx context.Context, mgr *dbal.MultiDatabaseManager, store *control.Store, again bool) error {
 	exists, err := mgr.ControlDatabaseExists(ctx)
 	if err != nil || !exists {
 		return err
@@ -41,12 +44,20 @@ func importControlDatabase(ctx context.Context, mgr *dbal.MultiDatabaseManager, 
 		return fmt.Errorf("failed connecting to %s: %w", dbal.ControlDatabaseName, err)
 	}
 	defer src.Close()
-	copied, err := store.ImportControlDatabase(ctx, src.DB(), string(mgr.Engine())+":"+dbal.ControlDatabaseName)
+	done, err := store.ImportControlDatabase(ctx, src.DB(), string(mgr.Engine())+":"+dbal.ControlDatabaseName, again)
+	if errors.Is(err, control.ErrControlMovedElsewhere) {
+		return fmt.Errorf("%w. This control file is not the one it was copied into: a new volume, or another server. "+
+			"Point CONTROL_DB_PATH at that file; or, to copy the database of 0.23.0 into this one again, which replaces "+
+			"its accounts, grants and schedules with those of 0.23.0, start once with FILE4BASE_CONTROL_REIMPORT=1", err)
+	}
 	if err != nil {
 		return err
 	}
-	if copied {
-		log.Printf("Copied the control store of 0.23.0 from the %s database into the control file; the database is left as it was", dbal.ControlDatabaseName)
+	switch done {
+	case control.ControlImported:
+		log.Printf("Copied the control store of 0.23.0 from the %s database into the control file; the database is marked as copied and otherwise left as it was", dbal.ControlDatabaseName)
+	case control.ControlNotAStore:
+		log.Printf("Warning: the %s database is not a control store of 0.23.0 and was not read; it is left as it was", dbal.ControlDatabaseName)
 	}
 	return nil
 }

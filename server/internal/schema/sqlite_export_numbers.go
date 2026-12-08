@@ -29,10 +29,7 @@ func exportExactSQLiteNumbers(row map[string]interface{}, columns []ColumnMetada
 		if stored[field] != dbal.FieldTypeNumber {
 			continue
 		}
-		if exact, lost := dbal.SQLiteExactText(text); !lost || exact != text {
-			continue
-		}
-		if _, held := row[key]; !held {
+		if !dbal.RoundingOf(text, row[key]) {
 			continue
 		}
 		row[key] = text

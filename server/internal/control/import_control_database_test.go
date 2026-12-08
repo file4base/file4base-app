@@ -9,21 +9,41 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The control store of 0.23.0 replaces, once, what an older control file
-// held: its accounts and its cutover carry over, and an account it no longer
-// had does not come back.
-func TestImportControlDatabase_ReplacesTheFileOnce(t *testing.T) {
-	ctx := context.Background()
-	dir := t.TempDir()
+const controlSource = "postgres:file4base_control"
 
-	// What 0.23.0 kept: an administrator who completed the cutover.
-	newer, err := NewStore(filepath.Join(dir, "newer.db"))
+// controlDatabase023 is a control store laid out as 0.23.0 kept it on the
+// server: with its lock table, and the trigger of a schedule run named
+// run_trigger.
+func controlDatabase023(t *testing.T, ctx context.Context, path string) (*Store, ServerAccount) {
+	t.Helper()
+	newer, err := NewStore(path)
 	require.NoError(t, err)
-	defer newer.Close()
+	t.Cleanup(func() { _ = newer.Close() })
 	admin, err := newer.CreateFirstAdministrator(ctx, "c.dupont", "dupont-pass-1")
 	require.NoError(t, err)
 	_, _, err = newer.CompleteLegacyCutover(ctx, admin.ID)
 	require.NoError(t, err)
+	for _, stmt := range []string{
+		`CREATE TABLE control_lock (id INTEGER PRIMARY KEY)`,
+		`ALTER TABLE server_schedule_runs RENAME COLUMN "trigger" TO run_trigger`,
+		`INSERT INTO server_schedules (id, name, name_key, job_type, cron_expr, created_at, updated_at)
+			VALUES ('sch-1', 'Nightly', 'nightly', 'backup', '0 2 * * *', '2026-12-01T02:00:00Z', '2026-12-01T02:00:00Z')`,
+		`INSERT INTO server_schedule_runs (schedule_id, run_trigger, status, started_at)
+			VALUES ('sch-1', 'cron', 'ok', '2026-12-02T02:00:00Z')`,
+	} {
+		_, err := newer.db.ExecContext(ctx, stmt)
+		require.NoError(t, err, stmt)
+	}
+	return newer, *admin
+}
+
+// The control store of 0.23.0 replaces, once, what an older control file
+// held: its accounts, its cutover and its schedule runs carry over, and an
+// account it no longer had does not come back.
+func TestImportControlDatabase_ReplacesTheFileOnce(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	newer, admin := controlDatabase023(t, ctx, filepath.Join(dir, "newer.db"))
 
 	// The file 0.22.0 left: an account removed since.
 	file, err := NewStore(filepath.Join(dir, "control.db"))
@@ -32,9 +52,9 @@ func TestImportControlDatabase_ReplacesTheFileOnce(t *testing.T) {
 	_, err = file.CreateFirstAdministrator(ctx, "old.admin", "old-admin-pass-1")
 	require.NoError(t, err)
 
-	copied, err := file.ImportControlDatabase(ctx, newer.db, "postgres:file4base_control")
+	done, err := file.ImportControlDatabase(ctx, newer.db, controlSource, false)
 	require.NoError(t, err)
-	assert.True(t, copied)
+	assert.Equal(t, ControlImported, done)
 
 	got, err := file.GetServerAccountByName(ctx, "c.dupont")
 	require.NoError(t, err)
@@ -45,13 +65,78 @@ func TestImportControlDatabase_ReplacesTheFileOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, cutover, "the cutover carries over: the legacy super-owners stay retired")
 	assert.Equal(t, admin.ID, cutover.AccountID)
+	var trigger string
+	require.NoError(t, file.db.QueryRowContext(ctx, `SELECT "trigger" FROM server_schedule_runs WHERE schedule_id = 'sch-1'`).Scan(&trigger))
+	assert.Equal(t, "cron", trigger, "run_trigger of 0.23.0 is the trigger here")
 
 	// Made once: what is written after it is not replaced at the next start.
 	_, err = file.CreateServerAccount(ctx, NewServerAccount{Name: "s.bernard", Password: "bernard-pass-1"})
 	require.NoError(t, err)
-	copied, err = file.ImportControlDatabase(ctx, newer.db, "postgres:file4base_control")
+	done, err = file.ImportControlDatabase(ctx, newer.db, controlSource, false)
 	require.NoError(t, err)
-	assert.False(t, copied)
+	assert.Equal(t, ControlAlreadyImported, done)
 	_, err = file.GetServerAccountByName(ctx, "s.bernard")
 	assert.NoError(t, err)
+}
+
+// A control file the database was not copied into, such as a new volume,
+// does not copy that snapshot of 0.23.0 again unless told to, and the file
+// it was copied into then is no longer the one.
+func TestImportControlDatabase_RefusesAnotherFile(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	newer, _ := controlDatabase023(t, ctx, filepath.Join(dir, "newer.db"))
+
+	first, err := NewStore(filepath.Join(dir, "first.db"))
+	require.NoError(t, err)
+	defer first.Close()
+	_, err = first.ImportControlDatabase(ctx, newer.db, controlSource, false)
+	require.NoError(t, err)
+
+	fresh, err := NewStore(filepath.Join(dir, "fresh.db"))
+	require.NoError(t, err)
+	defer fresh.Close()
+	_, err = fresh.ImportControlDatabase(ctx, newer.db, controlSource, false)
+	require.ErrorIs(t, err, ErrControlMovedElsewhere)
+	_, err = fresh.GetServerAccountByName(ctx, "c.dupont")
+	assert.Error(t, err, "nothing was copied")
+
+	done, err := fresh.ImportControlDatabase(ctx, newer.db, controlSource, true)
+	require.NoError(t, err)
+	assert.Equal(t, ControlImported, done)
+	_, err = fresh.GetServerAccountByName(ctx, "c.dupont")
+	assert.NoError(t, err)
+
+	_, err = first.ImportControlDatabase(ctx, newer.db, controlSource, false)
+	assert.ErrorIs(t, err, ErrControlMovedElsewhere, "the database moved to the fresh file")
+}
+
+// A solution of 0.22.0 named file4base_control is not a control store: it
+// is not read, and the control file keeps what it held.
+func TestImportControlDatabase_LeavesASolutionOfThatName(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	solution, _ := controlDatabase023(t, ctx, filepath.Join(dir, "solution.db"))
+	_, err := solution.db.ExecContext(ctx, `CREATE TABLE sys_tables (id TEXT PRIMARY KEY)`)
+	require.NoError(t, err)
+
+	file, err := NewStore(filepath.Join(dir, "control.db"))
+	require.NoError(t, err)
+	defer file.Close()
+	_, err = file.CreateFirstAdministrator(ctx, "old.admin", "old-admin-pass-1")
+	require.NoError(t, err)
+
+	done, err := file.ImportControlDatabase(ctx, solution.db, controlSource, false)
+	require.NoError(t, err)
+	assert.Equal(t, ControlNotAStore, done)
+	_, err = file.GetServerAccountByName(ctx, "old.admin")
+	assert.NoError(t, err)
+	assert.False(t, mustHaveTable(t, ctx, solution, "control_moved_to"), "the solution is not written to")
+}
+
+func mustHaveTable(t *testing.T, ctx context.Context, s *Store, table string) bool {
+	t.Helper()
+	has, err := hasTable(ctx, s.db, table)
+	require.NoError(t, err)
+	return has
 }

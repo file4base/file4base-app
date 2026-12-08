@@ -15,6 +15,7 @@ import (
 	"github.com/file4base/file4base-app/server/internal/containermeta"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/repetition"
+	"github.com/file4base/file4base-app/server/internal/sourcetext"
 )
 
 // Auto-enter field options: what FileMaker's Field Options > Auto-Enter tab
@@ -1070,10 +1071,19 @@ func (s *Service) DuplicateRow(ctx context.Context, tableName, id string) (map[s
 			skip[f.name] = true
 		}
 	}
+	// A number SQLite holds as a double is copied as the exact number kept
+	// for it, which the copy keeps in turn.
+	if _, err := attachExactInputs(ctx, s.driver.DB(), s.driver.Dialect(), tableName, []map[string]interface{}{row}); err != nil {
+		return nil, err
+	}
+	texts, _ := row[sourcetext.Key].(map[string]string)
 	record := make(map[string]interface{}, len(row))
 	for key, value := range row {
 		if skip[ae.baseOf(key)] || fields.typeOf(key) == "" || fields.typeOf(key) == dbal.FieldTypeSummary {
 			continue
+		}
+		if text, kept := texts[key]; kept && fields.typeOf(key) == dbal.FieldTypeNumber && dbal.RoundingOf(text, value) {
+			value = text
 		}
 		record[key] = value
 	}

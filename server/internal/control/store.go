@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,8 +71,8 @@ func NewStore(dbPath string) (*Store, error) {
 	if cleanPath == "" {
 		cleanPath = ":memory:"
 	}
-	if cleanPath != ":memory:" && !strings.HasPrefix(cleanPath, "file:") {
-		dir := filepath.Dir(cleanPath)
+	if file, ok := controlFilePath(cleanPath); ok {
+		dir := filepath.Dir(file)
 		if dir != "" && dir != "." {
 			if err := os.MkdirAll(dir, 0o700); err != nil {
 				return nil, fmt.Errorf("failed creating control store directory: %w", err)
@@ -79,16 +80,14 @@ func NewStore(dbPath string) (*Store, error) {
 		}
 		// The store holds password hashes and grants: it is readable by
 		// its owner only, also when it was made before this rule.
-		if !strings.Contains(cleanPath, "?") {
-			f, err := os.OpenFile(cleanPath, os.O_RDWR|os.O_CREATE, 0o600)
-			if err != nil {
-				return nil, fmt.Errorf("failed creating control store: %w", err)
-			}
-			chmodErr := f.Chmod(0o600)
-			_ = f.Close()
-			if chmodErr != nil {
-				return nil, fmt.Errorf("failed restricting control store permissions: %w", chmodErr)
-			}
+		f, err := os.OpenFile(file, os.O_RDWR|os.O_CREATE, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("failed creating control store: %w", err)
+		}
+		chmodErr := f.Chmod(0o600)
+		_ = f.Close()
+		if chmodErr != nil {
+			return nil, fmt.Errorf("failed restricting control store permissions: %w", chmodErr)
 		}
 	}
 
@@ -752,4 +751,32 @@ func (s *Store) ListServerMailGrants(ctx context.Context) ([]string, error) {
 		out = append(out, name)
 	}
 	return out, rows.Err()
+}
+
+// controlFilePath returns the file a control store path names: a path, with
+// or without options after "?", or a "file:" URI. It returns false for a
+// store held in memory.
+func controlFilePath(dsn string) (string, bool) {
+	file, query, _ := strings.Cut(dsn, "?")
+	if rest, ok := strings.CutPrefix(file, "file:"); ok {
+		if strings.HasPrefix(rest, "//") {
+			// file:///abs/path; file://host/... names no local file.
+			if !strings.HasPrefix(rest, "///") {
+				return "", false
+			}
+			rest = rest[2:]
+		}
+		unescaped, err := url.PathUnescape(rest)
+		if err != nil {
+			return "", false
+		}
+		file = unescaped
+	}
+	if file == "" || file == ":memory:" {
+		return "", false
+	}
+	if values, err := url.ParseQuery(query); err == nil && values.Get("mode") == "memory" {
+		return "", false
+	}
+	return file, true
 }

@@ -112,6 +112,39 @@ func TestNumbersPastADoubleStayExact(t *testing.T) {
 		require.Equal(t, want, shown(id, "balance"), written)
 	}
 
+	// Written with an exponent: SQLite keeps 9007199254740992.
+	_, err = dataSvc.UpdateRow(ctx, name, id, map[string]interface{}{"balance": "9.007199254740993e15"})
+	require.NoError(t, err)
+	require.Equal(t, "9007199254740993", shown(id, "balance"))
+	require.Equal(t, "9007199254740994", shown(id, "plus_one"), "computed from the exact number")
+
+	// A whole double SQLite keeps as the integer 1000000000000000128.
+	_, err = dataSvc.UpdateRow(ctx, name, id, map[string]interface{}{"balance": "1000000000000000100.0"})
+	require.NoError(t, err)
+	require.Equal(t, "1000000000000000100.0", shown(id, "balance"))
+	require.Equal(t, "1000000000000000101", shown(id, "plus_one"))
+
+	// Duplicate Record copies the number, not the double.
+	_, err = dataSvc.UpdateRow(ctx, name, id, map[string]interface{}{"balance": big})
+	require.NoError(t, err)
+	dup, err := dataSvc.DuplicateRow(ctx, name, id)
+	require.NoError(t, err)
+	dupID := fmt.Sprint(dup["id"])
+	require.Equal(t, big, shown(dupID, "balance"), "a duplicated record")
+	require.Equal(t, "123456789012345678901234567891", shown(dupID, "plus_one"))
+
+	// A text kept beside a number that is not its rounding, as an import in
+	// another locale keeps "7.125" beside 7125, is no input of a formula.
+	if testdb.Engine() == dbal.EngineSQLite {
+		_, err = dataSvc.UpdateRow(ctx, name, id, map[string]interface{}{"balance": 7125})
+		require.NoError(t, err)
+		require.NoError(t, sourcetext.Put(ctx, driver.DB(), driver.Dialect(), name, id, map[string]string{"balance": "7.125"}))
+		_, err = dataSvc.RecalculateTable(ctx, name)
+		require.NoError(t, err)
+		require.Equal(t, "7126", shown(id, "plus_one"))
+		require.Equal(t, "-99999999999999992875", shown(id, "less"))
+	}
+
 	report, err := dataSvc.ImportRecords(ctx, name, &dataio.Table{
 		Columns: []string{"Note", "Balance"},
 		Rows:    [][]string{{"imported", big}},

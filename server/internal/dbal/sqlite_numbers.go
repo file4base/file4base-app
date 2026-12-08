@@ -3,7 +3,9 @@ package dbal
 import (
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -60,24 +62,19 @@ func parseBoundedDecimal(text string) (decimal.Decimal, bool) {
 	return d, true
 }
 
-// SQLiteKeepsNumber reports whether a number written as text into a SQLite
-// NUMERIC column reads back as the same number. SQLite keeps an integer
-// written as digits that fits 64 bits exactly, and any other number as an
-// IEEE double, 15 to 17 significant digits: 123456789012345678901234567890
-// reads back as 123456789012345680000000000000, and 9007199254740993.0 as
-// 9007199254740992 (docs/specs/sqlite_engine.md, "Numbers"). Text that is no
-// number, or a number past sqliteExactDigits, is not a number whose text is
-// kept.
-func SQLiteKeepsNumber(text string) bool {
-	_, keep := SQLiteExactText(text)
-	return !keep
-}
-
 // SQLiteExactText returns the text to keep for a number SQLite cannot hold
 // exactly, as PostgreSQL's NUMERIC gives it back: no sign "+", no leading
 // zeros, no exponent, the decimals written kept ("12.50"). It answers false
 // when SQLite holds the number as written, or when it is no number within
 // sqliteExactDigits.
+//
+// A NUMERIC column keeps an integer written as digits that fits 64 bits
+// exactly, and any other number as an IEEE double, 15 to 17 significant
+// digits, which it turns into an integer when the double is a whole number
+// within 64 bits: 123456789012345678901234567890 reads back as
+// 123456789012345680000000000000, 9007199254740993.0 as 9007199254740992 and
+// 1000000000000000100.0 as 1000000000000000128 (docs/specs/sqlite_engine.md,
+// "Numbers").
 func SQLiteExactText(text string) (string, bool) {
 	text = strings.TrimSpace(text)
 	d, ok := parseBoundedDecimal(text)
@@ -90,13 +87,78 @@ func SQLiteExactText(text string) (string, bool) {
 		}
 	}
 	plain := d.StringFixed(max(0, -d.Exponent()))
-	f, err := strconv.ParseFloat(plain, 64)
-	if err == nil && !math.IsInf(f, 0) {
-		if back, err := decimal.NewFromString(strconv.FormatFloat(f, 'f', -1, 64)); err == nil && back.Equal(d) {
+	if _, ok := parseBoundedDecimal(plain); !ok {
+		// 1e400 written out takes 401 digits.
+		return "", false
+	}
+	if held, ok := sqliteDouble(plain); ok {
+		if back, err := decimal.NewFromString(held); err == nil && back.Equal(d) {
 			return "", false
 		}
 	}
 	return plain, true
+}
+
+// sqliteDouble is the text SQLite gives back for a number it keeps as a
+// double: the integer the double is, when it is a whole number within 64
+// bits, or the shortest decimal that reads back as the double. It answers
+// false for a number past the largest double.
+func sqliteDouble(plain string) (string, bool) {
+	f, err := strconv.ParseFloat(plain, 64)
+	if err != nil && !errors.Is(err, strconv.ErrRange) || math.IsInf(f, 0) {
+		return "", false
+	}
+	// -2^63 < f < 2^63, as sqlite3VdbeIntegerAffinity.
+	if f == math.Trunc(f) && f > math.MinInt64 && f < math.MaxInt64 {
+		return strconv.FormatInt(int64(f), 10), true
+	}
+	return strconv.FormatFloat(f, 'f', -1, 64), true
+}
+
+// plainDecimal is a decimal written with digits only: no "+", no exponent.
+var plainDecimal = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
+
+// RoundingOf reports whether held, a value read from a number column, is
+// the column's rounding of the number text, a plain decimal kept beside it
+// (sys_source_values): the nearest double (SQLite) or 10 decimals (MariaDB).
+// The text is then the number the record holds, and stands for the value.
+// Any other text, such as "001.200" kept beside 1200, a text in another
+// locale ("7.125" beside 7125) or the same number written otherwise
+// ("12.50" beside 12.5), is not.
+func RoundingOf(text string, held interface{}) bool {
+	text = strings.TrimSpace(text)
+	if held == nil || !plainDecimal.MatchString(text) {
+		return false
+	}
+	exact, ok := parseBoundedDecimal(text)
+	if !ok {
+		return false
+	}
+	var heldText string
+	switch v := held.(type) {
+	case []byte:
+		heldText = string(v)
+	case string:
+		heldText = v
+	default:
+		heldText = fmt.Sprint(v)
+	}
+	heldText = strings.TrimSpace(heldText)
+	if heldText == "+Inf" || heldText == "-Inf" {
+		// SQLite keeps a number past the largest double as infinite.
+		f, _ := exact.Float64()
+		return math.IsInf(f, 0) && (f > 0) == (heldText == "+Inf")
+	}
+	stored, err := decimal.NewFromString(heldText)
+	if err != nil || stored.Equal(exact) {
+		return false
+	}
+	if double, ok := sqliteDouble(text); ok {
+		if d, err := decimal.NewFromString(double); err == nil && d.Equal(stored) {
+			return true
+		}
+	}
+	return exact.Round(10).Equal(stored)
 }
 
 // decimalSum is f4b_decimal_sum, an exact SUM: each number is added as the

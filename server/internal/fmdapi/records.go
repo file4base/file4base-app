@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -920,7 +919,7 @@ func (rc *recordCtx) evaluateLayoutCalc(ctx context.Context, f schema.LayoutFiel
 					continue
 				}
 			}
-			if c.FieldType == dbal.FieldTypeNumber && rc.driver.Dialect().Engine() != dbal.EnginePostgres && exactOfLossyNumber(s, v) {
+			if c.FieldType == dbal.FieldTypeNumber && rc.driver.Dialect().Engine() != dbal.EnginePostgres && dbal.RoundingOf(s, v) {
 				// The column holds a less precise number than the one
 				// written (SQLite's double, MariaDB's 10 decimals): the
 				// calculation gets the number as written, as on PostgreSQL,
@@ -1684,29 +1683,3 @@ func compareFMText(a, b string) int {
 }
 
 // plainDecimal is a number written without exponent, grouping or spaces.
-var plainDecimal = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
-
-// exactOfLossyNumber reports whether text is the exact number of which the
-// column's value is a rounding: a plain decimal whose value the column could
-// not hold. Other original texts ("12.50", "007", "N/A") keep their meaning as
-// text in a calculation, as in FileMaker.
-func exactOfLossyNumber(text string, stored interface{}) bool {
-	text = strings.TrimSpace(text)
-	if stored == nil || !plainDecimal.MatchString(text) {
-		return false
-	}
-	exact, err := decimal.NewFromString(text)
-	if err != nil {
-		return false
-	}
-	held, err := decimal.NewFromString(strings.TrimSpace(fmt.Sprint(stored)))
-	if err != nil || held.Equal(exact) {
-		return false
-	}
-	// Only a rounding of the text by the column: the nearest double
-	// (SQLite) or 10 decimals (MariaDB). A text that reads as another number,
-	// such as "001.200" kept beside 1200, stays the record's text.
-	exactFloat, _ := exact.Float64()
-	heldFloat, _ := held.Float64()
-	return exactFloat == heldFloat || exact.Round(10).Equal(held)
-}

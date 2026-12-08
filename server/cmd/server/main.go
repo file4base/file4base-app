@@ -354,7 +354,7 @@ func main() {
 	defer controlStore.Close()
 	if controlPersistent && engineType != dbal.EngineSQLite {
 		importCtx, cancelImport := context.WithTimeout(context.Background(), 2*time.Minute)
-		err := importControlDatabase(importCtx, dbMgr, controlStore)
+		err := importControlDatabase(importCtx, dbMgr, controlStore, os.Getenv("FILE4BASE_CONTROL_REIMPORT") == "1")
 		cancelImport()
 		if err != nil {
 			log.Fatalf("Failed carrying over the control store of 0.23.0 (database %s): %v. "+

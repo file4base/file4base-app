@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -148,4 +149,27 @@ func TestNewStore_ControlFileIsPrivate(t *testing.T) {
 	info, err := os.Stat(path)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+}
+
+// The control file is private also when its path is a "file:" URI or has
+// options after "?".
+func TestNewStore_ControlFileIsPrivateWhateverItsSpelling(t *testing.T) {
+	dir := t.TempDir()
+	for _, spelling := range []func(string) string{
+		func(p string) string { return "file:" + p },
+		func(p string) string { return "file:" + p + "?cache=shared" },
+		func(p string) string { return p + "?_pragma=busy_timeout(1000)" },
+	} {
+		path := filepath.Join(dir, fmt.Sprintf("control-%d.db", len(spelling(""))))
+		s, err := NewStore(spelling(path))
+		require.NoError(t, err, spelling(path))
+		require.NoError(t, s.Close())
+		info, err := os.Stat(path)
+		require.NoError(t, err, spelling(path))
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), spelling(path))
+	}
+	for _, memory := range []string{":memory:", "file::memory:?cache=shared", "file:held?mode=memory"} {
+		_, ok := controlFilePath(memory)
+		assert.False(t, ok, memory)
+	}
 }
