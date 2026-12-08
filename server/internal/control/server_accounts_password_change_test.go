@@ -2,6 +2,8 @@ package control
 
 import (
 	"context"
+	"database/sql"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -75,4 +77,30 @@ func TestRecoverServerAccount_MustChangePassword(t *testing.T) {
 	got, err = store.RecoverServerAccount(ctx, "c.dupont", ServerAccountRecovery{Enable: true})
 	require.NoError(t, err)
 	assert.True(t, got.MustChangePassword)
+}
+
+// A store written before must_change_password gets the column, false for
+// its accounts, when it is opened.
+func TestServerAccount_MustChangePasswordColumnIsAdded(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "control.db")
+	store, err := NewStore(path)
+	require.NoError(t, err)
+	acc := mustCreateAccount(t, store, "s.bernard", "first-pass-1")
+	require.NoError(t, store.Close())
+
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `ALTER TABLE server_accounts DROP COLUMN must_change_password`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	store, err = NewStore(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	got, err := store.GetServerAccount(ctx, acc.ID)
+	require.NoError(t, err)
+	assert.False(t, got.MustChangePassword)
+	_, err = store.SetServerAccountPassword(ctx, acc.ID, AnyRevision, "temporary-pass-1", true)
+	require.NoError(t, err)
 }

@@ -2,14 +2,14 @@
 
 ## 1. System Overview
 File4Base replicates the integrated database application paradigm using a modern decoupled architecture:
-- **Server**: Go (1.26+) application running in Docker or standalone. Features a database abstraction layer (DBAL) supporting PostgreSQL (primary) and MariaDB (alternative), dynamic DDL/metadata management, a dynamic CRUD API, a control store in the protected `file4base_control` database on the configured SQL engine, and session-based authentication with role and layout-permission enforcement. WebSocket event streaming (Roadmap Phase 6) and server-side calculation execution (Phase 7) are planned and not implemented yet.
+- **Server**: Go (1.26+) application running in Docker or standalone. Features a database abstraction layer (DBAL) supporting SQLite (the default; each solution is one file, see `sqlite_engine.md`), PostgreSQL and MariaDB, dynamic DDL/metadata management, a dynamic CRUD API, and session-based authentication with role and layout-permission enforcement. WebSocket event streaming (Roadmap Phase 6) and server-side calculation execution (Phase 7) are planned and not implemented yet.
 - **Client**: Cross-platform Flutter desktop application (macOS, Windows, Linux) that fetches schema metadata and JSON layout definitions to dynamically render forms, interactive relationship graphs, grids, and block-based scripts.
 
 ## 2. Core Pillars (File4Base Equivalences)
 
 | File4Base Concept | File4Base Architectural Solution | Tech Implementation |
 |---|---|---|
-| **Integrated Database Engine** | Multi-engine DBAL with dynamic DDL execution | Go (`dbal` package) + PostgreSQL / MariaDB |
+| **Integrated Database Engine** | Multi-engine DBAL with dynamic DDL execution | Go (`dbal` package) + PostgreSQL / MariaDB / SQLite |
 | **Manage Database (Tables & Fields)** | Metadata Catalog (`sys_tables`, `sys_columns`) + REST API | Dynamic SQL generator (`CREATE/ALTER TABLE`) |
 | **Relationship Graph** | Occurrence & Relationship Catalog (`sys_relationships`) | Flutter Visual Node Canvas (`flutter_graphview` / Custom Painter) |
 | **Layouts & Visual Form Designer** | JSON Layout Engine + Drag-and-Drop Canvas | Flutter `InteractiveViewer` + JSON Schema Renderer |
@@ -49,7 +49,7 @@ File4Base replicates the integrated database application paradigm using a modern
 │  ┌─────────────────────────────▼────────────────────────────────────┐  │
 │  │ DBAL (Database Abstraction Layer & Dialect Gateway)             │  │
 │  │ - Agnostic Models & Query AST                                   │  │
-│  │ - Dialect Translator (PostgreSQL, MariaDB/MySQL)                │  │
+│  │ - Dialect Translator (PostgreSQL, MariaDB/MySQL, SQLite)        │  │
 │  │ - Connection Pool & Transaction Manager                          │  │
 │  └─────────────────────────────┬────────────────────────────────────┘  │
 └────────────────────────────────┼───────────────────────────────────────┘
@@ -81,7 +81,8 @@ file4base-app/
 ├── deploy/
 │   ├── compose.base.yml              # Shared API and Web Client services
 │   ├── postgres/compose.yml          # PostgreSQL 16 engine overlay
-│   └── mariadb/compose.yml           # MariaDB 11 engine overlay
+│   ├── mariadb/compose.yml           # MariaDB 11 engine overlay
+│   └── sqlite/compose.yml            # Embedded SQLite engine overlay
 ├── .env.example                      # Template for docker-compose configuration
 ├── docs/
 │   ├── index.html                    # GitHub Pages landing page
@@ -161,7 +162,7 @@ To guarantee predictable container orchestration, monitoring, and avoid namespac
 ### Strict Enforcement Rules
 1. **Explicit Container Names**: Never omit `container_name:` in `docker-compose.yml`. Relying on Docker Compose default naming generates irregular names like `<dir>-api-1` or `api`. The API container must always be explicitly named `file4base-api`.
 2. **Versioned Images**: Images are tagged with the application version (`cloudresources/file4base-api:X.Y.Z`, `cloudresources/file4base-web:X.Y.Z`), never left untagged. The default tag in `docker-compose.yml` follows the root `VERSION` file and can be overridden with `FILE4BASE_VERSION` (namespace: `FILE4BASE_REGISTRY`). `scripts/publish_images.sh` publishes multi-arch (`linux/amd64`, `linux/arm64`, `linux/arm/v7`) images (macOS, Windows, Linux, Intel and Raspberry Pi) to Docker Hub with the version tag and `latest`.
-3. **Persistent Volumes**: Database data lives only in the named volumes above, which survive `docker compose down` (only `down -v` removes them). Whole-server dumps (including `file4base_control`) are taken with `engine-backup` (`docker exec file4base-api /app/server engine-backup /app/data/backups/<name>.sql.gz`; see the README, "Backups and restore").
+3. **Persistent Volumes**: Database data lives only in the named volumes above, which survive `docker compose down` (only `down -v` removes them). Whole-server dumps are taken with `engine-backup` (`docker exec file4base-api /app/server engine-backup /app/data/backups/<name>.sql.gz` for PostgreSQL and MariaDB, or `sqlite-backup` for SQLite; see the README, "Backups and restore"). The control store is not in these dumps yet; its planned encryption key is `FILE4BASE_BACKUP_KEY`.
 4. **Network Aliases**: The `file4base-api` container must declare network aliases `api`, `server`, and `file4base-api` within `file4base-net` so internal reverse proxies and services can resolve it deterministically.
 
 ## 6. Security Architecture

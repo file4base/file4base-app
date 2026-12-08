@@ -10,11 +10,15 @@ import (
 
 	"github.com/file4base/file4base-app/server/internal/api"
 	"github.com/file4base/file4base-app/server/internal/dbal"
+	"github.com/file4base/file4base-app/server/internal/testdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestAPI_Returns503WithRetryAfterWhenConnectionBudgetSaturated(t *testing.T) {
+	if testdb.Engine() == dbal.EngineSQLite {
+		t.Skip("the connection budget is for PostgreSQL and MariaDB; SQLite has no server connection limit")
+	}
 	h := newAPIHarness(t, api.Options{AllowPublicDatabaseCreation: true})
 	dbA := uniqueDB("f4b_busy_a")
 	dbB := uniqueDB("f4b_busy_b")

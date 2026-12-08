@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -919,6 +920,13 @@ func (rc *recordCtx) evaluateLayoutCalc(ctx context.Context, f schema.LayoutFiel
 					continue
 				}
 			}
+			if c.FieldType == dbal.FieldTypeNumber && exactOfLossyNumber(s, v) {
+				// The column holds a less precise number than the one
+				// written (SQLite's double, MariaDB's 10 decimals): the
+				// calculation gets the number as written, as on PostgreSQL.
+				rec[k] = calc.Typed(calc.ResultNumber, strings.TrimSpace(s))
+				continue
+			}
 			rec[k] = s
 			continue
 		}
@@ -1098,14 +1106,14 @@ func summaryDecimal(row map[string]interface{}, field string) (decimal.Decimal, 
 // ---------------------------------------------------------------- sorting
 
 type sortLevelSpec struct {
-	occ      string // empty if on base table
-	table    string
-	column   schema.ColumnMetadata
-	desc     bool
-	vlOrder  map[string]int // lower/exact -> rank for value list sort
-	isVL     bool
+	occ       string // empty if on base table
+	table     string
+	column    schema.ColumnMetadata
+	desc      bool
+	vlOrder   map[string]int // lower/exact -> rank for value list sort
+	isVL      bool
 	isSummary bool
-	related  bool
+	related   bool
 }
 
 func (rc *recordCtx) parseSortQuery(ctx context.Context) ([]sortLevelSpec, *Error) {
@@ -1672,4 +1680,24 @@ func compareFMText(a, b string) int {
 		return strings.Compare(pa, pb)
 	}
 	return calc.CompareText(a, b)
+}
+
+// plainDecimal is a number written without exponent, grouping or spaces.
+var plainDecimal = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
+
+// exactOfLossyNumber reports whether text is the exact number of which the
+// column's value is a rounding: a plain decimal whose value the column could
+// not hold. Other original texts ("12.50", "007", "N/A") keep their meaning as
+// text in a calculation, as in FileMaker.
+func exactOfLossyNumber(text string, stored interface{}) bool {
+	text = strings.TrimSpace(text)
+	if stored == nil || !plainDecimal.MatchString(text) {
+		return false
+	}
+	exact, err := decimal.NewFromString(text)
+	if err != nil {
+		return false
+	}
+	held, err := decimal.NewFromString(strings.TrimSpace(fmt.Sprint(stored)))
+	return err == nil && !held.Equal(exact)
 }

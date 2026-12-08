@@ -7,17 +7,21 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
-	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/file4base/file4base-app/server/internal/data"
 	"github.com/file4base/file4base-app/server/internal/dbal"
@@ -42,6 +46,34 @@ type bench struct {
 	backupDir string
 	noRestore bool
 	results   map[string]any
+	maxWAL    atomic.Int64
+}
+
+// watchWAL records the largest size the WAL reaches (SQLite), every 100 ms,
+// until the returned function is called.
+func (b *bench) watchWAL() (stop func()) {
+	if b.engine != dbal.EngineSQLite {
+		return func() {}
+	}
+	done := make(chan struct{})
+	go func() {
+		for {
+			if st, err := os.Stat(b.sqlitePath() + "-wal"); err == nil {
+				for {
+					cur := b.maxWAL.Load()
+					if st.Size() <= cur || b.maxWAL.CompareAndSwap(cur, st.Size()) {
+						break
+					}
+				}
+			}
+			select {
+			case <-done:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}()
+	return func() { close(done) }
 }
 
 // member is one generated record of the members table.
@@ -97,6 +129,13 @@ const seed = 199
 func open(ctx context.Context, engine dbal.EngineType, admin string, rows, noteBytes int, reuse bool) (*bench, error) {
 	if admin == "" {
 		return nil, errors.New("-admin is required")
+	}
+	if engine == dbal.EngineSQLite {
+		abs, err := filepath.Abs(admin)
+		if err != nil {
+			return nil, err
+		}
+		admin = abs
 	}
 	mgr, err := dbal.NewMultiDatabaseManager(engine, admin)
 	if err != nil {
@@ -300,6 +339,9 @@ func rowValue(m member, column, noteBytes int) any {
 
 func (b *bench) serverVersion(ctx context.Context) string {
 	q := "SELECT version()"
+	if b.engine == dbal.EngineSQLite {
+		q = "SELECT 'SQLite ' || sqlite_version()"
+	}
 	var v string
 	if err := b.driver.DB().QueryRowContext(ctx, q).Scan(&v); err != nil {
 		return "unknown: " + err.Error()
@@ -308,8 +350,14 @@ func (b *bench) serverVersion(ctx context.Context) string {
 }
 
 // lockError reports whether an error is the engine refusing a write because
-// another one holds what it needs (deadlock or lock wait timeout).
+// another one holds what it needs: SQLite's BUSY, a lock timeout or a
+// deadlock elsewhere. These are the errors that would reach a user.
 func lockError(err error) bool {
+	var se *sqlite.Error
+	if errors.As(err, &se) {
+		code := se.Code() & 0xff
+		return code == sqlite3.SQLITE_BUSY || code == sqlite3.SQLITE_LOCKED
+	}
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) {
 		return pe.Code == "40P01" || pe.Code == "40001" || pe.Code == "55P03" || pe.Code == "57014"
@@ -318,7 +366,7 @@ func lockError(err error) bool {
 	if errors.As(err, &me) {
 		return me.Number == 1205 || me.Number == 1213
 	}
-	return false
+	return strings.Contains(err.Error(), "database is locked")
 }
 
 // latencies collects durations from several goroutines.
@@ -396,19 +444,9 @@ func timed(n int, f func() error) (float64, error) {
 	return ms(d[len(d)/2]), nil
 }
 
-func pgUser(dsn string) string {
-	if u, err := url.Parse(dsn); err == nil && u.User != nil {
-		return u.User.Username()
-	}
-	return "postgres"
-}
-
-func mariaCredentials(dsn string) (string, string) {
-	cfg, err := mysql.ParseDSN(dsn)
-	if err != nil {
-		return "root", ""
-	}
-	return cfg.User, cfg.Passwd
+// sqlitePath is the file of the bench database (SQLite).
+func (b *bench) sqlitePath() string {
+	return filepath.Join(b.adminDSN, b.dbName+dbal.SQLiteFileExtension)
 }
 
 // dockerExec runs a command in the engine's container.

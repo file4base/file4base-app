@@ -49,6 +49,7 @@ jobs:
       - name: Run Go tests
         working-directory: server
         env:
+          F4B_TEST_ENGINE: postgres
           F4B_TEST_REQUIRE_DB: "1"
         # Packages share one PostgreSQL instance, so they run one at a time
         run: go test -p 1 -count=1 -timeout 30m ./...
@@ -69,7 +70,7 @@ jobs:
             exit 1
           fi
           git fetch --no-tags --depth=1 origin "$BASE_REF"
-          F4B_DATAAPI_BASE_REF="$BASE_REF" go test -count=1 -v -run '^TestDataAPIExpectedFailuresOnlyShrink$' ./internal/api/
+          F4B_TEST_ENGINE=postgres F4B_DATAAPI_BASE_REF="$BASE_REF" go test -count=1 -v -run '^TestDataAPIExpectedFailuresOnlyShrink$' ./internal/api/
 
   # The FileMaker Data API conformance suite (#208) on MariaDB. On PostgreSQL
   # it runs as part of test-server.

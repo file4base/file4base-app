@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 )
 
@@ -12,15 +13,12 @@ var ErrAlreadySetUp = errors.New("this server is already set up: it has an activ
 // CountActiveAdministrators returns the number of active accounts holding
 // administer_server. A server is set up when it is not zero (spec 6.2).
 func (s *Store) CountActiveAdministrators(ctx context.Context) (int, error) {
-	if s == nil || s.db == nil {
-		return 0, errors.New("no control store")
-	}
-	return countActiveAdministrators(ctx, s)
+	return countActiveAdministrators(ctx, s.db)
 }
 
 func countActiveAdministrators(ctx context.Context, q queryer) (int, error) {
 	var n int
-	err := q.queryRow(ctx, `
+	err := q.QueryRowContext(ctx, `
 		SELECT COUNT(1) FROM server_accounts a JOIN server_account_roles r ON r.account_id = a.id
 		WHERE r.role = ? AND a.is_active = 1`, RoleAdministerServer).Scan(&n)
 	return n, err
@@ -57,7 +55,7 @@ func (s *Store) createFirstAdministrator(ctx context.Context, name, password str
 		return nil, err
 	}
 	var acc *ServerAccount
-	err = s.inTx(ctx, func(tx *controlTx) error {
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		admins, err := countActiveAdministrators(ctx, tx)
 		if err != nil {
 			return err
@@ -66,13 +64,13 @@ func (s *Store) createFirstAdministrator(ctx context.Context, name, password str
 			return ErrAlreadySetUp
 		}
 		var exists int
-		if err := tx.queryRow(ctx, `SELECT COUNT(1) FROM server_accounts WHERE name_key = ?`, key).Scan(&exists); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM server_accounts WHERE name_key = ?`, key).Scan(&exists); err != nil {
 			return err
 		}
 		if exists > 0 {
 			return ErrServerAccountExists
 		}
-		if _, err := tx.exec(ctx, `
+		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO server_accounts (id, name_key, name, password_hash, must_change_password, is_active, revision, updated_at)
 			VALUES (?, ?, ?, ?, ?, 1, 0, ?)`, id, key, display, hash, boolToInt(mustChange), serverAccountNowText()); err != nil {
 			return err
@@ -128,19 +126,19 @@ func (s *Store) RecoverServerAccount(ctx context.Context, name string, r ServerA
 		}
 	}
 	var out *ServerAccount
-	err = s.inTx(ctx, func(tx *controlTx) error {
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		acc, err := loadServerAccount(ctx, tx, "name_key", key)
 		if err != nil {
 			return err
 		}
 		if hash != "" {
-			if _, err := tx.exec(ctx, `UPDATE server_accounts SET password_hash = ?, must_change_password = ? WHERE id = ?`,
+			if _, err := tx.ExecContext(ctx, `UPDATE server_accounts SET password_hash = ?, must_change_password = ? WHERE id = ?`,
 				hash, boolToInt(r.MustChangePassword), acc.ID); err != nil {
 				return err
 			}
 		}
 		if r.Enable && !acc.Active {
-			if _, err := tx.exec(ctx, `UPDATE server_accounts SET is_active = 1 WHERE id = ?`, acc.ID); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE server_accounts SET is_active = 1 WHERE id = ?`, acc.ID); err != nil {
 				return err
 			}
 		}

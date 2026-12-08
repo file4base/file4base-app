@@ -6,7 +6,7 @@ File4Base provides an integrated relational database engine, visual layout build
 - **Backend**: Go (1.26+) implementing a database-agnostic metadata engine, DBAL/query builder, and generic CRUD/DDL handlers.
 - **Frontend**: Flutter (desktop target: macOS/Windows/Linux) providing a visual schema designer (Relationship Graph), Drag-and-Drop Form/Layout builder, and block-based Script Workspace.
 - **Primary Database Engine**: PostgreSQL 16+.
-- **Secondary / Swappable Engines**: MariaDB 11.
+- **Secondary / Swappable Engines**: MariaDB 11, and SQLite: one file per solution database, no database server (see [sqlite_engine.md](sqlite_engine.md)).
 
 To achieve database portability, File4Base introduces an internal **DBAL (Database Abstraction Layer)** and schema dialect engine, separating agnostic models and queries from database-specific SQL generation.
 
@@ -34,10 +34,10 @@ To achieve database portability, File4Base introduces an internal **DBAL (Databa
 │   - Connection Pool & Driver Abstraction               │
 └──────────────┬─────────────────┬───────────────────────┘
                │                 │
-      ┌────────▼───────┐ ┌───────▼────────┐
-      │ PostgreSQL     │ │ MariaDB/MySQL  │
-      │ (Default Engine│ │ (Alternative)  │
-      └────────────────┘ └────────────────┘
+      ┌────────▼───────┐ ┌───────▼────────┐ ┌───────────────────┐
+      │ PostgreSQL     │ │ MariaDB/MySQL  │ │ SQLite            │
+      │ (Default Engine│ │ (Alternative)  │ │ (File per database│
+      └────────────────┘ └────────────────┘ └───────────────────┘
 ```
 
 ### Layer 1: Agnostic Model & Query Definitions
@@ -51,6 +51,7 @@ The DBAL driver encapsulates all database engine peculiarities:
 - **SQL Syntax Differences**:
   - PostgreSQL: `LIMIT $1 OFFSET $2`, identifier quotes `"column"`, `RETURNING id`, schemas (`public`).
   - MariaDB / MySQL: `LIMIT ? OFFSET ?`, identifier quotes `` `column` ``, `AUTO_INCREMENT`, `LAST_INSERT_ID()`.
+  - SQLite: `$N` placeholders and quotes as PostgreSQL; type `CHECK`s on every column, the column changes SQLite lacks emulated by the connection, Unicode `lower`/`upper` and the `F4B` sort collation registered on the driver ([sqlite_engine.md](sqlite_engine.md)).
 - **DDL Execution**:
   - Dynamically running `CREATE TABLE`, `ALTER TABLE ADD COLUMN`, `DROP COLUMN`, `CREATE INDEX` according to the target engine dialect.
 - **Type Casting & Native Conversions**:
@@ -78,6 +79,7 @@ type EngineType string
 const (
 	EnginePostgres EngineType = "postgres"
 	EngineMariaDB  EngineType = "mariadb"
+	EngineSQLite   EngineType = "sqlite"
 )
 
 // AgnosticFieldType abstracts cross-engine types
@@ -208,16 +210,22 @@ Switching between engines is controlled entirely through configuration:
 
 ### Environment Variables
 ```env
-# Default: PostgreSQL
-DB_ENGINE=postgres
-DATABASE_URL=postgres://file4base:dev_password@localhost:5432/file4base_dev?sslmode=disable
+# Default: SQLite (DATABASE_URL is the data directory, one <name>.sqlite per database)
+DB_ENGINE=sqlite
+DATABASE_URL=./data/solutions
+# SQLITE_WRITER_WAIT=60s
+# SQLITE_BUSY_TIMEOUT=5s
+
+# Alternative: PostgreSQL
+# DB_ENGINE=postgres
+# DATABASE_URL=postgres://file4base:dev_password@localhost:5432/file4base_dev?sslmode=disable
 
 # Alternative: MariaDB / MySQL
 # DB_ENGINE=mariadb
 # DATABASE_URL=file4base:dev_password@tcp(localhost:3306)/file4base_dev?parseTime=true
 ```
 
-The Go server initializes the corresponding `Dialect` and connection pool at bootstrap based on `DB_ENGINE`. Without `DB_ENGINE` it uses `dbal.DefaultEngine` (PostgreSQL), the one place the default is set.
+The Go server initializes the corresponding `Dialect` and connection pool at bootstrap based on `DB_ENGINE`. Without `DB_ENGINE` it uses `dbal.DefaultEngine` (SQLite), the one place the default is set, unless `DATABASE_URL` is a PostgreSQL or MariaDB DSN (or, under docker compose, `.env` holds a PostgreSQL or MariaDB password): the server then refuses to start and asks for `DB_ENGINE`, so an install from before the change of default never opens an empty SQLite server instead of its own (#296).
 
 ### Server-Wide Connection Budget (`PoolConfig`)
-`MultiDatabaseManager` maintains one `*sql.DB` pool per solution database behind a shared server-wide open-connection budget (`FILE4BASE_DB_MAX_OPEN_CONNS` overrides the cap; otherwise `DeriveServerConnectionLimit` auto-sizes from PostgreSQL `max_connections - superuser_reserved_connections` or MariaDB `@@max_connections`, keeping headroom for `file4base_control` and host tools). As open solution pools grow, idle connections per pool drop automatically from 2 (`5m` idle timeout) to 1 (`30s` idle timeout), and when the server-wide cap is reached, idle connections on least-recently-used solution pools are evicted before opening new connections (`5s` wait timeout). Both pool saturation and engine-level limits (`53300`/`53400`, `1040`/`1203`, PgBouncer) match `dbal.ErrTooManyConnections` / `dbal.IsTooManyConnections` and map to HTTP `503 Service Unavailable` with `Retry-After`.
+PostgreSQL and MariaDB only: on SQLite each solution's pool opens files, not server connections, keeps its own limits (128 open, 2 idle), and counts against no budget. `MultiDatabaseManager` maintains one `*sql.DB` pool per solution database behind a shared server-wide open-connection budget (`FILE4BASE_DB_MAX_OPEN_CONNS` overrides the cap; otherwise `DeriveServerConnectionLimit` auto-sizes from PostgreSQL `max_connections - superuser_reserved_connections` or MariaDB `@@max_connections`, keeping headroom for `file4base_control` and host tools). As open solution pools grow, idle connections per pool drop automatically from 2 (`5m` idle timeout) to 1 (`30s` idle timeout), and when the server-wide cap is reached, idle connections on least-recently-used solution pools are evicted before opening new connections (`5s` wait timeout). Both pool saturation and engine-level limits (`53300`/`53400`, `1040`/`1203`, PgBouncer) match `dbal.ErrTooManyConnections` / `dbal.IsTooManyConnections` and map to HTTP `503 Service Unavailable` with `Retry-After`.

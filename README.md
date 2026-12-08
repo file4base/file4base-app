@@ -36,7 +36,7 @@ WebDirect are trademarks of Claris International Inc. See the
 - **Frontend (Flutter Desktop & Web Client)**: Native desktop application targeting macOS (Apple Silicon M-series & Intel), Windows, and Linux, plus the containerized **File4Base Web Client** served via Nginx, compiled to WebAssembly (WasmGC) with a JavaScript bundle shipped alongside it as a fallback for browsers without WasmGC support.
 - **Server Tools & Container Update Watcher**: Built-in administration console for container monitoring, version update detection & pre-backup stack upgrades, point-in-time snapshots, ACME SSL/TLS, live API telemetry, and cron schedules.
 - **Environment & Preflight Engine**: Automated startup check verifying Docker presence, daemon state, and host architecture, with direct download and auto-launch prompts.
-- **Data Persistence**: Relational storage in PostgreSQL or MariaDB with dynamic schema metadata tables.
+- **Data Persistence**: Relational storage in PostgreSQL, MariaDB or SQLite (one file per solution, no database server) with dynamic schema metadata tables.
 
 ---
 
@@ -46,7 +46,7 @@ WebDirect are trademarks of Claris International Inc. See the
 - **Roles enforced by the server**: `owner`, `admin` and `user`, plus per-layout permissions (`read_write`, `read_only`, `none`) that also govern record access through the data API.
 - **No default accounts**: a database gets its first owner with the credentials chosen when it is created.
 - **Secure defaults**: only a signed-in owner creates databases, no other web origin may call the API from a browser, there is no default database password, and the database is not published outside the Docker network.
-- **Configuration** (environment variables of the API server): `DB_ENGINE` (`postgres` or `mariadb`), `DATABASE_URL` (required), `SESSION_TTL` (default `12h`), `CORS_ALLOWED_ORIGINS` (default empty: same origin only; list other web origins as `scheme://host:port`), `ALLOW_PUBLIC_DATABASE_CREATION` (default `false`; `true` lets anyone who reaches the server create a database, which a new server does not need, see [First solution](#first-solution)), `FILE4BASE_ADMIN_DATABASE` (deprecated, to be replaced by server accounts: the owners of that database administer the server through the server-wide Server Tools; empty disables them), `FILE4BASE_SUPER_OWNER` (bootstrap super-owners as `database:username`), `FILE4BASE_SETUP_CODE` (the code that creates those reserved databases without a super-owner; random and printed in the server log when unset).
+- **Configuration** (environment variables of the API server): `DB_ENGINE` (`postgres`, `mariadb`, or `sqlite`), `DATABASE_URL` (required), `SESSION_TTL` (default `12h`), `CORS_ALLOWED_ORIGINS` (default empty: same origin only; list other web origins as `scheme://host:port`), `ALLOW_PUBLIC_DATABASE_CREATION` (default `false`; `true` lets anyone who reaches the server create a database, which a new server does not need, see [First solution](#first-solution)), `FILE4BASE_ADMIN_DATABASE` (deprecated, to be replaced by server accounts: the owners of that database administer the server through the server-wide Server Tools; empty disables them), `FILE4BASE_SUPER_OWNER` (bootstrap super-owners as `database:username`), `FILE4BASE_SETUP_CODE` (the code that creates those reserved databases without a super-owner; random and printed in the server log when unset).
 
 Details: [REST API Reference - Authentication & Authorization](docs/api/API_REFERENCE.md#authentication--authorization).
 
@@ -56,21 +56,19 @@ Details: [REST API Reference - Authentication & Authorization](docs/api/API_REFE
 
 ### 1. Server Deployment (Docker Compose)
 A single `docker-compose.yml` deploys the File4Base server stack and selects the
-database engine through `DB_ENGINE` in `.env` (`postgres` by default or
-`mariadb`):
+database engine through `DB_ENGINE` in `.env` (`sqlite` by default, `postgres`
+or `mariadb`):
 - **Backend Core API (`file4base-api`)**: Port `8080` (`/healthz`, `/api/v1/*`, `/admin/`, `/fmi/data/*`).
 - **File4Base Web Client (`file4base-web`, Nginx)**: Port `3000` (HTTP), and `3443` for HTTPS once a certificate exists. The API creates a local certificate authority on its first start and keeps it in the `file4base-tls` volume: download it from **Server Tools > Domain & SSL/TLS**, install it once per machine, and `https://localhost:3443` is trusted — restarts and renewals do not invalidate it.
-- **Database engine**: `file4base-postgres` (PostgreSQL 16, default) or `file4base-mariadb` (MariaDB 11) inside `file4base-net` (never published on the host), holding solution databases as well as the protected `file4base_control` control-store database.
+- **Database engine**: embedded SQLite (default), one file per solution on the `file4base-sqlite-api-data` volume, with no database server; or `file4base-postgres` (PostgreSQL 16, `DB_ENGINE=postgres`) or `file4base-mariadb` (MariaDB 11, `DB_ENGINE=mariadb`) inside `file4base-net` (never published on the host).
 
 #### Installation
-The stack does not start without a database password (`postgres` and `mariadb`):
-there is no default one. Generate `.env` once next to `docker-compose.yml`, and
-keep it with your backups (the password is needed to use the database volume):
+The default engine, SQLite, needs no database server and no database password:
 
 ```bash
-# PostgreSQL (default DB_ENGINE=postgres; creates .env readable by you only)
+# SQLite (default; creates .env readable by you only)
 if [ -e .env ]; then echo ".env exists: kept as is"; else (umask 077 &&
-  cp .env.example .env && echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)" >> .env); fi
+  cp .env.example .env); fi
 
 # Pull published images (or use `docker compose up -d --build` to build locally)
 docker compose up -d
@@ -78,6 +76,30 @@ docker compose up -d
 # Check server health and open the Web Client
 curl http://localhost:8080/healthz
 open http://localhost:3000
+```
+
+Each solution database is one `<name>.sqlite` file on the
+`file4base-sqlite-api-data` named volume. Keep solutions on that named volume:
+the server refuses network shares and Docker Desktop bind mounts, where
+SQLite's locks do not protect a WAL database. See
+[docs/specs/sqlite_engine.md](docs/specs/sqlite_engine.md).
+
+**Upgrading a PostgreSQL or MariaDB install?** SQLite became the default in
+the release after 0.23.0. Add `DB_ENGINE=postgres` (or `mariadb`) to `.env` to
+keep your engine: an install whose `.env` holds a database password but no
+`DB_ENGINE` refuses to start rather than open an empty SQLite server.
+
+#### PostgreSQL (`DB_ENGINE=postgres`)
+For teams that already run PostgreSQL. The stack does not start without a
+database password: there is no default one. Generate `.env` once next to
+`docker-compose.yml`, and keep it with your backups (the password is needed to
+use the database volume):
+
+```bash
+if [ -e .env ]; then echo ".env exists: kept as is"; else (umask 077 &&
+  cp .env.example .env && echo "DB_ENGINE=postgres" >> .env &&
+  echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)" >> .env); fi
+docker compose up -d
 ```
 
 Without `POSTGRES_PASSWORD`, `docker compose up` stops with
@@ -93,7 +115,7 @@ Do not remove a volume to change this behavior unless you intend to delete its
 persisted data.
 
 #### Switching Database Engine (`DB_ENGINE`)
-Run one engine at a time (both bind the same API and Web Client ports).
+Run one engine at a time (all three bind the same API and Web Client ports).
 Solutions do not move between engines by copying volumes: export a solution and
 its data and import them into the target stack.
 
@@ -108,6 +130,10 @@ its data and import them into the target stack.
   ```
 
 #### Connection limits and scaling (many solutions / PgBouncer)
+This applies to PostgreSQL and MariaDB. On SQLite a connection is an open
+file, not a server connection: there is no server limit to share, and these
+settings are ignored.
+
 Each hosted solution has its own SQL database pool, bounded by a server-wide
 open-connection budget across all solutions:
 
@@ -208,7 +234,7 @@ dropping a database then needs a server administrator. Make sure you can sign
 in to the console before you rely on it, then remove both variables from
 `.env`; the server logs a warning at each start while one is still set. Until
 you do, the names they list stay reserved and protected. Keep backups of
-`file4base_control` taken after the cutover: restoring one from before it
+`file4base_control.db` taken after the cutover: restoring one from before it
 makes the old ways grant again.
 
 #### Server administrator recovery
@@ -230,10 +256,9 @@ docker exec file4base-api /app/server reset-password --generate <name>
 docker exec -it file4base-api /app/server create-admin <name>
 ```
 
-The password is never an argument. The commands write to the `file4base_control`
-control database in the configured SQL engine while the server runs. Each one is
-audited there, in the same transaction as the change, and shows in the console's
-audit trail as
+The password is never an argument. The commands write the control store
+(`CONTROL_DB_PATH`) while the server runs. Each one is audited there, in the
+same transaction as the change, and shows in the console's audit trail as
 `Host reset-password` or `Host create-admin` by `host`, kept even when the
 trail is cleared; it also writes a `server_access: ... by host` line to the
 server log (`docker logs file4base-api`). `create-admin` is refused once the
@@ -287,20 +312,22 @@ in `.env` to run another release or registry.
 
 #### Backups and restore
 Database volumes (`file4base-postgres-data`, `file4base-mariadb-data`,
-`file4base-api-data`, `file4base-tls`) survive
+`file4base-sqlite-api-data`, `file4base-api-data`, `file4base-tls`) survive
 `docker compose down` and image rebuilds; only `docker compose down -v` or
 `docker volume rm` deletes them.
 
 - **PostgreSQL & MariaDB (`engine-backup`)**:
-  `engine-backup` writes a gzipped whole-server dump (every database including
-  `file4base_control`, routine, event, trigger, and role/account) with mode `0600`
-  using `pg_dumpall --clean --if-exists` or `mariadb-dump --all-databases
-  --single-transaction --routines --events --triggers`:
+  `engine-backup` writes a gzipped whole-server dump (every database, routine,
+  event, trigger, and role/account) with mode `0600` using `pg_dumpall --clean
+  --if-exists` or `mariadb-dump --all-databases --single-transaction --routines
+  --events --triggers`:
   ```bash
   # Back up to ./data/backups/<name>.sql.gz (mounted at /app/data/backups)
   docker exec file4base-api /app/server engine-backup /app/data/backups/<name>.sql.gz
   ```
-  Move or copy dumps off the server together with `.env`.
+  Move or copy dumps off the server together with `.env` (and copy `/app/data/file4base_control.db`
+  separately with the API stopped, since server accounts, grants, schedules, and
+  mail profiles live in the control store rather than the database engine).
 
   To restore a dump, stop the API, feed the archive into the engine, and start
   the API again:
@@ -317,6 +344,10 @@ Database volumes (`file4base-postgres-data`, `file4base-mariadb-data`,
   ```
   Because engine dumps include account password hashes, keep `.env` matching the
   dump (or update passwords afterwards).
+- **SQLite (`sqlite-backup` / `sqlite-restore`)**:
+  ```bash
+  docker exec file4base-api /app/server sqlite-backup <database> /app/data/backups/<name>.sqlite
+  ```
 
 ### 2. Standalone Desktop & Mobile Clients
 Native builds target macOS (Apple Silicon & Intel), Windows, Linux, Android, and iOS:
@@ -337,8 +368,8 @@ Native builds target macOS (Apple Silicon & Intel), Windows, Linux, Android, and
   ./scripts/build_desktop.sh windows   # dist/File4Base-Windows-x64.zip
   ./scripts/build_desktop.sh linux     # dist/File4Base-Linux-x64.tar.gz
   ```
-- **Local database access & tests**: Publish `127.0.0.1:5432` (or `3306`) via `docker-compose.override.yml`, verify compose defaults with `./scripts/tests/compose_defaults_test.sh`, and run Go/Flutter tests (`F4B_TEST_ENGINE=postgres|mariadb`). See [CONTRIBUTING.md](CONTRIBUTING.md#development-environment).
-- **CI/CD Workflows**: `.github/workflows/code_quality.yml` (`go vet`, ARMv7 build check, compose defaults check, `flutter analyze`), `.github/workflows/desktop_release.yml` (PostgreSQL & MariaDB Go suites, Flutter tests, multi-platform native builds), `.github/workflows/mobile.yml`, and `.github/workflows/deploy_docs.yml`.
+- **Local database access & tests**: Publish `127.0.0.1:5432` (or `3306`) via `docker-compose.override.yml`, verify compose defaults with `./scripts/tests/compose_defaults_test.sh`, and run Go/Flutter tests (`F4B_TEST_ENGINE=postgres|mariadb|sqlite`). See [CONTRIBUTING.md](CONTRIBUTING.md#development-environment).
+- **CI/CD Workflows**: `.github/workflows/code_quality.yml` (`go vet`, ARMv7 build check, SQLite Go suite, compose defaults check, `flutter analyze`), `.github/workflows/desktop_release.yml` (PostgreSQL & MariaDB Go suites, Flutter tests, multi-platform native builds), `.github/workflows/mobile.yml`, and `.github/workflows/deploy_docs.yml`.
 
 ---
 
@@ -346,7 +377,7 @@ Native builds target macOS (Apple Silicon & Intel), Windows, Linux, Android, and
 - **[Complete File4Base Manual](docs/manual-file4base-0.19.2.md)** — User, Visual Designer, Schema & Scripting, and Server Administrator guide.
 - **[Architecture Specification](docs/specs/ARCHITECTURE.md)** & **[Implementation Roadmap](docs/specs/ROADMAP.md)**
 - **[REST API Reference](docs/api/API_REFERENCE.md)** & **[API Best Practices & Telemetry](docs/specs/API_BEST_PRACTICES.md)**
-- **[Database Abstraction Layer (DBAL)](docs/specs/DBAL_SPECIFICATION.md)**
+- **[Database Abstraction Layer (DBAL)](docs/specs/DBAL_SPECIFICATION.md)** & **[SQLite Engine Spec](docs/specs/sqlite_engine.md)**
 - **[Functional Specification](docs/specs/FUNCTIONAL_SPECIFICATION.md)** & **[Dynamic Layout JSON Schema](docs/specs/layout_schema.json)**
 - **[Menu Bar & Functional Command Reference](docs/specs/file4base_menu_reference_guide.md)**
 - **[Server Tools & MFA Specification](docs/specs/server_tools_and_mfa.md)**

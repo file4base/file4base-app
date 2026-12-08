@@ -549,7 +549,7 @@ their session offers one.
    - Compose refuses to start without a database password, and the README
      generates one with one command (#202).
    - The database is never published outside the Docker network.
-   - PostgreSQL or MariaDB is chosen once, by the compose file or
+   - PostgreSQL, MariaDB or SQLite is chosen once, by the compose file or
      `DATABASE_URL`, and never appears in the UI.
 2. **First run.**
    1. The server starts with no server administrator and prints a one-time
@@ -644,8 +644,8 @@ their session offers one.
      two-step verification for server accounts (reserved in phase A, 3.5).
    - **It writes to the control store directly,** in one transaction. It works
      while the server runs, which reads the change on the account's next
-     request. It never creates a store: when `file4base_control` is missing on the
-     database server named by `DATABASE_URL`, the command refuses to create it.
+     request. It never creates a store: one missing where `CONTROL_DB_PATH`
+     points is not the server's.
    - **It is audited** in the control store, in the transaction of the change
      (table `host_events`: time, command, account, what changed in words,
      never the password; the newest 200 are kept), and logged as a
@@ -727,10 +727,9 @@ Maintenance & Optimizer" panel goes once the console has them.
 ### 6.6 Engines
 
 The access decision is the same on every engine. It is taken from the control
-store (1.1), which lives in the dedicated protected `file4base_control` database
-on the configured SQL engine (PostgreSQL or MariaDB). Database-engine roles and
-row-level security, when they come, are derived from it and never decide by
-themselves (open question 6).
+store (1.1), which is SQLite owned by the server whatever engine holds the
+solutions. Database-engine roles and row-level security, when they come, are
+derived from it and never decide by themselves (open question 6).
 
 Server accounts therefore work on every supported engine. Today's check that
 limits their sign-in to PostgreSQL databases (`server_account_login.go`) comes
@@ -798,4 +797,5 @@ turns into a password change when the sign-in answers
    reaches without a second password, each under its own grant?
 6. Step 4 (PostgreSQL roles and RLS): are the database roles a projection of
    the control-store grants, rebuilt on each revision?
-7. Server accounts on MariaDB (#199): anything engine-specific left once the mirror row carries no role?
+7. Server accounts on MariaDB and SQLite (#199): anything engine-specific left
+   once the mirror row carries no role?

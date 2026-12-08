@@ -15,7 +15,6 @@ import (
 	"golang.org/x/term"
 
 	"github.com/file4base/file4base-app/server/internal/control"
-	"github.com/file4base/file4base-app/server/internal/dbal"
 )
 
 // The host's recovery commands (docs/specs/server_access_model.md, 6.2):
@@ -40,8 +39,7 @@ create-admin creates the first server administrator, for a server that has none.
 The password is asked twice on a terminal. --password-stdin reads it from the
 first line of standard input; --generate prints a new random one, which
 reset-password makes the account change at its next sign-in. It is never
-taken as an argument. DB_ENGINE and DATABASE_URL locate the control store,
-as for the server.
+taken as an argument. CONTROL_DB_PATH names the control store, as for the server.
 `
 
 // adminCommandIO is what a command reads and writes, so tests can run it.
@@ -54,10 +52,8 @@ type adminCommandIO struct {
 	ReadPassword func() (string, error)
 	// Audit records what was done in the server's log.
 	Audit func(line string)
-	// Engine, DatabaseURL, and ControlPrefix identify the control store.
-	Engine        string
-	DatabaseURL   string
-	ControlPrefix string
+	// ControlDBPath is the control store to open.
+	ControlDBPath string
 }
 
 // isAdminCommand reports whether the server was started to run a command.
@@ -105,40 +101,26 @@ func runAdminCommand(args []string, cio adminCommandIO) int {
 
 	// Never create a store: one missing here is not the server's, and an
 	// account written to it would reach nothing.
-	dsn := strings.TrimSpace(cio.DatabaseURL)
-	if dsn == "" {
-		return fail("DATABASE_URL must name the engine's administrative database")
+	path := strings.TrimSpace(cio.ControlDBPath)
+	if path == "" || path == ":memory:" {
+		return fail("CONTROL_DB_PATH must name the server's control store file")
 	}
-	engineName := strings.TrimSpace(cio.Engine)
-	if engineName == "" {
-		engineName = string(dbal.DefaultEngine)
+	if st, err := os.Stat(path); err != nil || st.IsDir() {
+		return fail("no control store at %s (CONTROL_DB_PATH): run the command in the server's container", path)
 	}
-	engineType, err := dbal.ParseEngineType(engineName)
-	if err != nil {
-		return fail("invalid DB_ENGINE: %v", err)
-	}
-	mgr, err := dbal.NewMultiDatabaseManager(engineType, dsn)
-	if err != nil {
-		return fail("invalid DATABASE_URL: %v", err)
-	}
-	defer mgr.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	store, err := control.OpenExisting(ctx, mgr, cio.ControlPrefix)
-	if errors.Is(err, control.ErrControlStoreMissing) {
-		return fail("no control store (%s): start the server first or run the command against its database", dbal.ControlDatabaseName)
-	}
-	if err != nil {
-		return fail("cannot open the control store (%s): %v", dbal.ControlDatabaseName, err)
-	}
-	defer store.Close()
 
 	password, generated, err := adminCommandPassword(*fromStdin, *generate, cio)
 	if err != nil {
 		return fail("%v", err)
 	}
+
+	store, err := control.NewStore(path)
+	if err != nil {
+		return fail("cannot open the control store at %s: %v", path, err)
+	}
+	defer store.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 
 	// A generated password was printed, so it is changed at the first
 	// sign-in; one the person at the host chose is not. What changed is
@@ -256,11 +238,14 @@ func generatePassword() (string, error) {
 // mainAdminCommand runs a host command with the process's terminal and
 // environment, and exits.
 func mainAdminCommand(args []string) {
+	path := strings.TrimSpace(os.Getenv("CONTROL_DB_PATH"))
+	if path == "" {
+		path = "./data/file4base_control.db"
+	}
 	cio := adminCommandIO{
 		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
-		Audit:       auditToServerLog,
-		Engine:      os.Getenv("DB_ENGINE"),
-		DatabaseURL: os.Getenv("DATABASE_URL"),
+		Audit:         auditToServerLog,
+		ControlDBPath: path,
 	}
 	if fd := int(os.Stdin.Fd()); term.IsTerminal(fd) {
 		cio.ReadPassword = func() (string, error) {

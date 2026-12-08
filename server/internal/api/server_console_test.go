@@ -37,10 +37,12 @@ type consoleHarness struct {
 
 func newConsoleHarness(t *testing.T, tune func(*api.Options)) *consoleHarness {
 	t.Helper()
+	store, err := control.NewStore(filepath.Join(t.TempDir(), "control.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
 	mgr, err := dbal.NewMultiDatabaseManager(testdb.Engine(), testdb.AdminDSN())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = mgr.Close() })
-	store := newTestControlStore(t, mgr)
 	opts := api.Options{
 		ControlStore: store, SetupCode: testSetupCode,
 		BackupsDir: t.TempDir(), TLSDir: filepath.Join(t.TempDir(), "tls"),
@@ -622,7 +624,8 @@ func (h *consoleHarness) accountID(name string) string {
 // The #254 routes take a console session of an administer_server account,
 // grants on named databases included.
 func TestConsoleSession_ManagesAccountsAndGrants(t *testing.T) {
-	store := newTestControlStore(t)
+	store, err := control.NewStore(filepath.Join(t.TempDir(), "control.db"))
+	require.NoError(t, err)
 	s := newServerToolsHarnessWith(t, false, func(o *api.Options) { o.ControlStore = store })
 	admin := s.firstAdmin("c.dupont", "admin-pass-1")
 

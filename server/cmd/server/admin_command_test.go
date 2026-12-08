@@ -4,27 +4,23 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/file4base/file4base-app/server/internal/control"
-	"github.com/file4base/file4base-app/server/internal/dbal"
-	"github.com/file4base/file4base-app/server/internal/testdb"
 )
 
-// adminRun runs a host command against the control store identified by prefix
-// and dsn and returns its exit status, standard output and error, and audit lines.
-func adminRun(t *testing.T, dsn, prefix, stdin string, terminal []string, args ...string) (int, string, string, []string) {
+// adminRun runs a host command against the store at path and returns its
+// exit status, standard output and error, and audit lines.
+func adminRun(t *testing.T, path, stdin string, terminal []string, args ...string) (int, string, string, []string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
 	var audit []string
 	cio := adminCommandIO{
 		Stdin: strings.NewReader(stdin), Stdout: &out, Stderr: &errOut,
 		Audit:         func(line string) { audit = append(audit, line) },
-		Engine:        string(testdb.Engine()),
-		DatabaseURL:   dsn,
-		ControlPrefix: prefix,
+		ControlDBPath: path,
 	}
 	if terminal != nil {
 		cio.ReadPassword = func() (string, error) {
@@ -40,47 +36,24 @@ func adminRun(t *testing.T, dsn, prefix, stdin string, terminal []string, args .
 	return code, out.String(), errOut.String(), audit
 }
 
-func newTestControlStore(t *testing.T) (string, string, *control.Store) {
+func newControlStoreFile(t *testing.T) (string, *control.Store) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	t.Cleanup(cancel)
-	dsn := testdb.AdminDSN()
-	mgr, err := dbal.NewMultiDatabaseManager(testdb.Engine(), dsn)
+	path := filepath.Join(t.TempDir(), "file4base_control.db")
+	store, err := control.NewStore(path)
 	if err != nil {
-		testdb.Unavailable(t, "admin_command test manager:", err)
-	}
-	drv, err := mgr.GetDriver(ctx, mgr.DefaultDatabase())
-	if err != nil {
-		_ = mgr.Close()
-		testdb.Unavailable(t, "admin_command test database unavailable:", err)
-	}
-	if err := drv.Ping(ctx); err != nil {
-		_ = mgr.Close()
-		testdb.Unavailable(t, "admin_command test database ping failed:", err)
-	}
-	prefix := control.RandomTestPrefix()
-	store, err := control.OpenWithPrefix(ctx, mgr, prefix)
-	if err != nil {
-		_ = mgr.Close()
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cleanCancel()
-		_ = store.DropTables(cleanCtx)
-		_ = store.Close()
-		_ = mgr.Close()
-	})
-	return dsn, prefix, store
+	t.Cleanup(func() { _ = store.Close() })
+	return path, store
 }
 
 // create-admin makes the first administrator once; reset-password then
 // recovers it, and the running server's store sees the new revision.
 func TestAdminCommands(t *testing.T) {
 	ctx := context.Background()
-	dsn, prefix, store := newTestControlStore(t)
+	path, store := newControlStoreFile(t)
 
-	code, out, errOut, audit := adminRun(t, dsn, prefix, "", []string{"first-pass-1", "first-pass-1"}, "create-admin", "Boss")
+	code, out, errOut, audit := adminRun(t, path, "", []string{"first-pass-1", "first-pass-1"}, "create-admin", "Boss")
 	if code != 0 || !strings.Contains(out, "created with administer_server") || len(audit) != 1 || !strings.Contains(audit[0], "by host") {
 		t.Fatalf("create-admin: code %d out %q err %q audit %v", code, out, errOut, audit)
 	}
@@ -92,7 +65,7 @@ func TestAdminCommands(t *testing.T) {
 		t.Fatalf("the first administrator does not sign in: %v", err)
 	}
 
-	code, _, errOut, _ = adminRun(t, dsn, prefix, "", nil, "create-admin", "--generate", "Other")
+	code, _, errOut, _ = adminRun(t, path, "", nil, "create-admin", "--generate", "Other")
 	if code == 0 || !strings.Contains(errOut, "already has an active administrator") {
 		t.Fatalf("second create-admin: code %d err %q", code, errOut)
 	}
@@ -104,7 +77,7 @@ func TestAdminCommands(t *testing.T) {
 	if _, err := store.UpdateServerAccount(ctx, acc.ID, control.AnyRevision, control.ServerAccountChanges{Active: ptr(false)}); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errOut, audit = adminRun(t, dsn, prefix, "piped-pass-1\n", nil, "reset-password", "boss", "--password-stdin", "--enable")
+	code, out, errOut, audit = adminRun(t, path, "piped-pass-1\n", nil, "reset-password", "boss", "--password-stdin", "--enable")
 	if code != 0 || !strings.Contains(out, "enabled") || len(audit) != 1 {
 		t.Fatalf("reset-password: code %d out %q err %q audit %v", code, out, errOut, audit)
 	}
@@ -120,7 +93,7 @@ func TestAdminCommands(t *testing.T) {
 	}
 
 	// The output holds the generated password: failures never print it.
-	code, out, _, audit = adminRun(t, dsn, prefix, "", nil, "reset-password", "--generate", "spare")
+	code, out, _, audit = adminRun(t, path, "", nil, "reset-password", "--generate", "spare")
 	if code != 0 || !strings.Contains(out, "Password: ") {
 		t.Fatalf("--generate: code %d", code)
 	}
@@ -165,8 +138,8 @@ func TestAdminCommands(t *testing.T) {
 // A first administrator created with a generated password changes it at the
 // first sign-in; one the person at the host typed does not.
 func TestAdminCommandCreateAdminGeneratedMustBeChanged(t *testing.T) {
-	dsn, prefix, store := newTestControlStore(t)
-	code, out, errOut, _ := adminRun(t, dsn, prefix, "", nil, "create-admin", "--generate", "Boss")
+	path, store := newControlStoreFile(t)
+	code, out, errOut, _ := adminRun(t, path, "", nil, "create-admin", "--generate", "Boss")
 	if code != 0 || !strings.Contains(out, "Password: ") {
 		t.Fatalf("create-admin --generate: code %d err %q", code, errOut)
 	}
@@ -181,30 +154,35 @@ func TestAdminCommandCreateAdminGeneratedMustBeChanged(t *testing.T) {
 }
 
 // The commands refuse what they cannot do safely: a missing store (never
-// created), missing DATABASE_URL, a password as an argument or with no way to
-// ask for it, mismatched passwords, an unknown account.
+// created), a password as an argument or with no way to ask for it,
+// mismatched passwords, an unknown account.
 func TestAdminCommandRefusals(t *testing.T) {
-	dsn, prefix, _ := newTestControlStore(t)
-	missingPrefix := control.RandomTestPrefix()
+	path, _ := newControlStoreFile(t)
+	missing := filepath.Join(t.TempDir(), "nowhere", "file4base_control.db")
 	for _, tc := range []struct {
-		name, dsn, prefix, stdin, want string
-		terminal                       []string
-		args                           []string
+		name, path, stdin, want string
+		terminal                []string
+		args                    []string
 	}{
-		{"missing store", dsn, missingPrefix, "", "no control store", nil, []string{"create-admin", "--generate", "Boss"}},
-		{"missing dsn", "", prefix, "", "DATABASE_URL must name", nil, []string{"create-admin", "--generate", "Boss"}},
-		{"password as argument", dsn, prefix, "", "exactly one account name", nil, []string{"reset-password", "boss", "secret-pass"}},
-		{"no terminal", dsn, prefix, "", "no terminal", nil, []string{"reset-password", "boss"}},
-		{"passwords differ", dsn, prefix, "", "differ", []string{"one-pass-123", "two-pass-123"}, []string{"create-admin", "Boss"}},
-		{"empty stdin", dsn, prefix, "\n", "no password", nil, []string{"reset-password", "--password-stdin", "boss"}},
-		{"both sources", dsn, prefix, "", "not both", nil, []string{"reset-password", "--password-stdin", "--generate", "boss"}},
-		{"unknown account", dsn, prefix, "", "no server account named", nil, []string{"reset-password", "--generate", "nobody"}},
-		{"reset flags on create", dsn, prefix, "", "belong to reset-password", nil, []string{"create-admin", "--grant-admin", "--generate", "Boss"}},
-		{"unknown flag", dsn, prefix, "", "flag provided but not defined", nil, []string{"reset-password", "--force", "boss"}},
+		{"missing store", missing, "", "no control store", nil, []string{"create-admin", "--generate", "Boss"}},
+		{"in-memory store", ":memory:", "", "must name the server's control store", nil, []string{"create-admin", "--generate", "Boss"}},
+		{"password as argument", path, "", "exactly one account name", nil, []string{"reset-password", "boss", "secret-pass"}},
+		{"no terminal", path, "", "no terminal", nil, []string{"reset-password", "boss"}},
+		{"passwords differ", path, "", "differ", []string{"one-pass-123", "two-pass-123"}, []string{"create-admin", "Boss"}},
+		{"empty stdin", path, "\n", "no password", nil, []string{"reset-password", "--password-stdin", "boss"}},
+		{"both sources", path, "", "not both", nil, []string{"reset-password", "--password-stdin", "--generate", "boss"}},
+		{"unknown account", path, "", "no server account named", nil, []string{"reset-password", "--generate", "nobody"}},
+		{"reset flags on create", path, "", "belong to reset-password", nil, []string{"create-admin", "--grant-admin", "--generate", "Boss"}},
+		{"unknown flag", path, "", "flag provided but not defined", nil, []string{"reset-password", "--force", "boss"}},
 	} {
-		code, out, errOut, audit := adminRun(t, tc.dsn, tc.prefix, tc.stdin, tc.terminal, tc.args...)
+		code, out, errOut, audit := adminRun(t, tc.path, tc.stdin, tc.terminal, tc.args...)
 		if code == 0 || !strings.Contains(errOut, tc.want) || len(audit) != 0 || out != "" {
 			t.Errorf("%s: code %d out %q err %q audit %v, want a refusal saying %q", tc.name, code, out, errOut, audit, tc.want)
+		}
+	}
+	if _, err := filepath.Glob(missing); err == nil {
+		if m, _ := filepath.Glob(filepath.Dir(missing)); len(m) != 0 {
+			t.Errorf("a store directory was created at %s", filepath.Dir(missing))
 		}
 	}
 }

@@ -58,7 +58,8 @@ const (
 	dateLayout      = "2006-01-02"
 	timeLayout      = "15:04:05"
 	timestampLayout = "2006-01-02 15:04:05"
-	// timestampOffsetLayout reads a timestamp that names its offset from UTC.
+	// timestampOffsetLayout reads a timestamp that names its offset from UTC,
+	// as SQLite writes one from a computed column.
 	timestampOffsetLayout = "2006-01-02 15:04:05Z07:00"
 	// formats write the fraction of a second only when there is one.
 	timeFormat      = "15:04:05.999999999"
@@ -182,8 +183,8 @@ func Format(kind Kind, raw any) (string, error) {
 		case int64:
 			return strconv.FormatInt(v, 10), nil
 		case float64:
-			// Format floats to 15 significant digits so binary rounding noise
-			// does not leak (e.g. 0.3/0.1 reads 3).
+			// A REAL reads to the 15 significant digits a SQLite number keeps:
+			// 0.3/0.1 reads 3, not the binary neighbour of 3.
 			d, err := decimal.NewFromString(strconv.FormatFloat(v, 'g', 15, 64))
 			if err != nil {
 				return "", err

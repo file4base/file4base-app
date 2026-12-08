@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -227,6 +229,26 @@ func (b *bench) finds(ctx context.Context) (map[string]any, error) {
 		}},
 	}
 	out := map[string]any{}
+	if b.engine == dbal.EngineSQLite {
+		// The first sort of a text field of a large table indexes it in the
+		// background (dbal.SQLiteSortIndex); it sorts by the collation
+		// meanwhile. Time that sort, then the build, then the rest.
+		first, err := timed(1, ops[3].f)
+		if err != nil {
+			return out, err
+		}
+		out["sort_all_before_index_ms"] = first
+		start := time.Now()
+		for _, field := range []string{"name"} {
+			for dbal.SQLiteSortIndex(ctx, b.driver.DB(), "members", field) == "" {
+				if time.Since(start) > 30*time.Minute {
+					return out, fmt.Errorf("the sort index of %s is not built", field)
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+		out["sort_index_build_ms"] = time.Since(start).Milliseconds()
+	}
 	for _, op := range ops {
 		v, err := timed(3, op.f)
 		if err != nil {
@@ -284,6 +306,15 @@ func (b *bench) typeChange(ctx context.Context) (map[string]any, error) {
 func (b *bench) storage(ctx context.Context) (map[string]any, error) {
 	db := b.driver.DB()
 	switch b.engine {
+	case dbal.EngineSQLite:
+		if _, err := db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+			return nil, err
+		}
+		st, err := os.Stat(b.sqlitePath())
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"bytes": st.Size(), "mb": mb(st.Size())}, nil
 	case dbal.EnginePostgres:
 		var n int64
 		if err := db.QueryRowContext(ctx, "SELECT pg_database_size(current_database())").Scan(&n); err != nil {
@@ -315,6 +346,32 @@ func (b *bench) backupRestore(ctx context.Context) (map[string]any, error) {
 		return nil, err
 	}
 	switch b.engine {
+	case dbal.EngineSQLite:
+		dir := b.backupDir
+		if dir == "" {
+			dir = b.adminDSN
+		}
+		dest := filepath.Join(dir, "bench.backup")
+		_ = os.Remove(dest)
+		start := time.Now()
+		if err := dbal.BackupSQLite(ctx, b.driver.DB(), dest); err != nil {
+			return nil, err
+		}
+		out["backup_seconds"] = round(time.Since(start).Seconds(), 2)
+		st, _ := os.Stat(dest)
+		out["backup_mb"] = mb(st.Size())
+		if b.noRestore {
+			_ = os.Remove(dest)
+			return out, nil
+		}
+		target := filepath.Join(b.adminDSN, restored+dbal.SQLiteFileExtension)
+		_ = b.mgr.DropDatabase(ctx, restored)
+		start = time.Now()
+		if err := dbal.RestoreSQLiteDatabase(ctx, dest, target); err != nil {
+			return nil, err
+		}
+		out["restore_seconds"] = round(time.Since(start).Seconds(), 2)
+		_ = os.Remove(dest)
 	case dbal.EnginePostgres:
 		user := pgUser(b.adminDSN)
 		start := time.Now()

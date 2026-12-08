@@ -44,6 +44,9 @@ func TestDeriveServerConnectionLimit(t *testing.T) {
 }
 
 func TestMultiDatabaseManager_AutoSizesFromEngineLimit(t *testing.T) {
+	if testdb.Engine() == dbal.EngineSQLite {
+		t.Skip("the connection budget is for PostgreSQL and MariaDB; SQLite has no server connection limit")
+	}
 	mgr, err := dbal.NewMultiDatabaseManager(testdb.Engine(), testdb.AdminDSN())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = mgr.Close() })
@@ -165,6 +168,9 @@ func TestMultiDatabaseManager_ManySolutionsWithinTightBudget(t *testing.T) {
 }
 
 func TestMultiDatabaseManager_SaturationReturnsTooManyConnectionsAndRecovers(t *testing.T) {
+	if testdb.Engine() == dbal.EngineSQLite {
+		t.Skip("the connection budget is for PostgreSQL and MariaDB; SQLite has no server connection limit")
+	}
 	mgr, err := dbal.NewMultiDatabaseManager(testdb.Engine(), testdb.AdminDSN())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = mgr.Close() })

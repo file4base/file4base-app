@@ -3,10 +3,7 @@ package control
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"strings"
-
-	"github.com/file4base/file4base-app/server/internal/dbal"
 )
 
 // HostEvent is one change made from the host with the server's recovery
@@ -27,44 +24,31 @@ type HostEvent struct {
 // maxHostEvents is how many host events the store keeps; older ones go.
 const maxHostEvents = 200
 
-func (s *Store) hostEventsTableDDL() string {
-	idCol := `id BIGSERIAL PRIMARY KEY`
-	if s.engine == dbal.EngineMariaDB {
-		idCol = `id BIGINT AUTO_INCREMENT PRIMARY KEY`
-	}
-	return `CREATE TABLE IF NOT EXISTS host_events (
-		` + idCol + `,
-		at VARCHAR(64) NOT NULL,
-		action VARCHAR(64) NOT NULL,
-		account_id VARCHAR(64) NOT NULL,
-		account_name VARCHAR(64) NOT NULL,
-		details TEXT NOT NULL
-	);`
-}
+const hostEventsTable = `CREATE TABLE IF NOT EXISTS host_events (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	at TEXT NOT NULL,
+	action TEXT NOT NULL,
+	account_id TEXT NOT NULL,
+	account_name TEXT NOT NULL,
+	details TEXT NOT NULL
+);`
 
 // recordHostEvent writes a host event in tx, and keeps the newest
 // maxHostEvents.
-func recordHostEvent(ctx context.Context, tx *controlTx, action string, acc *ServerAccount, details []string) error {
-	if _, err := tx.exec(ctx,
+func recordHostEvent(ctx context.Context, tx *sql.Tx, action string, acc *ServerAccount, details []string) error {
+	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO host_events (at, action, account_id, account_name, details) VALUES (?, ?, ?, ?, ?)`,
 		serverAccountNowText(), action, acc.ID, acc.Name, strings.Join(details, ", ")); err != nil {
 		return err
 	}
-	var cutoff int64
-	err := tx.queryRow(ctx, `SELECT id FROM host_events ORDER BY id DESC LIMIT 1 OFFSET ?`, maxHostEvents).Scan(&cutoff)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	_, err = tx.exec(ctx, `DELETE FROM host_events WHERE id <= ?`, cutoff)
+	_, err := tx.ExecContext(ctx,
+		`DELETE FROM host_events WHERE id <= (SELECT MAX(id) FROM host_events) - ?`, maxHostEvents)
 	return err
 }
 
 // ListHostEvents returns the host events, newest first.
 func (s *Store) ListHostEvents(ctx context.Context) ([]HostEvent, error) {
-	rows, err := s.queryRows(ctx,
+	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, at, action, account_id, account_name, details FROM host_events ORDER BY id DESC`)
 	if err != nil {
 		return nil, err

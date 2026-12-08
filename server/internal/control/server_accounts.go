@@ -230,6 +230,25 @@ func serverAccountNowText() string {
 	return time.Now().UTC().Format(time.RFC3339Nano)
 }
 
+// queryer is satisfied by *sql.DB and *sql.Tx, so reads can run inside a transaction.
+type queryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// inTx runs fn in a transaction, committed when fn succeeds.
+func (s *Store) inTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // CreateServerAccount adds an account. The password is stored only as a
 // bcrypt hash. The account has the roles asked for and no grant.
 func (s *Store) CreateServerAccount(ctx context.Context, in NewServerAccount) (*ServerAccount, error) {
@@ -251,17 +270,17 @@ func (s *Store) CreateServerAccount(ctx context.Context, in NewServerAccount) (*
 	}
 	active := in.Active == nil || *in.Active
 	var acc *ServerAccount
-	err = s.inTx(ctx, func(tx *controlTx) error {
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		var exists int
-		if err := tx.queryRow(ctx, `SELECT COUNT(1) FROM server_accounts WHERE name_key = ?`, key).Scan(&exists); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM server_accounts WHERE name_key = ?`, key).Scan(&exists); err != nil {
 			return err
 		}
 		if exists > 0 {
 			return ErrServerAccountExists
 		}
-		if _, err := tx.exec(ctx, `
-			INSERT INTO server_accounts (id, name_key, name, password_hash, is_active, revision, updated_at, must_change_password)
-			VALUES (?, ?, ?, ?, ?, 0, ?, 0)`,
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO server_accounts (id, name_key, name, password_hash, is_active, revision, updated_at)
+			VALUES (?, ?, ?, ?, ?, 0, ?)`,
 			id, key, display, hash, boolToInt(active), serverAccountNowText()); err != nil {
 			return err
 		}
@@ -279,25 +298,19 @@ func (s *Store) CreateServerAccount(ctx context.Context, in NewServerAccount) (*
 
 // GetServerAccount returns one account by id.
 func (s *Store) GetServerAccount(ctx context.Context, id string) (*ServerAccount, error) {
-	if s == nil || s.db == nil {
-		return nil, errors.New("no control store")
-	}
 	if strings.TrimSpace(id) == "" {
 		return nil, ErrServerAccountNotFound
 	}
-	return loadServerAccount(ctx, s, "id", id)
+	return loadServerAccount(ctx, s.db, "id", id)
 }
 
 // GetServerAccountByName returns one account by name, ignoring case.
 func (s *Store) GetServerAccountByName(ctx context.Context, name string) (*ServerAccount, error) {
-	if s == nil || s.db == nil {
-		return nil, errors.New("no control store")
-	}
 	_, key, err := normalizeServerAccountName(name)
 	if err != nil {
 		return nil, ErrServerAccountNotFound
 	}
-	return loadServerAccount(ctx, s, "name_key", key)
+	return loadServerAccount(ctx, s.db, "name_key", key)
 }
 
 // ServerAccountQuery filters and pages the account list. Zero values mean no
@@ -323,13 +336,10 @@ var ServerAccountSorts = map[string]string{
 // ListServerAccounts returns one page of accounts and the number of accounts
 // matching the query. Filtering and paging run in the store.
 func (s *Store) ListServerAccounts(ctx context.Context, q ServerAccountQuery) ([]ServerAccount, int, error) {
-	if s == nil || s.db == nil {
-		return nil, 0, errors.New("no control store")
-	}
 	var where []string
 	var args []any
 	if q.Q != "" {
-		where = append(where, `POSITION(? IN name_key) > 0`)
+		where = append(where, `instr(name_key, ?) > 0`)
 		args = append(args, strings.ToLower(strings.TrimSpace(q.Q)))
 	}
 	if q.Name != "" {
@@ -349,7 +359,7 @@ func (s *Store) ListServerAccounts(ctx context.Context, q ServerAccountQuery) ([
 		clause = " WHERE " + strings.Join(where, " AND ")
 	}
 	var total int
-	if err := s.queryRow(ctx, `SELECT COUNT(1) FROM server_accounts`+clause, args...).Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM server_accounts`+clause, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	order, ok := ServerAccountSorts[q.Sort]
@@ -364,13 +374,13 @@ func (s *Store) ListServerAccounts(ctx context.Context, q ServerAccountQuery) ([
 		}
 		query += fmt.Sprintf(" LIMIT %d OFFSET %d", q.PageSize, (page-1)*q.PageSize)
 	}
-	ids, err := scanStrings(ctx, s, query, args...)
+	ids, err := scanStrings(ctx, s.db, query, args...)
 	if err != nil {
 		return nil, 0, err
 	}
 	out := make([]ServerAccount, 0, len(ids))
 	for _, id := range ids {
-		acc, err := loadServerAccount(ctx, s, "id", id)
+		acc, err := loadServerAccount(ctx, s.db, "id", id)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -383,7 +393,7 @@ func (s *Store) ListServerAccounts(ctx context.Context, q ServerAccountQuery) ([
 // Disabling the last active administrator is refused.
 func (s *Store) UpdateServerAccount(ctx context.Context, id string, ifRevision int64, ch ServerAccountChanges) (*ServerAccount, error) {
 	var out *ServerAccount
-	err := s.inTx(ctx, func(tx *controlTx) error {
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		acc, err := lockedServerAccount(ctx, tx, id, ifRevision)
 		if err != nil {
 			return err
@@ -394,7 +404,7 @@ func (s *Store) UpdateServerAccount(ctx context.Context, id string, ifRevision i
 				return err
 			}
 			var taken int
-			if err := tx.queryRow(ctx,
+			if err := tx.QueryRowContext(ctx,
 				`SELECT COUNT(1) FROM server_accounts WHERE name_key = ? AND id <> ?`, key, id).Scan(&taken); err != nil {
 				return err
 			}
@@ -411,7 +421,7 @@ func (s *Store) UpdateServerAccount(ctx context.Context, id string, ifRevision i
 				return err
 			}
 		}
-		if _, err := tx.exec(ctx, `
+		if _, err := tx.ExecContext(ctx, `
 			UPDATE server_accounts SET name = ?, name_key = ?, is_active = ?, revision = revision + 1, updated_at = ?
 			WHERE id = ?`, name, key, boolToInt(active), serverAccountNowText(), id); err != nil {
 			return err
@@ -430,11 +440,11 @@ func (s *Store) SetServerAccountPassword(ctx context.Context, id string, ifRevis
 		return nil, err
 	}
 	var out *ServerAccount
-	err = s.inTx(ctx, func(tx *controlTx) error {
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := lockedServerAccount(ctx, tx, id, ifRevision); err != nil {
 			return err
 		}
-		if _, err := tx.exec(ctx,
+		if _, err := tx.ExecContext(ctx,
 			`UPDATE server_accounts SET password_hash = ?, must_change_password = ?, revision = revision + 1, updated_at = ? WHERE id = ?`,
 			hash, boolToInt(mustChange), serverAccountNowText(), id); err != nil {
 			return err
@@ -453,7 +463,7 @@ func (s *Store) SetServerAccountRoles(ctx context.Context, id string, ifRevision
 		return nil, err
 	}
 	var out *ServerAccount
-	err = s.inTx(ctx, func(tx *controlTx) error {
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		acc, err := lockedServerAccount(ctx, tx, id, ifRevision)
 		if err != nil {
 			return err
@@ -467,7 +477,7 @@ func (s *Store) SetServerAccountRoles(ctx context.Context, id string, ifRevision
 				return err
 			}
 		}
-		if _, err := tx.exec(ctx, `DELETE FROM server_account_roles WHERE account_id = ?`, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM server_account_roles WHERE account_id = ?`, id); err != nil {
 			return err
 		}
 		if err := writeServerRoles(ctx, tx, id, clean); err != nil {
@@ -486,7 +496,7 @@ func (s *Store) SetServerAccountRoles(ctx context.Context, id string, ifRevision
 // transaction. Deleting the last active administrator is refused. A new
 // account of the same name gets a new id, so nothing of this one is revived.
 func (s *Store) DeleteServerAccount(ctx context.Context, id string, ifRevision int64) error {
-	return s.inTx(ctx, func(tx *controlTx) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
 		acc, err := lockedServerAccount(ctx, tx, id, ifRevision)
 		if err != nil {
 			return err
@@ -501,7 +511,7 @@ func (s *Store) DeleteServerAccount(ctx context.Context, id string, ifRevision i
 			`DELETE FROM server_account_roles WHERE account_id = ?`,
 			`DELETE FROM server_accounts WHERE id = ?`,
 		} {
-			if _, err := tx.exec(ctx, q, id); err != nil {
+			if _, err := tx.ExecContext(ctx, q, id); err != nil {
 				return err
 			}
 		}
@@ -520,9 +530,6 @@ var afterServerAccountPasswordCheck func()
 // state that was checked: a change landing after the read (a new password, a
 // grant removed) gives the session an old stamp, refused on its first request.
 func (s *Store) AuthenticateServerAccount(ctx context.Context, name, password string) (*ServerAccount, error) {
-	if s == nil || s.db == nil {
-		return nil, errors.New("no control store")
-	}
 	_, key, err := normalizeServerAccountName(name)
 	if err != nil {
 		burnServerAccountCheck(password)
@@ -531,7 +538,7 @@ func (s *Store) AuthenticateServerAccount(ctx context.Context, name, password st
 	var id, hash string
 	var active, mustChange int
 	var revision int64
-	err = s.queryRow(ctx,
+	err = s.db.QueryRowContext(ctx,
 		`SELECT id, password_hash, is_active, revision, must_change_password FROM server_accounts WHERE name_key = ?`, key).
 		Scan(&id, &hash, &active, &revision, &mustChange)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -552,7 +559,7 @@ func (s *Store) AuthenticateServerAccount(ctx context.Context, name, password st
 	}
 	// Read by the id whose password was checked: an account deleted and
 	// created again under the name since then is another account.
-	acc, err := loadServerAccount(ctx, s, "id", id)
+	acc, err := loadServerAccount(ctx, s.db, "id", id)
 	if errors.Is(err, ErrServerAccountNotFound) {
 		return nil, ErrInvalidCredentials
 	}
@@ -595,7 +602,7 @@ func (a *ServerAccount) SessionStamp() string {
 
 // lockedServerAccount reads an account inside a write transaction and checks
 // the revision the caller read, if it names one.
-func lockedServerAccount(ctx context.Context, tx *controlTx, id string, ifRevision int64) (*ServerAccount, error) {
+func lockedServerAccount(ctx context.Context, tx *sql.Tx, id string, ifRevision int64) (*ServerAccount, error) {
 	if strings.TrimSpace(id) == "" {
 		return nil, ErrServerAccountNotFound
 	}
@@ -609,15 +616,15 @@ func lockedServerAccount(ctx context.Context, tx *controlTx, id string, ifRevisi
 	return acc, nil
 }
 
-func bumpServerAccountRevision(ctx context.Context, tx *controlTx, id string) error {
-	_, err := tx.exec(ctx,
+func bumpServerAccountRevision(ctx context.Context, tx *sql.Tx, id string) error {
+	_, err := tx.ExecContext(ctx,
 		`UPDATE server_accounts SET revision = revision + 1, updated_at = ? WHERE id = ?`, serverAccountNowText(), id)
 	return err
 }
 
-func writeServerRoles(ctx context.Context, tx *controlTx, id string, roles []string) error {
+func writeServerRoles(ctx context.Context, tx *sql.Tx, id string, roles []string) error {
 	for _, role := range roles {
-		if _, err := tx.exec(ctx,
+		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO server_account_roles (account_id, role) VALUES (?, ?)`, id, role); err != nil {
 			return err
 		}
@@ -635,7 +642,7 @@ func loadServerAccount(ctx context.Context, q queryer, column, value string) (*S
 	if column != "id" && column != "name_key" {
 		return nil, fmt.Errorf("control: no server account lookup by %q", column)
 	}
-	err := q.queryRow(ctx, `
+	err := q.QueryRowContext(ctx, `
 		SELECT id, name, is_active, updated_at, revision, must_change_password FROM server_accounts WHERE `+column+` = ?`, value).
 		Scan(&id, &name, &active, &updated, &revision, &mustChange)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -661,7 +668,7 @@ func loadServerAccount(ctx context.Context, q queryer, column, value string) (*S
 
 // scanStrings returns the first column of every row of a query.
 func scanStrings(ctx context.Context, q queryer, query string, args ...any) ([]string, error) {
-	rows, err := q.queryRows(ctx, query, args...)
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -679,9 +686,9 @@ func scanStrings(ctx context.Context, q queryer, query string, args ...any) ([]s
 
 // ensureAnotherActiveAdministrator fails unless an active administer_server
 // account other than id exists, so the server can always be administered.
-func ensureAnotherActiveAdministrator(ctx context.Context, tx *controlTx, id string) error {
+func ensureAnotherActiveAdministrator(ctx context.Context, tx *sql.Tx, id string) error {
 	var others int
-	if err := tx.queryRow(ctx, `
+	if err := tx.QueryRowContext(ctx, `
 		SELECT COUNT(1) FROM server_accounts a JOIN server_account_roles r ON r.account_id = a.id
 		WHERE r.role = ? AND a.is_active = 1 AND a.id <> ?`, RoleAdministerServer, id).Scan(&others); err != nil {
 		return err

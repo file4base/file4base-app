@@ -2529,6 +2529,9 @@ func (s *Service) ImportDatabaseData(ctx context.Context, file []byte) (*DataImp
 			if err != nil {
 				return nil, fmt.Errorf("record %d of table %s: %w", i+1, tableName, err)
 			}
+			if dialect.Engine() == dbal.EngineSQLite {
+				texts = sourcetext.KeepSQLiteNumbers(row, cols, texts)
+			}
 			if len(texts) > 0 {
 				if originals[tableName] == nil {
 					originals[tableName] = map[int]map[string]string{}

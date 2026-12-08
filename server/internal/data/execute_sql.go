@@ -94,7 +94,9 @@ func (r *relatedReader) executeSQL(ctx context.Context, query string, args []cal
 		}
 		row := make([]string, len(raw))
 		for i, v := range raw {
-			if f, ok := v.(float64); ok {
+			if f, ok := v.(float64); ok && dialect.Engine() != dbal.EngineSQLite {
+				// Only SQLite holds a REAL to 15 digits. The other engines
+				// hand back the value they hold, in its shortest exact form.
 				v = strconv.FormatFloat(f, 'g', -1, 64)
 			}
 			text, err := fmsql.Format(q.Columns[i], v)

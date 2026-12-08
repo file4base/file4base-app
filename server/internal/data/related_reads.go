@@ -917,7 +917,7 @@ func (r *relatedReader) fetch(
 		columns,
 		func(memo string) { r.hops[memo] = nil },
 		func(pending []string, related []map[string]interface{}) {
-			if dialect.Engine() == dbal.EngineMariaDB && len(related) > 0 {
+			if losesNumbers(dialect.Engine()) && len(related) > 0 {
 				hasNum := false
 				for _, ft := range columns {
 					if ft == dbal.FieldTypeNumber {
@@ -1026,7 +1026,14 @@ func (r *relatedReader) fetchTotals(ctx context.Context, rt *route, rows []map[s
 	}
 	fields := fieldSet{totalRecords: dbal.FieldTypeNumber, totalValues: dbal.FieldTypeNumber}
 	if t == dbal.FieldTypeNumber {
-		selects = append(selects, fmt.Sprintf("SUM(%s) AS %s", column, totalSum))
+		sum := "SUM"
+		if dialect.Engine() == dbal.EngineSQLite {
+			// SQLite's SUM adds doubles; this adds the decimals the
+			// records show, which the exact texts then correct
+			// (adjustExactTotals).
+			sum = "f4b_decimal_sum"
+		}
+		selects = append(selects, fmt.Sprintf("%s(%s) AS %s", sum, column, totalSum))
 		fields[totalSum] = t
 	}
 	if ordered(t) {
@@ -1065,14 +1072,22 @@ func (r *relatedReader) fetchTotals(ctx context.Context, rt *route, rows []map[s
 	if err != nil {
 		return err
 	}
-	if dialect.Engine() == dbal.EngineMariaDB && t == dbal.FieldTypeNumber {
-		return r.adjustMariaDBTotals(ctx, h, p, end.field, missing, memos, sumText)
+	if losesNumbers(dialect.Engine()) && t == dbal.FieldTypeNumber {
+		return r.adjustExactTotals(ctx, h, p, end.field, missing, memos, sumText)
 	}
 	return nil
 }
 
+// losesNumbers reports whether an engine's number column can hold a less
+// precise value than the one written: MariaDB's DECIMAL(65,10) keeps 10
+// decimals, SQLite a double. The exact number is then in sys_source_values.
+func losesNumbers(engine dbal.EngineType) bool {
+	return engine == dbal.EngineMariaDB || engine == dbal.EngineSQLite
+}
+
 // mariaTableNumberTexts loads sys_source_values once per (relatedReader, table)
-// on MariaDB so page reads execute O(1) extra statements regardless of page size.
+// on MariaDB and SQLite so page reads execute O(1) extra statements regardless
+// of page size.
 func (r *relatedReader) mariaTableNumberTexts(ctx context.Context, s *Service, table string) sourcetext.Texts {
 	if r.mariaTextsLoaded == nil {
 		r.mariaTextsLoaded = map[string]bool{}
@@ -1089,9 +1104,9 @@ func (r *relatedReader) mariaTableNumberTexts(ctx context.Context, s *Service, t
 	return r.mariaNumberTexts[table]
 }
 
-// adjustMariaDBTotals preserves full >10-decimal precision in Sum(...) over
-// MariaDB DECIMAL(65,10) columns by folding deltas from sys_source_values.
-func (r *relatedReader) adjustMariaDBTotals(
+// adjustExactTotals preserves the full precision of Sum(...) over MariaDB
+// DECIMAL(65,10) and SQLite columns by folding deltas from sys_source_values.
+func (r *relatedReader) adjustExactTotals(
 	ctx context.Context, h hop, p *hopPlan, field string,
 	missing []map[string]interface{}, memos []string, sumText map[string]string,
 ) error {
@@ -1107,7 +1122,11 @@ func (r *relatedReader) adjustMariaDBTotals(
 		if err != nil {
 			continue
 		}
-		if _, frac, hasDot := strings.Cut(dbal.TrimNumericText(d.String()), "."); hasDot && len(frac) > 10 {
+		if p.to.s.driver.Dialect().Engine() == dbal.EngineSQLite {
+			if !dbal.SQLiteKeepsNumber(txt) {
+				exactByID[id] = d
+			}
+		} else if _, frac, hasDot := strings.Cut(dbal.TrimNumericText(d.String()), "."); hasDot && len(frac) > 10 {
 			exactByID[id] = d
 		}
 	}

@@ -16,7 +16,7 @@ Every feature in this matrix distinguishes between:
 |---|---|---|
 | **Desktop Client** | macOS, Linux, Windows (Flutter Desktop) | Full 4-mode studio, local `.f4p` / `.f4b` / `.f4data` file workflows, persistent export directory selection, and server connection selector. |
 | **Browser Client** | File4Base Web Client (Flutter Web via Nginx) | Connects to any configured API endpoint (defaults to `http://127.0.0.1:8080`) over an AES-256-GCM encrypted payload channel (`F4BE\x01`). |
-| **Backend Server** | Go 1.24+ (`file4base-api`) | Stateless REST API with per-session database binding and a control store in `file4base_control` (`internal/control`) for project registry and granular permissions. |
+| **Backend Server** | Go 1.24+ (`file4base-api`) | Stateless REST API with per-session database binding and an embedded SQLite control store (`internal/control`) for project registry and granular permissions. |
 | **Database Engines** | PostgreSQL 16+ (primary), MariaDB 10.11+ (supported) | Identical Go calculation and validation evaluation across both SQL engines. |
 
 ### 1.2 Explicit Non-Goals & Out-of-Scope Features
@@ -56,7 +56,7 @@ The following features from proprietary desktop/server ecosystems are **explicit
 | Capability | UI / Config | Backend / Runtime | Status | Specification & Test Evidence |
 |---|---|---|---|---|
 | Per-Session Database Binding & Bearer Token Auth | `DatabaseLoginDialog`, `OpenSolutionDialog` | `internal/auth` session store; no global active database | **Verified** | `server/internal/api/security_integration_test.go` (`#9`) |
-| API Control Store (`file4base_control`: project ↔ database registry, options, granular permissions) | `DatabaseLoginDialog` API Server URL & Project selector | `internal/control/store.go` (`projects`, `project_users`, `project_table_permissions`, `project_layout_permissions`) | **Verified** | `server/internal/control/store_test.go` |
+| SQLite API Control Store (project ↔ database registry, options, granular permissions) | `DatabaseLoginDialog` API Server URL & Project selector | `internal/control/store.go` (`projects`, `project_users`, `project_table_permissions`, `project_layout_permissions`) | **Verified** | `server/internal/control/store_test.go` |
 | Encrypted Web-to-API Payload Channel (`F4BE\x01` AES-256-GCM) | Automatic in `ApiClient` (`PayloadCipher`) | `internal/crypto/channel.go` middleware & `/api/v1/crypto/handshake` | **Verified** | `server/internal/crypto/channel_test.go`, `client/test/payload_cipher_test.dart` |
 | Role-Based Access (`owner`, `admin`, `user`) & Extended Capabilities (`bulk_export`, `bulk_import`, `edit_value_lists`, `edit_scripts`, `manage_external_sql`) | `File > Manage > Security...` (Accounts, Roles & Privileges, Table Access tabs) | Enforced on every schema, data, and solution route | **Verified** | [`security_model.md`](security_model.md), `server/internal/schema/privileges_test.go` (`#10`, `#11`, `#39`) |
 | Granular Per-Table CRUD & Schema Permissions (`can_create`, `can_edit`, `can_delete`, `can_modify_schema`) | Manage Security > Table Access tab | Enforced in `DataHandler` and `SchemaHandler` via `internal/control` | **Verified** | `server/internal/api/security_integration_test.go` |

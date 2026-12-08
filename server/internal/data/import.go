@@ -649,6 +649,9 @@ func (s *Service) ImportRecords(
 		if err := sourcetext.ClearFields(ctx, tx, dialect, tableName, id, updatedFields); err != nil {
 			return false, fmt.Errorf("%w: row %d could not be updated: %v", ErrImport, rowNumber, err)
 		}
+		if err := keepSQLiteNumbers(ctx, tx, dialect, tableName, id, fields, record); err != nil {
+			return false, fmt.Errorf("%w: row %d could not be updated: %v", ErrImport, rowNumber, err)
+		}
 		reach(id)
 		return true, nil
 	}
@@ -830,6 +833,9 @@ func (s *Service) ImportRecords(
 			if dbal.IsRecordIDConflict(err) {
 				recoverRecordIDs(ctx, s.driver, tableName) // the next import gets free IDs
 			}
+			return nil, fmt.Errorf("%w: row %d could not be added: %v", ErrImport, rowNumber, err)
+		}
+		if err := keepSQLiteNumbers(ctx, tx, dialect, tableName, id, fields, record); err != nil {
 			return nil, fmt.Errorf("%w: row %d could not be added: %v", ErrImport, rowNumber, err)
 		}
 		reach(id)

@@ -5,7 +5,9 @@ import (
 	"testing"
 
 	"github.com/file4base/file4base-app/server/internal/api"
+	"github.com/file4base/file4base-app/server/internal/control"
 	"github.com/file4base/file4base-app/server/internal/fmdapi"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,7 +22,9 @@ func TestDataAPIConformanceLayoutContract(t *testing.T) {
 	}
 	require.Len(t, fixtures, 3, "one layout_metadata fixture per API version")
 
-	store := newTestControlStore(t)
+	store, err := control.NewStore(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, store.Close()) })
 	h := newAPIHarness(t, api.Options{
 		AllowPublicDatabaseCreation: true,
 		ControlStore:                store,

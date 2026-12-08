@@ -138,7 +138,8 @@ func TestTxDriver_TransactionRollsBackAsAWhole(t *testing.T) {
 	assert.Equal(t, 2, count(t, ctx, live, "t"))
 }
 
-// A snapshot reads, and refuses every write, on every engine.
+// A snapshot reads, and refuses every write, on every engine: on SQLite a
+// read-only transaction alone does not stop an INSERT.
 func TestTxDriver_SnapshotRefusesWrites(t *testing.T) {
 	mgr, name, live := scratchDatabase(t)
 	ctx := context.Background()

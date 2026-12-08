@@ -2,6 +2,8 @@ package control
 
 import (
 	"context"
+	"database/sql"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,7 +15,9 @@ import (
 // outlive the server process (#188).
 func TestSchedules_AreKeptAcrossARestart(t *testing.T) {
 	ctx := context.Background()
-	store, reopen := newTestControlStoreWithReopen(t)
+	path := filepath.Join(t.TempDir(), "control.db")
+	store, err := NewStore(path)
+	require.NoError(t, err)
 
 	next := time.Date(2026, 11, 28, 1, 0, 0, 0, time.UTC)
 	sc := ServerSchedule{ID: "s1", Name: "Nightly", Type: ScheduleBackup, Databases: []string{"crm"},
@@ -21,11 +25,12 @@ func TestSchedules_AreKeptAcrossARestart(t *testing.T) {
 	require.NoError(t, store.CreateSchedule(ctx, sc))
 	assert.ErrorIs(t, store.CreateSchedule(ctx, ServerSchedule{ID: "s2", Name: " nightly ", Type: ScheduleBackup}),
 		ErrScheduleNameTaken, "names are unique whatever their case")
-	_, err := store.StartScheduleRun(ctx, ScheduleRun{ScheduleID: "s1", Trigger: "schedule", StartedAt: next})
+	_, err = store.StartScheduleRun(ctx, ScheduleRun{ScheduleID: "s1", Trigger: "schedule", StartedAt: next})
 	require.NoError(t, err)
 	require.NoError(t, store.Close())
 
-	store = reopen(t)
+	store, err = NewStore(path)
+	require.NoError(t, err)
 	defer store.Close()
 	got, err := store.GetSchedule(ctx, "s1")
 	require.NoError(t, err)
@@ -51,7 +56,8 @@ func TestSchedules_AreKeptAcrossARestart(t *testing.T) {
 // another process, is refused.
 func TestSchedules_AnOccurrenceIsClaimedOnce(t *testing.T) {
 	ctx := context.Background()
-	store := newTestControlStore(t)
+	store, err := NewStore(filepath.Join(t.TempDir(), "control.db"))
+	require.NoError(t, err)
 	defer store.Close()
 
 	due := time.Date(2026, 11, 28, 1, 0, 0, 0, time.UTC)
@@ -103,7 +109,8 @@ func TestSchedules_AnOccurrenceIsClaimedOnce(t *testing.T) {
 // The history of a schedule keeps its latest runs, and goes with it.
 func TestSchedules_KeepTheirLatestRuns(t *testing.T) {
 	ctx := context.Background()
-	store := newTestControlStore(t)
+	store, err := NewStore(filepath.Join(t.TempDir(), "control.db"))
+	require.NoError(t, err)
 	defer store.Close()
 	require.NoError(t, store.CreateSchedule(ctx, ServerSchedule{ID: "s1", Name: "Hourly", Type: ScheduleMaintenance,
 		Cron: "0 * * * *", Operation: "analyze"}))
@@ -133,7 +140,8 @@ func TestSchedules_KeepTheirLatestRuns(t *testing.T) {
 // failure stays in view, with the skip that came after it.
 func TestSchedules_ASkipDoesNotHideAFailure(t *testing.T) {
 	ctx := context.Background()
-	store := newTestControlStore(t)
+	store, err := NewStore(filepath.Join(t.TempDir(), "control.db"))
+	require.NoError(t, err)
 	defer store.Close()
 	for _, id := range []string{"s1", "s2"} {
 		require.NoError(t, store.CreateSchedule(ctx, ServerSchedule{ID: id, Name: id, Type: ScheduleBackup, Cron: "0 2 * * *", Keep: 1}))
@@ -155,7 +163,8 @@ func TestSchedules_ASkipDoesNotHideAFailure(t *testing.T) {
 // has expired or been released, and finds the first one's runs to record.
 func TestSchedules_OneProcessHoldsTheSchedulerLease(t *testing.T) {
 	ctx := context.Background()
-	store := newTestControlStore(t)
+	store, err := NewStore(filepath.Join(t.TempDir(), "control.db"))
+	require.NoError(t, err)
 	defer store.Close()
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 	ttl := time.Minute
@@ -203,7 +212,8 @@ func TestSchedules_OneProcessHoldsTheSchedulerLease(t *testing.T) {
 // neither asked to run again nor deleted.
 func TestSchedules_RunNowRequestsAreClaimedOnce(t *testing.T) {
 	ctx := context.Background()
-	store := newTestControlStore(t)
+	store, err := NewStore(filepath.Join(t.TempDir(), "control.db"))
+	require.NoError(t, err)
 	defer store.Close()
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 	due := now.Add(-time.Minute)
@@ -250,4 +260,32 @@ func TestSchedules_RunNowRequestsAreClaimedOnce(t *testing.T) {
 
 	// Once no process holds the lease, a run left as running stops nothing.
 	require.NoError(t, store.DeleteSchedule(ctx, "s1", now.Add(2*time.Minute)))
+}
+
+// A control store made before run-now requests were kept in it gets their
+// column, and keeps its schedules.
+func TestSchedules_AnOlderStoreIsBroughtUpToDate(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "control.db")
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `CREATE TABLE server_schedules (
+		id TEXT PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE, job_type TEXT NOT NULL,
+		databases_json TEXT NOT NULL DEFAULT '[]', cron_expr TEXT NOT NULL, keep_count INTEGER NOT NULL DEFAULT 0,
+		operation TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, next_run_at TEXT,
+		created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO server_schedules (id, name, name_key, job_type, cron_expr, keep_count, created_at, updated_at)
+		VALUES ('s1', 'Nightly', 'nightly', 'backup', '0 2 * * *', 7, '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z')`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	store, err := NewStore(path)
+	require.NoError(t, err)
+	defer store.Close()
+	got, err := store.GetSchedule(ctx, "s1")
+	require.NoError(t, err)
+	assert.Equal(t, "Nightly", got.Name)
+	assert.Nil(t, got.RunRequestedAt)
+	require.NoError(t, store.RequestScheduleRun(ctx, "s1", time.Now()))
 }

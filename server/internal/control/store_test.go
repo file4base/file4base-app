@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,11 +11,14 @@ import (
 
 func TestStore_ProjectsUsersAndPermissions(t *testing.T) {
 	ctx := context.Background()
-	store := newTestControlStore(t)
+	dbFile := filepath.Join(t.TempDir(), "control_test.db")
+
+	store, err := NewStore(dbFile)
+	require.NoError(t, err)
 	defer store.Close()
 
 	// 1. Upsert & Get Project
-	err := store.UpsertProject(ctx, ProjectRecord{
+	err = store.UpsertProject(ctx, ProjectRecord{
 		Database:     "invoices_db",
 		Name:         "Invoices Solution",
 		Engine:       "postgres",

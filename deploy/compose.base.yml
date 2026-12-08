@@ -1,6 +1,6 @@
 # Base services shared across all File4Base database engines.
 # Root docker-compose.yml includes this file together with
-# deploy/${DB_ENGINE:-postgres}/compose.yml.
+# deploy/${DB_ENGINE:-sqlite}/compose.yml.
 
 services:
   # Go Backend Core API Service (file4base-api)
@@ -49,6 +49,8 @@ services:
       FILE4BASE_DATA_API_PRODUCT_NAME: "${FILE4BASE_DATA_API_PRODUCT_NAME:-}"
       FILE4BASE_DATA_API_PRODUCT_VERSION: "${FILE4BASE_DATA_API_PRODUCT_VERSION:-}"
       FILE4BASE_DATA_API_PRODUCT_BUILD_DATE: "${FILE4BASE_DATA_API_PRODUCT_BUILD_DATE:-}"
+      # Embedded SQLite control store for project registry, options, and permissions
+      CONTROL_DB_PATH: "/app/data/file4base_control.db"
       # Shared secret for AES-256-GCM encrypted payload channel between Web/Desktop and API
       FILE4BASE_CHANNEL_SECRET: "${FILE4BASE_CHANNEL_SECRET:-}"
       # Password of the SMTP account a Send Mail profile names (Server Tools >
