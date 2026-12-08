@@ -2,14 +2,14 @@ package sourcetext
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/repetition"
 )
 
 // KeepSQLiteNumbers adds to a record's original texts each number SQLite
-// cannot hold exactly (dbal.SQLiteKeepsNumber): a SQLite number column keeps
+// cannot hold exactly, written as PostgreSQL gives it back
+// (dbal.SQLiteExactText): a SQLite number column keeps
 // a double, so 123456789012345678901234567890 would otherwise read back as
 // 123456789012345680000000000000. The record then shows, and its summaries
 // and related totals add, the number as it was written, as on PostgreSQL;
@@ -30,9 +30,9 @@ func KeepSQLiteNumbers(row map[string]interface{}, cols map[string]dbal.Agnostic
 		var text string
 		switch v := value.(type) {
 		case string:
-			text = strings.TrimSpace(v)
+			text = v
 		case []byte:
-			text = strings.TrimSpace(string(v))
+			text = string(v)
 		case fmt.Stringer:
 			text = v.String()
 		default:
@@ -40,9 +40,11 @@ func KeepSQLiteNumbers(row map[string]interface{}, cols map[string]dbal.Agnostic
 			// or an integer: SQLite keeps it as it is.
 			continue
 		}
-		if text == "" || dbal.SQLiteKeepsNumber(text) {
+		exact, lost := dbal.SQLiteExactText(text)
+		if !lost {
 			continue
 		}
+		text = exact
 		if texts == nil {
 			texts = map[string]string{}
 		}

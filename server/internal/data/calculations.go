@@ -11,7 +11,6 @@ import (
 	"github.com/file4base/file4base-app/server/internal/containermeta"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/repetition"
-	"github.com/file4base/file4base-app/server/internal/sourcetext"
 )
 
 // A calculation field and the formula that fills it.
@@ -274,21 +273,12 @@ func (s *Service) recalculateForUpdate(ctx context.Context, tableName, id string
 	if err != nil {
 		return err
 	}
-	if s.driver.Dialect().Engine() == dbal.EngineSQLite {
-		// The kept texts of the numbers SQLite holds as doubles, except for
-		// the fields this update writes.
-		if err := s.AttachSourceText(ctx, tableName, []map[string]interface{}{current}); err != nil {
-			return err
-		}
-		if texts, ok := current[sourcetext.Key].(map[string]string); ok {
-			kept := make(map[string]string, len(texts))
-			for field, text := range texts {
-				if _, written := updates[field]; !written {
-					kept[field] = text
-				}
-			}
-			current[sourcetext.Key] = kept
-		}
+	// The kept texts of the numbers SQLite holds as doubles (exact_inputs.go).
+	if _, err := attachExactInputs(ctx, s.driver.DB(), s.driver.Dialect(), tableName, []map[string]interface{}{current}); err != nil {
+		return err
+	}
+	for col := range updates {
+		forgetText(current, col)
 	}
 	merged := make(map[string]interface{}, len(current)+len(updates))
 	for col, val := range current {
@@ -311,6 +301,7 @@ func (s *Service) recalculateForUpdate(ctx context.Context, tableName, id string
 		for key, answer := range answers {
 			merged[key] = answer
 			updates[key] = answer
+			forgetText(merged, key)
 		}
 	}
 	return nil
@@ -353,10 +344,8 @@ func (s *Service) RecalculateTable(ctx context.Context, tableName string) (int, 
 		}
 		// On SQLite, a number past what a double holds exactly is read from
 		// its kept text, so the formulas compute with the number as written.
-		if s.driver.Dialect().Engine() == dbal.EngineSQLite {
-			if err := s.AttachSourceText(ctx, tableName, page); err != nil {
-				return written, err
-			}
+		if _, err := attachExactInputs(ctx, s.driver.DB(), s.driver.Dialect(), tableName, page); err != nil {
+			return written, err
 		}
 		scope.forget() // the previous page's
 		if slices.ContainsFunc(calculations, func(c calculation) bool { return readsIdentity(c.expr) }) {
@@ -398,6 +387,7 @@ func (s *Service) recalculateRow(
 		for key, answer := range answers {
 			row[key] = answer
 			updates[key] = answer
+			forgetText(row, key)
 		}
 	}
 	// A recalculation is no modification: it enters no auto-enter value.

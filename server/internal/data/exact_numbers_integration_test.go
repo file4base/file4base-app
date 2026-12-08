@@ -54,6 +54,8 @@ func TestNumbersPastADoubleStayExact(t *testing.T) {
 	add("balance", dbal.FieldTypeNumber, nil)
 	add("note", dbal.FieldTypeText, nil)
 	add("rounded", dbal.FieldTypeCalculation, calcJSON(`Round ( balance ; 2 )`, "Number"))
+	add("plus_one", dbal.FieldTypeCalculation, calcJSON(`rounded + 1`, "Number"))
+	add("less", dbal.FieldTypeCalculation, unstoredCalcJSON(`balance - 100000000000000000000`, "Number"))
 
 	// What the record shows: its original text when it has one.
 	shown := func(id, field string) string {
@@ -76,6 +78,8 @@ func TestNumbersPastADoubleStayExact(t *testing.T) {
 	id := row["id"].(string)
 	require.Equal(t, big, shown(id, "balance"), "a created record")
 	require.Equal(t, big, shown(id, "rounded"), "a calculation computed on create")
+	require.Equal(t, "123456789012345678901234567891", shown(id, "plus_one"), "a calculation of a calculation")
+	require.Equal(t, "123456788912345678901234567890", shown(id, "less"), "an unstored calculation")
 
 	const other = "987654321098765432109876543210.5"
 	_, err = dataSvc.UpdateRow(ctx, name, id, map[string]interface{}{"balance": other})
@@ -95,6 +99,18 @@ func TestNumbersPastADoubleStayExact(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "12.5", shown(id, "balance"), "a number a double holds keeps no text")
 	require.Equal(t, "12.5", shown(id, "rounded"))
+	require.Equal(t, "13.5", shown(id, "plus_one"), "computed from the new result, not the text of the old one")
+
+	// Written as PostgreSQL gives it back.
+	for written, want := range map[string]string{
+		"+100000000000000000001":  "100000000000000000001",
+		"9007199254740993.0":      "9007199254740993.0",
+		"00012345678901234567.50": "12345678901234567.50",
+	} {
+		_, err = dataSvc.UpdateRow(ctx, name, id, map[string]interface{}{"balance": written})
+		require.NoError(t, err)
+		require.Equal(t, want, shown(id, "balance"), written)
+	}
 
 	report, err := dataSvc.ImportRecords(ctx, name, &dataio.Table{
 		Columns: []string{"Note", "Balance"},

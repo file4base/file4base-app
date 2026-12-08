@@ -534,6 +534,11 @@ func boundValue(v interface{}, kind dbal.AgnosticFieldType, engine dbal.EngineTy
 		if engine == dbal.EngineMariaDB {
 			return dbal.TemporalValue(engine, kind, at)
 		}
+		if engine == dbal.EngineSQLite {
+			// As the driver writes a timestamp, and so binds the bounds of a
+			// criterion (_time_format=sqlite): SQLite compares them as text.
+			return at.UTC().Format(sqliteTimestampText)
+		}
 		return at.UTC().Format(time.RFC3339Nano)
 	case dbal.FieldTypeBoolean:
 		b := dbal.NormalizeBool(v)
@@ -630,6 +635,10 @@ func (c *unstoredCompute) postgresRead(i int) string {
 	}
 	return text
 }
+
+// sqliteTimestampText is the text the SQLite driver writes a time.Time as
+// (modernc.org/sqlite, _time_format=sqlite).
+const sqliteTimestampText = "2006-01-02 15:04:05.999999999-07:00"
 
 // sqliteRead is postgresRead on SQLite: json_each yields each element of the
 // JSON array as a row, whose value is the row's array, and json_extract reads

@@ -207,6 +207,13 @@ func (s *Service) fillUnstored(ctx context.Context, tableName string, rows []map
 	if len(rows) == 0 {
 		return nil
 	}
+	// The formulas read the numbers SQLite holds as doubles from their kept
+	// texts; the records are handed back as they were read.
+	detach, err := attachExactInputs(ctx, s.driver.DB(), s.driver.Dialect(), tableName, rows)
+	if err != nil {
+		return err
+	}
+	defer detach()
 	return s.newRelatedReader().fill(ctx, tableName, rows, nil)
 }
 

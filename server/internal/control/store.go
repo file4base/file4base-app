@@ -73,8 +73,21 @@ func NewStore(dbPath string) (*Store, error) {
 	if cleanPath != ":memory:" && !strings.HasPrefix(cleanPath, "file:") {
 		dir := filepath.Dir(cleanPath)
 		if dir != "" && dir != "." {
-			if err := os.MkdirAll(dir, 0o755); err != nil {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
 				return nil, fmt.Errorf("failed creating control store directory: %w", err)
+			}
+		}
+		// The store holds password hashes and grants: it is readable by
+		// its owner only, also when it was made before this rule.
+		if !strings.Contains(cleanPath, "?") {
+			f, err := os.OpenFile(cleanPath, os.O_RDWR|os.O_CREATE, 0o600)
+			if err != nil {
+				return nil, fmt.Errorf("failed creating control store: %w", err)
+			}
+			chmodErr := f.Chmod(0o600)
+			_ = f.Close()
+			if chmodErr != nil {
+				return nil, fmt.Errorf("failed restricting control store permissions: %w", chmodErr)
 			}
 		}
 	}

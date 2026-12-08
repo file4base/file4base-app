@@ -352,6 +352,15 @@ func main() {
 		log.Printf("Warning: CONTROL_DB_PATH=:memory:: the control store is held in memory, and every server account, grant and schedule is lost when the server stops")
 	}
 	defer controlStore.Close()
+	if controlPersistent && engineType != dbal.EngineSQLite {
+		importCtx, cancelImport := context.WithTimeout(context.Background(), 2*time.Minute)
+		err := importControlDatabase(importCtx, dbMgr, controlStore)
+		cancelImport()
+		if err != nil {
+			log.Fatalf("Failed carrying over the control store of 0.23.0 (database %s): %v. "+
+				"The server does not start without it: its accounts, grants and schedules would be lost", dbal.ControlDatabaseName, err)
+		}
+	}
 
 	// Session store: every signed-in client holds a bearer token bound to
 	// exactly one database. There is no server-wide "active database".

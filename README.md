@@ -101,7 +101,9 @@ SQLite's locks do not protect a WAL database. See
 **Upgrading a PostgreSQL or MariaDB install?** SQLite became the default in
 the release after 0.23.0. Add `DB_ENGINE=postgres` (or `mariadb`) to `.env` to
 keep your engine: an install whose `.env` holds a database password but no
-`DB_ENGINE` refuses to start rather than open an empty SQLite server.
+`DB_ENGINE` refuses to start rather than open an empty SQLite server. From
+0.23.0, the first start copies the server accounts, grants and schedules of
+the `file4base_control` database into the control file, once.
 
 #### PostgreSQL (`DB_ENGINE=postgres`)
 For teams that already run PostgreSQL. The stack does not start without a

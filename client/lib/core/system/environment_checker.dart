@@ -216,7 +216,8 @@ class EnvironmentChecker {
     }
   }
 
-  /// Checks if any File4Base database (postgres or mariadb) and api/web containers are running.
+  /// Checks if the File4Base api (with its database container, on PostgreSQL
+  /// or MariaDB) and web containers are running.
   static Future<({bool isRunning, String description})> checkProjectContainers({String? dockerExe}) async {
     if (kIsWeb) return (isRunning: true, description: 'Web client');
     try {
@@ -232,11 +233,12 @@ class EnvironmentChecker {
       final hasApi = names.contains('file4base-api');
       final hasWeb = names.contains('file4base-web');
 
-      // Either Postgres OR MariaDB is sufficient as the database engine!
+      // PostgreSQL or MariaDB runs in its own container; SQLite runs inside
+      // the api, so the api alone is a running server.
       final hasDb = hasPostgres || hasMariaDb;
-      final activeDbName = hasPostgres ? 'PostgreSQL' : (hasMariaDb ? 'MariaDB' : 'None');
+      final activeDbName = hasPostgres ? 'PostgreSQL' : (hasMariaDb ? 'MariaDB' : 'SQLite');
 
-      if (hasDb && hasApi) {
+      if (hasApi) {
         final webNote = hasWeb ? ', Web' : '';
         return (
           isRunning: true,
@@ -350,8 +352,9 @@ class EnvironmentChecker {
     return false;
   }
 
-  /// Launches the project's docker compose services (postgres, api, web).
-  /// Either PostgreSQL or MariaDB can be used. Default starts postgres and api.
+  /// Launches the project's docker compose services (api, and web). Compose
+  /// starts the database server the engine needs (PostgreSQL or MariaDB) as
+  /// a dependency of the api; SQLite needs none.
   static Future<bool> startProjectContainers({String? projectDir, bool withWeb = true}) async {
     if (kIsWeb) return false;
     try {
@@ -374,7 +377,7 @@ class EnvironmentChecker {
         }
       }
 
-      final services = withWeb ? ['postgres', 'api', 'web'] : ['postgres', 'api'];
+      final services = withWeb ? ['api', 'web'] : ['api'];
       final result = await Process.run(
         dockerExe,
         ['compose', 'up', '-d', ...services],

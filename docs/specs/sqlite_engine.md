@@ -271,9 +271,13 @@ between them (unverified against FileMaker in this work).
   more than 15 significant digits) keeps its text beside the double, in the
   original-text table (`sys_source_values`, #124), when it is written by an
   import of a solution, Import Records, a record create or edit, or a stored
-  calculation. The Data API returns that text, calculations and summaries
-  compute with it and related totals add it exactly (`f4b_decimal_sum`), as
-  on PostgreSQL. Finds and sorts use the double.
+  calculation, written as PostgreSQL gives it back (`+0012.50` keeps
+  `12.50`). The Data API returns that text; calculations, Data API summaries
+  and related totals (`f4b_decimal_sum`) compute with it, as on PostgreSQL.
+  Finds, sorts, relationship matches, related `Min`/`Max`/`Average` and
+  report summaries use the double: two numbers past 15 significant digits
+  that round to the same double match each other, so such a number is no
+  relationship key on SQLite. A number past 400 digits keeps no text.
 - A number compared with a line of a multi-key text field is compared as the
   text File4Base gives it back (`0.000015`), not SQLite's cast.
 - A number smaller than 10^-4 is cast to text in exponent form (`1.0e-06`,

@@ -30,6 +30,7 @@ type unstoredFindFixture struct {
 // pairs are each unstored calculation and the stored field holding its value.
 var unstoredPairs = [][2]string{
 	{"total_fees", "stored_total"}, {"headline", "stored_headline"}, {"since", "stored_since"},
+	{"seen", "stored_seen"},
 }
 
 func newUnstoredFindFixture(t *testing.T) *unstoredFindFixture {
@@ -68,12 +69,15 @@ func newUnstoredFindFixture(t *testing.T) *unstoredFindFixture {
 		unstoredCalcJSON(fmt.Sprintf(`company & ": " & %s::last_name`, customers), "Text"))
 	add(f.companies, "since", dbal.FieldTypeCalculation,
 		unstoredCalcJSON(fmt.Sprintf("If ( Count ( %s::fee ) > 0 ; Date ( 1 ; Count ( %s::fee ) ; 2026 ) ; \"\" )", customers, customers), "Date"))
+	add(f.companies, "seen", dbal.FieldTypeCalculation,
+		unstoredCalcJSON(fmt.Sprintf("If ( Count ( %s::fee ) > 0 ; Timestamp ( Date ( 1 ; Count ( %s::fee ) ; 2026 ) ; Time ( 12 ; 30 ; 0 ) ) ; \"\" )", customers, customers), "Timestamp"))
 	add(f.companies, "record_number", dbal.FieldTypeCalculation, unstoredCalcJSON("Get ( RecordID )", "Number"))
 	// It names the field it reads only when it runs.
 	add(f.companies, "by_name", dbal.FieldTypeCalculation, unstoredCalcJSON(`GetField ( "company" )`, "Text"))
 	add(f.companies, "stored_total", dbal.FieldTypeNumber, nil)
 	add(f.companies, "stored_headline", dbal.FieldTypeText, nil)
 	add(f.companies, "stored_since", dbal.FieldTypeDate, nil)
+	add(f.companies, "stored_seen", dbal.FieldTypeTimestamp, nil)
 	add(f.companies, "fees_total", dbal.FieldTypeSummary, summaryJSON(t, data.SummaryTotal, "total_fees"))
 	add(f.companies, "fees_average", dbal.FieldTypeSummary, summaryJSON(t, data.SummaryAverage, "total_fees"))
 	add(f.companies, "fees_highest", dbal.FieldTypeSummary, summaryJSON(t, data.SummaryMaximum, "total_fees"))
@@ -112,7 +116,7 @@ func newUnstoredFindFixture(t *testing.T) *unstoredFindFixture {
 		copied := map[string]interface{}{}
 		for _, pair := range unstoredPairs {
 			v := row[pair[0]]
-			if at, ok := v.(time.Time); ok {
+			if at, ok := v.(time.Time); ok && pair[1] == "stored_since" {
 				v = at.Format("2006-01-02")
 			}
 			copied[pair[1]] = v
@@ -187,6 +191,8 @@ func TestUnstoredFind_AsOnAStoredField(t *testing.T) {
 		"date month":        {{Criteria: []data.FindCriterion{crit("since", "2026-01")}}},
 		"date before":       {{Criteria: []data.FindCriterion{crit("since", "<2026-01-03")}}},
 		"date range":        {{Criteria: []data.FindCriterion{crit("since", "2026-01-02...2026-01-03")}}},
+		"timestamp":         {{Criteria: []data.FindCriterion{crit("seen", "2026-01-02 12:30:00")}}},
+		"timestamp after":   {{Criteria: []data.FindCriterion{crit("seen", ">2026-01-02 00:00:00")}}},
 		"and a stored one":  {{Criteria: []data.FindCriterion{crit("company", "bakery"), crit("total_fees", ">0")}}},
 		"two calculations":  {{Criteria: []data.FindCriterion{crit("headline", "bakery"), crit("since", "*")}}},
 		"several requests":  {{Criteria: []data.FindCriterion{crit("total_fees", ">200")}}, {Criteria: []data.FindCriterion{crit("company", "Delta")}}},

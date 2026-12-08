@@ -920,10 +920,11 @@ func (rc *recordCtx) evaluateLayoutCalc(ctx context.Context, f schema.LayoutFiel
 					continue
 				}
 			}
-			if c.FieldType == dbal.FieldTypeNumber && exactOfLossyNumber(s, v) {
+			if c.FieldType == dbal.FieldTypeNumber && rc.driver.Dialect().Engine() != dbal.EnginePostgres && exactOfLossyNumber(s, v) {
 				// The column holds a less precise number than the one
 				// written (SQLite's double, MariaDB's 10 decimals): the
-				// calculation gets the number as written, as on PostgreSQL.
+				// calculation gets the number as written, as on PostgreSQL,
+				// whose column is exact and which this leaves as it was.
 				rec[k] = calc.Typed(calc.ResultNumber, strings.TrimSpace(s))
 				continue
 			}
@@ -1699,5 +1700,13 @@ func exactOfLossyNumber(text string, stored interface{}) bool {
 		return false
 	}
 	held, err := decimal.NewFromString(strings.TrimSpace(fmt.Sprint(stored)))
-	return err == nil && !held.Equal(exact)
+	if err != nil || held.Equal(exact) {
+		return false
+	}
+	// Only a rounding of the text by the column: the nearest double
+	// (SQLite) or 10 decimals (MariaDB). A text that reads as another number,
+	// such as "001.200" kept beside 1200, stays the record's text.
+	exactFloat, _ := exact.Float64()
+	heldFloat, _ := held.Float64()
+	return exactFloat == heldFloat || exact.Round(10).Equal(held)
 }

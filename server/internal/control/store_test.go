@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -123,4 +124,28 @@ func TestStore_ProjectsUsersAndPermissions(t *testing.T) {
 	require.NoError(t, store.DeleteProject(ctx, "invoices_db"))
 	_, err = store.GetProject(ctx, "invoices_db")
 	assert.ErrorIs(t, err, ErrProjectNotFound)
+}
+
+// The control file and the directory made for it are readable by their
+// owner only: the store holds password hashes.
+func TestNewStore_ControlFileIsPrivate(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	path := filepath.Join(dir, "control.db")
+	s, err := NewStore(path)
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+	for want, p := range map[os.FileMode]string{0o700: dir, 0o600: path} {
+		info, err := os.Stat(p)
+		require.NoError(t, err)
+		assert.Equal(t, want, info.Mode().Perm(), p)
+	}
+
+	// A file an earlier version left readable is restricted.
+	require.NoError(t, os.Chmod(path, 0o644))
+	s, err = NewStore(path)
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 }

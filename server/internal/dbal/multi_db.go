@@ -646,6 +646,27 @@ func (m *MultiDatabaseManager) DriverFor(ctx context.Context, dbName string) (Da
 	return m.GetDriver(ctx, dbName)
 }
 
+// ControlDatabaseExists reports whether the server holds ControlDatabaseName,
+// the control store 0.23.0 kept on PostgreSQL and MariaDB. SQLite has none.
+func (m *MultiDatabaseManager) ControlDatabaseExists(ctx context.Context) (bool, error) {
+	if m.sqliteDir() != nil {
+		return false, nil
+	}
+	driver, err := m.GetDriver(ctx, m.defaultDBName)
+	if err != nil {
+		return false, fmt.Errorf("unable to connect to database server: %w", err)
+	}
+	query := `SELECT EXISTS(SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?);`
+	if m.baseEngine == EnginePostgres {
+		query = `SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1);`
+	}
+	var exists bool
+	if err := driver.DB().QueryRowContext(ctx, query, ControlDatabaseName).Scan(&exists); err != nil {
+		return false, fmt.Errorf("failed checking control database existence: %w", err)
+	}
+	return exists, nil
+}
+
 // LookupDatabase finds a solution database by name (case-insensitively) and
 // returns its canonical name as stored by the engine.
 func (m *MultiDatabaseManager) LookupDatabase(ctx context.Context, dbName string) (string, bool, error) {

@@ -1076,12 +1076,18 @@ func applyCalculationsForUpdate(
 		return err
 	}
 
+	// The kept texts of the numbers SQLite holds as doubles, read in the
+	// import's transaction (exact_inputs.go).
+	if _, err := attachExactInputs(ctx, tx, dialect, tableName, []map[string]interface{}{stored}); err != nil {
+		return err
+	}
 	merged := make(map[string]interface{}, len(fields)+len(record))
 	for field, value := range stored {
 		merged[field] = value
 	}
 	for field, value := range record {
 		merged[field] = value
+		forgetText(merged, field)
 	}
 
 	for _, c := range calculations {
@@ -1098,6 +1104,7 @@ func applyCalculationsForUpdate(
 		for key, answer := range answers {
 			merged[key] = answer
 			record[key] = answer
+			forgetText(merged, key)
 		}
 	}
 	return nil
