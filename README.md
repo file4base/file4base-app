@@ -23,7 +23,7 @@
 [![GitHub last commit](https://img.shields.io/github/last-commit/file4base/file4base-app?style=flat-square)](https://github.com/file4base/file4base-app/commits/main)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/file4base/file4base-app)
 
-**File4Base** is a powerful open-source low-code relational database and visual layout platform that combines the **rapid visual design of classic desktop database studios** (drag-and-drop layouts, portals, scripts, Kiosk mode, and instant form/list/report views) with the **reliability of a modern cloud-native stack** (decoupled Go REST API, PostgreSQL 16 / MariaDB 11 persistence, multi-user RBAC + TOTP MFA, and Dockerized Web & Native Desktop clients).
+**File4Base** is a powerful open-source low-code relational database and visual layout platform that combines the **rapid visual design of classic desktop database studios** (drag-and-drop layouts, portals, scripts, Kiosk mode, and instant form/list/report views) with the **reliability of a modern cloud-native stack** (decoupled Go REST API, SQLite, PostgreSQL 16 or MariaDB 11 persistence, multi-user RBAC + TOTP MFA, and Dockerized Web & Native Desktop clients).
 
 File4Base is an independent project. References to Claris products do not imply
 affiliation, sponsorship or endorsement. Claris, FileMaker and FileMaker
@@ -36,7 +36,7 @@ WebDirect are trademarks of Claris International Inc. See the
 - **Frontend (Flutter Desktop & Web Client)**: Native desktop application targeting macOS (Apple Silicon M-series & Intel), Windows, and Linux, plus the containerized **File4Base Web Client** served via Nginx, compiled to WebAssembly (WasmGC) with a JavaScript bundle shipped alongside it as a fallback for browsers without WasmGC support.
 - **Server Tools & Container Update Watcher**: Built-in administration console for container monitoring, version update detection & pre-backup stack upgrades, point-in-time snapshots, ACME SSL/TLS, live API telemetry, and cron schedules.
 - **Environment & Preflight Engine**: Automated startup check verifying Docker presence, daemon state, and host architecture, with direct download and auto-launch prompts.
-- **Data Persistence**: Relational storage in PostgreSQL, MariaDB or SQLite (one file per solution, no database server) with dynamic schema metadata tables.
+- **Data Persistence**: Relational storage in SQLite (the default: one file per solution, no database server), PostgreSQL or MariaDB with dynamic schema metadata tables.
 
 ---
 
@@ -61,6 +61,20 @@ or `mariadb`):
 - **Backend Core API (`file4base-api`)**: Port `8080` (`/healthz`, `/api/v1/*`, `/admin/`, `/fmi/data/*`).
 - **File4Base Web Client (`file4base-web`, Nginx)**: Port `3000` (HTTP), and `3443` for HTTPS once a certificate exists. The API creates a local certificate authority on its first start and keeps it in the `file4base-tls` volume: download it from **Server Tools > Domain & SSL/TLS**, install it once per machine, and `https://localhost:3443` is trusted — restarts and renewals do not invalidate it.
 - **Database engine**: embedded SQLite (default), one file per solution on the `file4base-sqlite-api-data` volume, with no database server; or `file4base-postgres` (PostgreSQL 16, `DB_ENGINE=postgres`) or `file4base-mariadb` (MariaDB 11, `DB_ENGINE=mariadb`) inside `file4base-net` (never published on the host).
+
+#### Choosing the database engine
+A File4Base server runs on **one** of three engines, chosen with `DB_ENGINE`
+before its first start:
+
+| `DB_ENGINE` | Engine | Suits |
+|---|---|---|
+| `sqlite` (default) | Embedded SQLite, one file per solution | Most installs: no database server, no database password, backups are file copies (`server sqlite-backup`) |
+| `postgres` | PostgreSQL 16 | Teams that already run PostgreSQL, or need its tooling, replication or connection pooling |
+| `mariadb` | MariaDB 11 | Existing MariaDB installs; its removal is proposed in #296 |
+
+Every engine serves the same solutions, Data API and clients. Changing
+`DB_ENGINE` later does not move existing solutions: the server then opens the
+other engine's (empty) store, so pick the engine once and keep it.
 
 #### Installation
 The default engine, SQLite, needs no database server and no database password:
