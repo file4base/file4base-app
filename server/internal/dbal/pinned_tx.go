@@ -61,38 +61,12 @@ func (m *MultiDatabaseManager) OpenWriteTransaction(ctx context.Context, dbName 
 }
 
 func (m *MultiDatabaseManager) openTx(ctx context.Context, dbName string, opts driver.TxOptions) (*TxDriver, error) {
-	dialect, err := NewDialect(m.baseEngine)
-	if err != nil {
-		return nil, err
-	}
-	var driverName string
-	switch m.baseEngine {
-	case EnginePostgres:
-		driverName = "pgx"
-	case EngineMariaDB:
-		driverName = "mysql"
-	default:
-		return nil, fmt.Errorf("no transaction support for engine: %s", m.baseEngine)
-	}
 	// The database as DriverFor names it, spelling included.
 	dbName = strings.TrimSpace(dbName)
 	if !validDatabaseName.MatchString(dbName) || IsProtectedDatabase(dbName) {
 		return nil, fmt.Errorf("invalid database name: %s", dbName)
 	}
-	dsn, err := NormalizeDSN(m.baseEngine, m.BuildDSN(dbName))
-	if err != nil {
-		return nil, err
-	}
-	probe, err := sql.Open(driverName, dsn)
-	if err != nil {
-		return nil, err
-	}
-	dc, ok := probe.Driver().(driver.DriverContext)
-	_ = probe.Close()
-	if !ok {
-		return nil, fmt.Errorf("the %s driver cannot open a dedicated connection", driverName)
-	}
-	connector, err := dc.OpenConnector(dsn)
+	connector, dialect, err := m.openManagedConnector(dbName, m.BuildDSN(dbName))
 	if err != nil {
 		return nil, err
 	}

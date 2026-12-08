@@ -632,6 +632,8 @@ func writeDataError(w http.ResponseWriter, r *http.Request, fallbackStatus int, 
 	// not that another solution's records are already gone.
 	case errors.Is(err, data.ErrPartialDelete):
 		writePartialDelete(w, r, err)
+	case dbal.IsTooManyConnections(err):
+		telemetry.WriteDatabaseBusy(w, r)
 	case errors.Is(err, data.ErrNoPermission):
 		writeForbidden(w, r, err.Error())
 	case errors.Is(err, data.ErrTableNotFound):

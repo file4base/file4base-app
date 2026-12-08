@@ -357,6 +357,9 @@ func (h *SchemaHandler) AddColumn(w http.ResponseWriter, r *http.Request) {
 // table name already in use and 400 otherwise.
 func writeSchemaError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case dbal.IsTooManyConnections(err):
+		telemetry.WriteDatabaseBusy(w, r)
+		return
 	case errors.Is(err, schema.ErrInvalidFieldOptions):
 		telemetry.WriteProblem(w, r, http.StatusUnprocessableEntity, "Invalid Field Options", err.Error())
 		return

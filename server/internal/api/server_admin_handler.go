@@ -1164,6 +1164,10 @@ func (h *ServerAdminHandler) CreateBackup(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if _, err := h.dbMgr.DriverFor(r.Context(), dbName); err != nil {
+		if dbal.IsTooManyConnections(err) {
+			telemetry.WriteDatabaseBusy(w, r)
+			return
+		}
 		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Backup Failed", err.Error())
 		return
 	}
@@ -1721,6 +1725,10 @@ func (h *ServerAdminHandler) GetDatabaseMaintenance(w http.ResponseWriter, r *ht
 
 	driver, err := h.dbMgr.DriverFor(r.Context(), dbName)
 	if err != nil {
+		if dbal.IsTooManyConnections(err) {
+			telemetry.WriteDatabaseBusy(w, r)
+			return
+		}
 		telemetry.WriteProblem(w, r, http.StatusServiceUnavailable, "Database Unavailable", err.Error())
 		return
 	}

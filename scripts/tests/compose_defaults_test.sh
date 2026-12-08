@@ -71,6 +71,13 @@ if services["api"]["environment"].get("DATABASE_URL") != dsn:
     problems.append(f"api: DATABASE_URL is not the expected DSN with {wanted[0]} from .env")
 if services[db].get("ports"):
     problems.append(f"{db} publishes {services[db]['ports']}")
+expected_cmd = (
+    ["postgres", "-c", "max_connections=300"]
+    if db == "postgres"
+    else ["--max-connections=300"]
+)
+if services[db].get("command") != expected_cmd:
+    problems.append(f"{db}: command is {services[db].get('command')!r}, expected {expected_cmd!r}")
 env = services["api"]["environment"]
 if env.get("CORS_ALLOWED_ORIGINS") != "":
     problems.append(f"CORS_ALLOWED_ORIGINS defaults to {env.get('CORS_ALLOWED_ORIGINS')!r}")

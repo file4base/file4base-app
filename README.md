@@ -107,6 +107,35 @@ its data and import them into the target stack.
   docker compose up -d
   ```
 
+#### Connection limits and scaling (many solutions / PgBouncer)
+Each hosted solution has its own SQL database pool, bounded by a server-wide
+open-connection budget across all solutions:
+
+- **Default engine limits**: Both PostgreSQL 16 and MariaDB 11 Compose stacks
+  ship with `max_connections=300` (`POSTGRES_MAX_CONNECTIONS` /
+  `MARIADB_MAX_CONNECTIONS` in `.env`).
+- **Automatic connection budget**: At startup, `file4base-api` reads the
+  engine's `max_connections` and derives a server-wide cap
+  (`FILE4BASE_DB_MAX_OPEN_CONNS` overrides it; `FILE4BASE_DB_MAX_OPEN_PER_DB`
+  caps any single solution, default `10`), shrinks idle connections per
+  solution as more solutions open, and evicts idle connections from the
+  least-recently-used solutions when all slots are taken. If every slot
+  remains busy past the wait window, the API answers `503 Service Unavailable`
+  with a `Retry-After` header so clients can retry cleanly.
+- **Sizing rule of thumb**: Because idle solutions no longer hold permanent
+  connections, `max_connections` only needs to cover peak *concurrent active*
+  queries across the server plus 20–50 connections of headroom for
+  `file4base_control`, host CLI commands, and `engine-backup` — not one idle
+  slot per hosted solution.
+- **PgBouncer (optional, for large or multi-replica PostgreSQL deployments)**:
+  Put PgBouncer in front of PostgreSQL with `pool_mode = transaction` and
+  `max_prepared_statements = 200` (PgBouncer 1.21+, or append
+  `default_query_exec_mode=exec` to PostgreSQL `DATABASE_URL` when using older
+  PgBouncer without protocol-level prepared statement caching). Set
+  `FILE4BASE_DB_MAX_OPEN_CONNS` to match PgBouncer's `max_client_conn` (minus
+  headroom), and point `engine-backup` directly at PostgreSQL rather than
+  through transaction-pooled PgBouncer.
+
 #### First solution
 Only a signed-in owner can create a database, so a new server, which has no
 account yet, creates its first solution with a setup code. Name that solution's
