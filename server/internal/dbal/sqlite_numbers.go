@@ -52,11 +52,7 @@ func parseBoundedDecimal(text string) (decimal.Decimal, bool) {
 	if err != nil {
 		return decimal.Decimal{}, false
 	}
-	exp := int(d.Exponent())
-	if exp < 0 {
-		exp = -exp
-	}
-	if exp > sqliteExactDigits || len(d.Coefficient().Abs(d.Coefficient()).String()) > sqliteExactDigits {
+	if exp := d.Exponent(); exp > sqliteExactDigits || exp < -sqliteExactDigits || len(d.Coefficient().Abs(d.Coefficient()).String()) > sqliteExactDigits {
 		return decimal.Decimal{}, false
 	}
 	return d, true
@@ -170,8 +166,9 @@ func RoundingOf(text string, held interface{}) bool {
 // withinADouble reports whether exact lies strictly between the doubles
 // next to stored, a double: stored is then a rounding of it.
 func withinADouble(exact, stored decimal.Decimal) bool {
-	f, ok := stored.Float64()
-	if !ok || math.IsInf(f, 0) {
+	// stored is the shortest spelling of a double, which reads back as it.
+	f, err := strconv.ParseFloat(stored.String(), 64)
+	if err != nil || math.IsInf(f, 0) {
 		return false
 	}
 	below, err1 := decimal.NewFromString(strconv.FormatFloat(math.Nextafter(f, math.Inf(-1)), 'f', -1, 64))

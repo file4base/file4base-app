@@ -2,6 +2,8 @@ package data
 
 import (
 	"context"
+	"maps"
+	"strings"
 
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/sourcetext"
@@ -36,6 +38,34 @@ func attachExactInputs(
 			delete(row, sourcetext.Key)
 		}
 	}, nil
+}
+
+// exactValue is the value under a record key, or the exact number kept for
+// it when the column holds a rounding of it (dbal.RoundingOf).
+func exactValue(record map[string]interface{}, key string) interface{} {
+	if texts, ok := record[sourcetext.Key].(map[string]string); ok {
+		if text, kept := texts[key]; kept && dbal.RoundingOf(text, record[key]) {
+			return strings.TrimSpace(text)
+		}
+	}
+	return record[key]
+}
+
+// withEdit is a stored record with the values of an edit over it: the
+// texts kept for the values the edit replaces are dropped.
+func withEdit(stored, values map[string]interface{}) map[string]interface{} {
+	row := make(map[string]interface{}, len(stored)+len(values))
+	for k, v := range stored {
+		row[k] = v
+	}
+	if texts, ok := stored[sourcetext.Key].(map[string]string); ok {
+		row[sourcetext.Key] = maps.Clone(texts)
+	}
+	for k, v := range values {
+		row[k] = v
+		forgetText(row, k)
+	}
+	return row
 }
 
 // formulaKey reports whether a record key is one a formula may read: not

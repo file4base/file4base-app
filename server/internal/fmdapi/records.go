@@ -539,7 +539,7 @@ func (rc *recordCtx) buildRecordObjects(
 					setFD(f.DataAPIName(), "")
 					continue
 				}
-				val := formatFieldValue(rc.httpReq, rc.handler, rc.sess.DataAPIName, srcRowID, f, 1, srcRow, rc.dateFmt, evalFn, summaryFn)
+				val := formatFieldValue(rc.httpReq, rc.handler, rc.sess.DataAPIName, srcRowID, f, 1, srcRow, rc.dateFmt, rc.roundsNumbers(), evalFn, summaryFn)
 				setFD(f.DataAPIName(), val)
 				continue
 			}
@@ -553,7 +553,7 @@ func (rc *recordCtx) buildRecordObjects(
 					setFD(key, "")
 					continue
 				}
-				val := formatFieldValue(rc.httpReq, rc.handler, rc.sess.DataAPIName, srcRowID, f, r, srcRow, rc.dateFmt, evalFn, summaryFn)
+				val := formatFieldValue(rc.httpReq, rc.handler, rc.sess.DataAPIName, srcRowID, f, r, srcRow, rc.dateFmt, rc.roundsNumbers(), evalFn, summaryFn)
 				setFD(key, val)
 			}
 		}
@@ -695,7 +695,7 @@ func (rc *recordCtx) buildPortalData(
 					if hidden {
 						obj = append(obj, Field{key, "<No Access>"})
 					} else {
-						val := formatFieldValue(rc.httpReq, rc.handler, rc.sess.DataAPIName, prID, f, 1, pr, rc.dateFmt, evalFn, nil)
+						val := formatFieldValue(rc.httpReq, rc.handler, rc.sess.DataAPIName, prID, f, 1, pr, rc.dateFmt, rc.roundsNumbers(), evalFn, nil)
 						obj = append(obj, Field{key, val})
 					}
 					continue
@@ -705,7 +705,7 @@ func (rc *recordCtx) buildPortalData(
 					if hidden {
 						obj = append(obj, Field{key, "<No Access>"})
 					} else {
-						val := formatFieldValue(rc.httpReq, rc.handler, rc.sess.DataAPIName, prID, f, r, pr, rc.dateFmt, evalFn, nil)
+						val := formatFieldValue(rc.httpReq, rc.handler, rc.sess.DataAPIName, prID, f, r, pr, rc.dateFmt, rc.roundsNumbers(), evalFn, nil)
 						obj = append(obj, Field{key, val})
 					}
 				}
@@ -919,7 +919,7 @@ func (rc *recordCtx) evaluateLayoutCalc(ctx context.Context, f schema.LayoutFiel
 					continue
 				}
 			}
-			if c.FieldType == dbal.FieldTypeNumber && rc.driver.Dialect().Engine() != dbal.EnginePostgres && dbal.RoundingOf(s, v) {
+			if c.FieldType == dbal.FieldTypeNumber && rc.roundsNumbers() && dbal.RoundingOf(s, v) {
 				// The column holds a less precise number than the one
 				// written (SQLite's double, MariaDB's 10 decimals): the
 				// calculation gets the number as written, as on PostgreSQL,
@@ -1683,3 +1683,9 @@ func compareFMText(a, b string) int {
 }
 
 // plainDecimal is a number written without exponent, grouping or spaces.
+
+// roundsNumbers reports whether the engine's number column can hold a
+// rounding of the number written (SQLite's double, MariaDB's 10 decimals).
+func (rc *recordCtx) roundsNumbers() bool {
+	return rc.driver.Dialect().Engine() != dbal.EnginePostgres
+}

@@ -1202,15 +1202,12 @@ func (r *relatedReader) adjustExactTotals(
 				if !ok {
 					continue
 				}
-				var base decimal.Decimal
-				if s := strings.TrimSpace(sumText[memo]); s != "" {
-					d, err := decimal.NewFromString(s)
-					if err != nil {
-						// An infinite total (a value past the largest
-						// double) has no finite part to correct: it stays.
-						continue
-					}
-					base = d
+				// Only a finite total is corrected: an infinite one (a value
+				// past the largest double), or none (infinities that cancel
+				// out, which SQLite gives as NULL), stays as it is.
+				base, err := decimal.NewFromString(strings.TrimSpace(sumText[memo]))
+				if err != nil {
+					continue
 				}
 				cur.Sum = calc.Typed(calc.ResultNumber, base.Add(delta).String())
 				r.sums[memo] = cur

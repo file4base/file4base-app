@@ -41,8 +41,10 @@ func recordHostEvent(ctx context.Context, tx *sql.Tx, action string, acc *Server
 		serverAccountNowText(), action, acc.ID, acc.Name, strings.Join(details, ", ")); err != nil {
 		return err
 	}
+	// By position, not by id: ids copied from 0.23.0 may lie below the
+	// next one SQLite gives.
 	_, err := tx.ExecContext(ctx,
-		`DELETE FROM host_events WHERE id <= (SELECT MAX(id) FROM host_events) - ?`, maxHostEvents)
+		`DELETE FROM host_events WHERE id <= (SELECT id FROM host_events ORDER BY id DESC LIMIT 1 OFFSET ?)`, maxHostEvents)
 	return err
 }
 

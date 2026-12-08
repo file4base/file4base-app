@@ -836,3 +836,32 @@ func TestAutoEnter_Import(t *testing.T) {
 		assert.Equal(t, "synthetic.clerk", text(byNote(g)["beta"]["modified_by"]))
 	})
 }
+
+// On SQLite, data entry and auto-enter see the exact number SQLite keeps
+// beside its double: sending back the double is a change a prohibition
+// refuses, and a formula entered on edit computes with the exact number.
+func TestAutoEnter_ExactSQLiteNumbers(t *testing.T) {
+	driver, ctx := relatedTestDriver(t)
+	if driver == nil {
+		return
+	}
+	if driver.Dialect().Engine() != dbal.EngineSQLite {
+		t.Skip("SQLite keeps numbers past a double beside it")
+	}
+	f := newAutoFixture(t, ctx, driver,
+		autoColumn{name: "amount", fieldType: dbal.FieldTypeNumber, options: map[string]any{"prohibit_modification": true}},
+		autoColumn{name: "adj", fieldType: dbal.FieldTypeNumber},
+		autoColumn{name: "plus", fieldType: dbal.FieldTypeNumber, options: map[string]any{"calculated_enabled": true, "calculated_formula": "amount + adj"}},
+	)
+	script := data.AsScript(ctx)
+	row, err := f.dataSvc.InsertRow(script, f.orders, map[string]interface{}{"amount": "9.007199254740993e15", "adj": 0})
+	require.NoError(t, err)
+	id := fmt.Sprint(row["id"])
+
+	_, err = f.dataSvc.UpdateRow(ctx, f.orders, id, map[string]interface{}{"amount": "9007199254740992"})
+	require.ErrorIs(t, err, data.ErrProhibitedModification, "the double is not the value held")
+
+	got, err := f.dataSvc.UpdateRow(ctx, f.orders, id, map[string]interface{}{"adj": 1})
+	require.NoError(t, err)
+	assert.Equal(t, "9007199254740994", text(got["plus"]))
+}

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -91,36 +92,38 @@ func (s *Store) ImportControlDatabase(ctx context.Context, src *sql.DB, source s
 	if err != nil {
 		return 0, err
 	}
-	switch {
-	case kind == notAStore:
+	if kind == notAStore {
 		return ControlNotAStore, nil
-	case kind == mixed && !again:
-		return 0, fmt.Errorf("%w: %s holds both a solution and a control store", ErrControlMismatch, source)
-	}
-	movedTo, err := controlMovedTo(ctx, src)
-	if err != nil {
-		return 0, err
 	}
 
 	// The write lock is taken when the transaction begins (_txlock=immediate),
-	// so of two servers starting on one file, the second sees the first's copy.
+	// so of two servers starting on one file, the second sees the first's
+	// copy, and the database's mark as it left it.
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var storeID string
-	err = tx.QueryRowContext(ctx, `SELECT store_id FROM control_imports WHERE source = ?`, source).Scan(&storeID)
+	movedTo, err := controlMovedTo(ctx, src)
+	if err != nil {
+		return 0, err
+	}
+	// A file is copied from one database: the one row of control_imports.
+	var storeID, copiedFrom string
+	err = tx.QueryRowContext(ctx, `SELECT store_id, source FROM control_imports ORDER BY imported_at DESC LIMIT 1`).Scan(&storeID, &copiedFrom)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("failed reading control_imports: %w", err)
 	}
 	switch {
-	case storeID != "" && movedTo == storeID:
+	case storeID != "" && copiedFrom == source && movedTo == storeID:
 		return ControlAlreadyImported, nil
-	case movedTo != "" && !again:
+	case again:
+	case movedTo != "":
 		return 0, fmt.Errorf("%w: %s was copied into another control file", ErrControlMismatch, source)
-	case storeID != "" && !again:
-		return 0, fmt.Errorf("%w: this control file was copied from another %s", ErrControlMismatch, source)
+	case storeID != "":
+		return 0, fmt.Errorf("%w: this control file was copied from another database (%s)", ErrControlMismatch, copiedFrom)
+	case kind == mixed:
+		return 0, fmt.Errorf("%w: %s holds both a solution and a control store", ErrControlMismatch, source)
 	}
 
 	if storeID, err = newStoreID(); err != nil {
@@ -155,7 +158,10 @@ func (s *Store) ImportControlDatabase(ctx context.Context, src *sql.DB, source s
 	if err := read.Rollback(); err != nil {
 		return 0, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO control_imports (source, store_id, imported_at) VALUES (?, ?, ?)`,
+	if _, err := tx.ExecContext(ctx, `DELETE FROM control_imports`); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO control_imports (source, store_id, imported_at) VALUES (?, ?, ?)`,
 		source, storeID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		return 0, err
 	}
@@ -216,6 +222,11 @@ func controlMovedTo(ctx context.Context, src *sql.DB) (string, error) {
 	err := src.QueryRowContext(ctx, `SELECT store_id FROM control_moved_to WHERE id = 1`).Scan(&id)
 	switch {
 	case err == nil:
+		// Written by claimControl, and then written into its statements:
+		// anything else is not that mark.
+		if !storeIDFormat.MatchString(id) {
+			return "", fmt.Errorf("%w: control_moved_to holds no mark of a copy", ErrControlMismatch)
+		}
 		return id, nil
 	case errors.Is(err, sql.ErrNoRows) || missingTable(err):
 		return "", nil
@@ -263,6 +274,9 @@ func releaseControl(src *sql.DB, previous, storeID string) {
 	}
 	_, _ = src.ExecContext(ctx, stmt)
 }
+
+// storeIDFormat is the id newStoreID makes.
+var storeIDFormat = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 func newStoreID() (string, error) {
 	b := make([]byte, 16)

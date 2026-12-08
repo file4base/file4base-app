@@ -768,6 +768,16 @@ func (s *Store) ListServerMailGrants(ctx context.Context) ([]string, error) {
 func FilePath(dsn string) (path string, create bool, err error) {
 	dsn = strings.TrimSpace(dsn)
 	file, query, _ := strings.Cut(dsn, "?")
+	if strings.HasPrefix(file, "file:") {
+		// SQLite ignores the fragment of a URI.
+		file, _, _ = strings.Cut(file, "#")
+		query, _, _ = strings.Cut(query, "#")
+	}
+	if values, err := url.ParseQuery(query); err == nil && values.Has("vfs") {
+		// memdb and other file systems keep the store elsewhere than the
+		// file named.
+		return "", false, fmt.Errorf("CONTROL_DB_PATH %q: vfs is not supported for the control store", dsn)
+	}
 	rest, isURI := strings.CutPrefix(file, "file:")
 	if !isURI {
 		if file == "" || file == ":memory:" {

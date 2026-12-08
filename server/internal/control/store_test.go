@@ -186,8 +186,13 @@ func TestNewStore_ControlFileIsPrivateWhateverItsSpelling(t *testing.T) {
 		assert.Equal(t, c.file, file, c.dsn)
 		assert.Equal(t, c.create, create, c.dsn)
 	}
-	_, _, err := FilePath("file://elsewhere/data/control.db")
-	assert.Error(t, err)
+	for _, refused := range []string{"file://elsewhere/data/control.db", "file:/data/control.db?vfs=memdb", "control.db?vfs=memdb"} {
+		_, _, err := FilePath(refused)
+		assert.Error(t, err, refused)
+	}
+	file, _, err := FilePath("file:/data/control.db#part")
+	require.NoError(t, err)
+	assert.Equal(t, "/data/control.db", file)
 
 	// A URI that does not create the file does not make one.
 	missing := filepath.Join(dir, "missing.db")

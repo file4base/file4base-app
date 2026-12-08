@@ -420,7 +420,7 @@ func (a *autoEnter) newChange(mode autoMode, record, current map[string]interfac
 		switch {
 		case current == nil && isEmptyValue(value):
 			continue // an empty value given to a new record is no value
-		case current != nil && a.same(a.baseOf(key), value, current[key]):
+		case current != nil && a.same(a.baseOf(key), value, exactValue(current, key)):
 			continue // a value sent back as it is changes nothing
 		}
 		c.given[a.baseOf(key)] = true
@@ -456,7 +456,7 @@ func (a *autoEnter) checkProhibited(ctx context.Context, c *change) error {
 			if isEmptyValue(value) {
 				continue
 			}
-		} else if a.same(field, value, c.current[key]) {
+		} else if a.same(field, value, exactValue(c.current, key)) {
 			continue
 		}
 		return fmt.Errorf("%w: the options of %s.%s prohibit modifying its value during data entry",
@@ -749,16 +749,20 @@ func (a *autoEnter) nearest(ctx context.Context, f *autoField, row map[string]in
 		return nil, false, nil // another criterion relates nothing
 	}
 	match := dialect.QuoteIdentifier(terms[0].TargetColumn)
-	q := fmt.Sprintf("SELECT %s FROM %s WHERE %s AND %s %s %s AND %s ORDER BY %s %s LIMIT 1",
-		columnSQL(dialect, o.LookedUpField), dialect.QuoteIdentifier(target), notEmpty(dialect, match),
+	q := fmt.Sprintf("SELECT %s, %s FROM %s WHERE %s AND %s %s %s AND %s ORDER BY %s %s LIMIT 1",
+		dialect.QuoteIdentifier("id"), columnSQL(dialect, o.LookedUpField), dialect.QuoteIdentifier(target), notEmpty(dialect, match),
 		match, op, dialect.Placeholder(1), others, match, order)
 	rows, err := a.s.driver.DB().QueryContext(ctx, q, append([]interface{}{key}, args...)...)
 	if err != nil {
 		return nil, false, err
 	}
 	defer rows.Close()
-	found, err := rowsToMaps(rows, types.pick([]string{o.LookedUpField}))
+	found, err := rowsToMaps(rows, types.pick([]string{"id", o.LookedUpField}))
 	if err != nil || len(found) == 0 {
+		return nil, false, err
+	}
+	// The number copied is the exact one SQLite keeps beside its double.
+	if _, err := attachExactInputs(ctx, a.s.driver.DB(), dialect, target, found[:1]); err != nil {
 		return nil, false, err
 	}
 	return typedValue(target, types, found[0], o.LookedUpField, nil), true, nil

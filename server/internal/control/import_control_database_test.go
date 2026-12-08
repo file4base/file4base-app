@@ -199,3 +199,83 @@ func mustHaveTable(t *testing.T, ctx context.Context, s *Store, table string) bo
 	require.NoError(t, err)
 	return has
 }
+
+// A file copied from one engine's database is not taken as the copy of
+// another's: a file is copied from one database.
+func TestImportControlDatabase_OneSourcePerFile(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	onPostgres, _ := controlDatabase023(t, ctx, filepath.Join(dir, "pg.db"))
+	onMariaDB, _ := controlDatabase023(t, ctx, filepath.Join(dir, "maria.db"))
+
+	file, err := NewStore(filepath.Join(dir, "control.db"))
+	require.NoError(t, err)
+	defer file.Close()
+	_, err = file.ImportControlDatabase(ctx, onPostgres.db, "postgres:file4base_control", false)
+	require.NoError(t, err)
+	_, err = file.ImportControlDatabase(ctx, onMariaDB.db, "mariadb:file4base_control", false)
+	require.ErrorIs(t, err, ErrControlMismatch)
+	done, err := file.ImportControlDatabase(ctx, onMariaDB.db, "mariadb:file4base_control", true)
+	require.NoError(t, err)
+	assert.Equal(t, ControlImported, done)
+	_, err = file.ImportControlDatabase(ctx, onPostgres.db, "postgres:file4base_control", false)
+	assert.ErrorIs(t, err, ErrControlMismatch, "the file is MariaDB's copy now")
+}
+
+// Once copied with the switch, a database holding both a solution and a
+// control store starts without it.
+func TestImportControlDatabase_MixedStartsOnceCopied(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	both, _ := controlDatabase023(t, ctx, filepath.Join(dir, "both.db"))
+	_, err := both.db.ExecContext(ctx, `CREATE TABLE sys_tables (id TEXT PRIMARY KEY)`)
+	require.NoError(t, err)
+	file, err := NewStore(filepath.Join(dir, "control.db"))
+	require.NoError(t, err)
+	defer file.Close()
+	_, err = file.ImportControlDatabase(ctx, both.db, controlSource, true)
+	require.NoError(t, err)
+	done, err := file.ImportControlDatabase(ctx, both.db, controlSource, false)
+	require.NoError(t, err)
+	assert.Equal(t, ControlAlreadyImported, done)
+}
+
+// A mark the copy did not write is not written into a statement.
+func TestImportControlDatabase_RefusesAForeignMark(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	newer, _ := controlDatabase023(t, ctx, filepath.Join(dir, "newer.db"))
+	_, err := newer.db.ExecContext(ctx, `CREATE TABLE control_moved_to (id INTEGER PRIMARY KEY, store_id TEXT, moved_at TEXT)`)
+	require.NoError(t, err)
+	_, err = newer.db.ExecContext(ctx, `INSERT INTO control_moved_to VALUES (1, 'x'' OR ''1''=''1', '')`)
+	require.NoError(t, err)
+	file, err := NewStore(filepath.Join(dir, "control.db"))
+	require.NoError(t, err)
+	defer file.Close()
+	_, err = file.ImportControlDatabase(ctx, newer.db, controlSource, true)
+	assert.ErrorIs(t, err, ErrControlMismatch)
+}
+
+// Host events copied from 0.23.0 keep their place among the newest, though
+// their ids lie below the next one SQLite gives.
+func TestRecordHostEvent_KeepsCopiedEvents(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewStore(filepath.Join(t.TempDir(), "control.db"))
+	require.NoError(t, err)
+	defer s.Close()
+	for _, stmt := range []string{
+		`INSERT INTO host_events (id, at, action, account_id, account_name, details) VALUES (250, 'x', 'a', 'i', 'n', '')`,
+		`DELETE FROM host_events`,
+		`INSERT INTO host_events (id, at, action, account_id, account_name, details) VALUES (1, 'x', 'a', 'i', 'n', ''), (2, 'x', 'a', 'i', 'n', '')`,
+	} {
+		_, err := s.db.ExecContext(ctx, stmt)
+		require.NoError(t, err, stmt)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, recordHostEvent(ctx, tx, "reset-password", &ServerAccount{ID: "i", Name: "n"}, nil))
+	require.NoError(t, tx.Commit())
+	events, err := s.ListHostEvents(ctx)
+	require.NoError(t, err)
+	assert.Len(t, events, 3)
+}
