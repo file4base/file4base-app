@@ -441,7 +441,7 @@
         <svg viewBox="0 0 24 24"><path d="M4 4h16v16H4V4zm2 2v12h12V6H6zm2 2h8v2H8V8zm0 4h8v2H8v-2zm0 4h5v2H8v-2z"/></svg>
       </div>
       <span class="brand-title">File4Base</span>
-      <span class="version-pill">v0.23.0</span>
+      <span class="version-pill">v0.24.0</span>
     </a>
 
     <div class="nav-actions">
@@ -537,7 +537,7 @@
       <section id="overview">
         <h1>File4Base Documentation</h1>
         <p class="lead-text">
-          File4Base (<strong>v0.23.0</strong>) is a modern, open-source rapid application database platform. Built with Go (Clean Architecture, multi-engine DBAL, REST API v1) on the backend and Flutter (macOS, Windows, Linux Desktop &amp; File4Base Web Client) on the frontend.
+          File4Base (<strong>v0.24.0</strong>) is a modern, open-source rapid application database platform. Built with Go (Clean Architecture, multi-engine DBAL, REST API v1) on the backend and Flutter (macOS, Windows, Linux Desktop &amp; File4Base Web Client) on the frontend.
         </p>
 
         <div class="grid-2">
@@ -730,7 +730,7 @@ Upper ( Trim ( first_name &amp; " " &amp; last_name ) )</code></pre>
 
       <!-- Security & User Accounts -->
       <section id="security-users">
-        <h2>🛡️ Security, RBAC &amp; Multi-Factor Authentication (v0.23.0)</h2>
+        <h2>🛡️ Security, RBAC &amp; Multi-Factor Authentication (v0.24.0)</h2>
         <p>Security is strictly catalog-isolated and hardened across transport and authentication layers:</p>
         <ul>
           <li><strong>Per-Database Accounts &amp; Roles</strong>: Accounts belong exclusively to their database (<code>owner</code>, <code>admin</code>, <code>user</code>) with bcrypt password hashing and brute-force rate limiting on sign-in and database drop operations.</li>
@@ -783,13 +783,13 @@ Upper ( Trim ( first_name &amp; " " &amp; last_name ) )</code></pre>
           <tbody>
             <tr>
               <td><code>file4base-api</code></td>
-              <td><code>cloudresources/file4base-api:0.23.0</code></td>
+              <td><code>cloudresources/file4base-api:0.24.0</code></td>
               <td><code>8080:8080</code></td>
               <td>Go REST API v1, DBAL &amp; Server Tools Backend</td>
             </tr>
             <tr>
               <td><code>file4base-web</code></td>
-              <td><code>cloudresources/file4base-web:0.23.0</code></td>
+              <td><code>cloudresources/file4base-web:0.24.0</code></td>
               <td><code>3000:80</code></td>
               <td>Nginx Web Client &amp; API/Swagger Reverse Proxy</td>
             </tr>
@@ -895,6 +895,20 @@ Upper ( Trim ( first_name &amp; " " &amp; last_name ) )</code></pre>
       <section id="changelog">
         <h2>📋 Latest Releases &amp; Changelog</h2>
         <!-- AUTO-CHANGELOG:START -->
+        <div style="border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin-bottom: 14px; background: var(--bg);">
+          <h3 style="margin-top: 0;">Release <code>v0.24.0</code> <span style="color: var(--text-muted); font-weight: 400; font-size: 0.9rem;">(2026-12-08)</span></h3>
+          <p style="margin: 10px 0 4px; font-weight: 600; color: var(--text-main);">Added</p>
+          <ul>
+            <li><strong>User &amp; Operations Manual with screenshots and basic-usage video (<code>docs/manual-file4base-0.24.0.md</code>).</strong> Added an illustrated guide covering first-time <code>/admin/</code> server bootstrap, creating standard server accounts with per-solution grants, creating a solution, and first + subsequent daily sessions in the File4Base Web Client (Browse Form/List/Table views, creating/editing records, Find Mode, sorting), accompanied by <code>docs/images/manual-0.24.0/*.png</code> and <code>docs/images/manual-0.24.0/file4base-0.24.0-basic-usage.mp4</code>.</li>
+            <li><strong>FileMaker Data API record reads (<code>GET .../records</code> and <code>GET .../records/{recordId}</code>), portals, UCA sorting, summaries, and signed container streaming (#208, phase P4).</strong> Implemented <code>GET /fmi/data/{version}/databases/{database}/layouts/{layout}/records</code> and <code>.../records/{recordId}</code> with exact FileMaker Server 26 envelope, field ordering, <code>dateformats</code> (<code>0</code>/<code>1</code>/<code>2</code>), <code>layout.response</code>, repeating field keys (<code>Field(n)</code>), field-level <code>&lt;No Access&gt;</code> masking, outside-portal related lookups with FileMaker UCA relationship sorting, FileMaker UCA sorting (<code>sort</code>, related fields, value-list orders, 30-script collation parity), computed layout calculations (<code>evalFn</code>, <code>skip_if_empty</code> matching <code>&lt;AutoEnter alwaysEvaluate="False"&gt;</code>, sub-second timestamp fidelity, scientific <code>1.0E+18</code> calculation numbers) and summary fields (<code>summary_spec</code> from XML design migration), <code>portalData</code> / <code>portalDataInfo</code> (<code>portal</code>, <code>_offset.*</code>, <code>_limit.*</code>, portal filters, portal sorts, repeating fields), and HMAC-signed <code>/Streaming/MainDB/...</code> container streaming URLs with <code>X-FMS-Session-Key</code> 302 cookie challenge (<code>session/login_variants</code>, <code>records/range_paging</code>, <code>records/portals</code>, <code>records/range_sort</code>, and <code>records/value_contract</code> now pass across <code>v1</code>, <code>v2</code>, and <code>vLatest</code> on PostgreSQL and MariaDB). Also extended <code>.fmp12</code> native migration to extract repeating values (<code>rawKey[0]&amp;0x80==0</code>), retain numeric <code>sourcetext</code>, and migrate persisted HBAM7 initial globals (<code>section == 8</code>).</li>
+            <li><strong>FileMaker privilege-set migration (<code>privilege_sets.md</code> P2) and Data API layout <code>valueLists</code> metadata (#208, #213, #233).</strong> Solution bundles (<code>SolutionBundle.PrivilegeSets</code>, <code>BundleAccount.PrivilegeSetID</code>) now export and import <code>sys_privilege_sets</code> and their table, field, layout, value list, and script overrides (suffixing colliding custom set names as <code>&lt;Name&gt; (migrated)</code> without overwriting existing sets). The FileMaker XML converter migrates <code>&lt;PrivilegeSetsCatalog&gt;</code> and <code>&lt;ExtendedPrivilegesCatalog&gt;</code> into per-set capabilities (keeping <code>fmrest</code> isolated per set without role spillover), table record rules (importing <code>limited</code> calc-based record access fail-safe as <code>no</code> with preserved formulas and a manual-action item), field access rules (<code>no_access</code>, <code>view_only</code>), and layout/value-list/script overrides, while <code>GET /fmi/data/{version}/databases/{db}/layouts/{layout}</code> now serves <code>valueLists</code> (<code>customList</code>, <code>byField</code>, and related-only value lists with <code>?recordId=</code>, sorted with <code>calc.CompareText</code>) and <code>hiddenLayouts</code> uses <code>LayoutAccess</code> (<code>metadata/layout_metadata@v1/@v2/@vLatest</code> now pass in full).</li>
+            <li><strong>Server administration console sections at <code>/admin/</code> (#200).</strong> Expanded the embedded server console from account management alone into the full 7-section console: <strong>Dashboard</strong> (sessions by client type, hosted solutions, engine pool metrics, TLS expiry, latest backup, and API traffic), <strong>Solutions</strong> (hosted solutions split-view with catalog inspection, optimization, on-demand backups, solution deletion, and connected clients with session disconnect), <strong>Backups</strong> (schedules CRUD, cron presets, run history, immediate runs, and snapshot list/create/download/restore/delete), <strong>Configuration</strong> (General runtime, TLS/Local CA, Send Mail SMTP profiles/allowances, and Notifications), <strong>Access paths</strong> (REST API, Web Client, Data API aliases, and OData status), <strong>Administration</strong> (Server accounts and Access overview tabs), and <strong>Logs &amp; audit</strong> (searchable/filterable audit trail with CSV/JSON download and API log viewer). Added <code>GET /api/v1/server/solutions</code>, <code>DELETE /api/v1/server/solutions/{database}</code>, <code>GET /api/v1/server/settings</code>, optional <code>?database=</code> filtering on <code>GET /api/v1/server/backups</code>, and console administrator access to <code>/api/v1/server/backups*</code> and <code>/api/v1/server/maintenance*</code> (<code>docs/api/API_REFERENCE.md</code>).</li>
+          </ul>
+          <p style="margin: 10px 0 4px; font-weight: 600; color: var(--text-main);">Fixed</p>
+          <ul>
+            <li><strong>Server-wide database connection budget and <code>max_connections=300</code> stack defaults (#291).</strong> <code>dbal.MultiDatabaseManager</code> now coordinates all per-solution SQL connection pools (and pinned transactions) under a shared server-wide open-connection cap derived automatically from PostgreSQL <code>max_connections</code> or MariaDB <code>@@max_connections</code> (or overridden via <code>FILE4BASE_DB_MAX_OPEN_CONNS</code> and <code>FILE4BASE_DB_MAX_OPEN_PER_DB</code>), reduces per-solution idle connections automatically when many solutions are active, evicts idle connections from least-recently-used solutions when slots fill, avoids tearing down cached pools under transient saturation, and maps engine/budget saturation (<code>ErrTooManyConnections</code> / <code>IsTooManyConnections</code>) to HTTP <code>503 Service Unavailable</code> with a <code>Retry-After</code> header. Shipped <code>deploy/postgres/compose.yml</code> (<code>POSTGRES_MAX_CONNECTIONS=300</code>) and <code>deploy/mariadb/compose.yml</code> (<code>MARIADB_MAX_CONNECTIONS=300</code>) raise default engine capacity and document PgBouncer transaction-pooling setup in <code>README.md</code>.</li>
+          </ul>
+        </div>
         <div style="border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin-bottom: 14px; background: var(--bg);">
           <h3 style="margin-top: 0;">Release <code>v0.23.0</code> <span style="color: var(--text-muted); font-weight: 400; font-size: 0.9rem;">(2026-12-07)</span></h3>
           <p style="margin: 10px 0 4px; font-weight: 600; color: var(--text-main);">Changed</p>
@@ -1056,20 +1070,6 @@ Upper ( Trim ( first_name &amp; " " &amp; last_name ) )</code></pre>
             <li><strong>An imported container value is the file that went in.</strong> <code>ImportRecords</code> stored the base64 <em>text</em> of a container cell instead of the bytes it encodes, so reading the record back encoded it a second time and an imported image or document came out doubly encoded and no longer itself. The import now decodes the cell, as every other write path already did; the manual CSV/XLSX import of a container column is fixed by the same change. Found while proving that a container crosses a transfer unchanged (#96).</li>
           </ul>
         </div>
-        <div style="border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin-bottom: 14px; background: var(--bg);">
-          <h3 style="margin-top: 0;">Release <code>v0.19.4</code> <span style="color: var(--text-muted); font-weight: 400; font-size: 0.9rem;">(2026-11-10)</span></h3>
-          <p style="margin: 10px 0 4px; font-weight: 600; color: var(--text-main);">Fixed</p>
-          <ul>
-            <li><strong>"Check for Updates..." opens its dialog.</strong> The Help menu item read the installed version from the platform package plugin and opened the dialog afterwards, which left it opening nothing on two counts: the item that asked for it is a menu entry, so the tap closes the menu and unmounts the context the dialog was asked of, and a platform that answers the package query slowly — or never — held the dialog back indefinitely. The dialog now opens immediately with the version the app was built with, which the release script keeps in step with the root <code>VERSION</code> file and the About dialog already shows.</li>
-            <li><strong>A report asks the server for its figures once.</strong> Switching to the Report view re-reads the records, because the first read may have been a single page while a report totals the whole found set, and reading records asks for the report figures — so every report issued its one-request-per-break-level summary twice. The figures depend on the table, the summary fields, the break levels and the found set rather than on the rows, so a load that would ask the identical question is now skipped; a failed load is not remembered as asked, so Retry still reaches the server.</li>
-            <li><strong>A failed migration into an existing database leaves nothing behind (#97).</strong> Apply imports the converted design first and the records second; on a data failure only a <em>newly created</em> target database was dropped, so merging into the active database committed the imported tables, layouts, scripts and accounts although the migration contract promises full rollback — and a retry then built on that half-applied design. A merge now records the current design before the first write (<code>schema.Service.SnapshotDesign</code>) and, on any later failure, deletes every object the migration added and re-imports the recorded design (<code>RestoreDesign</code>), so a definition the merge changed is the one it was. A design that cannot be recorded stops the migration before it starts, and a restore that is itself incomplete is said out loud in the problem report instead of being passed off as a clean rollback.</li>
-            <li><strong>A French Database Design Report converts like an English one (#100, #103).</strong> The HTML reader matched the English labels <code>Table Name:</code>, <code>Script Name</code> and <code>Script Steps</code>, and both readers classified script steps by their English names, so a real French report of a working solution passed preflight with <strong>zero tables, fields, occurrences, relationships and scripts</strong> — leaving layouts bound to occurrences that were never imported — and every French step name arrived as a disabled comment. The readers now key off what every language shares (the report's anchors, the shape of its tables, the XML element names) and translate only the words that decide something, from a table of names with one possible meaning (<code>server/internal/migration/locales.go</code>). Supported report languages are <strong>English and French</strong>, stated in <code>migration.SupportedDDRLocales</code> and in the spec. A step name no supported locale carries stays quarantined with its own name, its instruction id and a report entry; an unrecognized field type is reported rather than quietly becoming TEXT; and an HTML report that converts to no table, or to tables with no field, is <strong>refused</strong> naming the languages that are read.</li>
-            <li><strong>A UTF-16 design report is read as the document it is (#99).</strong> FileMaker Pro on Windows writes its XML Database Design Report as UTF-16 with a byte order mark; the migration dialog decoded every picked file with <code>utf8.decode(..., allowMalformed: true)</code>, which turned a perfectly good export into replacement characters with the file's NUL bytes between them — rejected by the server as invalid FileMaker XML, and large enough to overrun the request limit. Design files and FMPXMLRESULT attachments now go through one decoder (<code>core/utils/xml_encoding.dart</code>) that honors the byte order mark (UTF-8, UTF-16LE, UTF-16BE), recognizes markless UTF-16 by its NUL bytes, falls back to the XML declaration's <code>encoding</code> for Latin-1/Windows-1252, keeps characters outside the basic plane, and <strong>refuses</strong> UTF-32 or undecodable bytes with a message saying to re-save as UTF-8 or UTF-16 rather than submitting mangled text.</li>
-            <li><strong>Native DDR table occurrences and relationships are read (#101).</strong> A real <code>&lt;FMPReport&gt;</code> writes its graph as <code>RelationshipGraph/TableList/Table</code> and <code>RelationshipList/Relationship</code>, with the two sides as <code>&lt;LeftTable&gt;</code> / <code>&lt;RightTable&gt;</code> elements and the join in a <code>&lt;JoinPredicateList&gt;</code> whose predicates are not direct children. The converter looked only for <code>TableOccurrence</code> nodes and a direct <code>JoinPredicate</code>, so every such relationship was rejected as unresolvable and the source aliases were replaced by invented default occurrences. The graph's <code>&lt;Table&gt;</code> elements are now the solution's occurrences, aliases intact, no default occurrence is invented for a base table the graph already places, per-side <code>cascadeCreate</code> / <code>cascadeDelete</code> are honored, and a multi-predicate join migrates its first predicate and reports the rest instead of dropping them in silence.</li>
-            <li><strong>A field's nested Storage, Validation and AutoEnter options are read (#102).</strong> The converter checked <code>global</code> and <code>maxRepetition</code> on the <code>&lt;Field&gt;</code> element, while a native DDR keeps them under <code>&lt;Storage&gt;</code>, and never read <code>&lt;Validation&gt;</code> or <code>&lt;AutoEnter&gt;</code> at all — so a not-empty, unique field arrived accepting blanks and duplicates, an auto-enter constant vanished, and a global or repeating field was reported as preserved with no warning. Not-empty (which also makes the column non-nullable), unique, member-of-existing, maximum length, range and strict data type now become File4Base validation rules; an auto-enter constant becomes the field's default value; and validation by formula or value list, auto-entered serials, lookups, creation and modification stamps are each reported with their source field and what to do instead.</li>
-            <li><strong>No HTML DDR script step is deleted any more (#104).</strong> The HTML reader had no branch for an unsupported step, so <code>Send Mail</code> in the middle of a script simply disappeared and the script was reported as preserved with nothing unsupported — leaving a script that looked complete and enabled. Unsupported steps now become disabled <code>Comment</code> steps keeping the original DDR line and the step name, exactly as the XML route has always done, and each is reported under <code>unsupported</code> with a <code>manual_action_required</code> entry naming the script, the step and its position.</li>
-          </ul>
-        </div>
         <p>View the full history in <a href="https://github.com/file4base/file4base-app/blob/main/CHANGELOG.md" target="_blank" rel="noopener"><code>CHANGELOG.md</code></a>.</p>
         <!-- AUTO-CHANGELOG:END -->
       </section>
@@ -1099,7 +1099,7 @@ Upper ( Trim ( first_name &amp; " " &amp; last_name ) )</code></pre>
             <strong>Include Environment Details</strong>:
             Always state:
             <ul>
-              <li><strong>File4Base Version</strong>: (e.g. <code>v0.23.0</code>)</li>
+              <li><strong>File4Base Version</strong>: (e.g. <code>v0.24.0</code>)</li>
               <li><strong>Operating System</strong>: macOS (Apple Silicon / Intel), Windows 11, Ubuntu 24.04, or Web Browser (Chrome/Firefox/Safari).</li>
               <li><strong>Database Engine</strong>: PostgreSQL 16 or MariaDB 11.</li>
             </ul>
@@ -1125,7 +1125,7 @@ Upper ( Trim ( first_name &amp; " " &amp; last_name ) )</code></pre>
 
   <!-- Footer -->
   <footer class="site-footer">
-    <p>© 2024-2026 File4Base Project · Version v0.23.0 · Licensed under GNU General Public License v3.0 (GPL-3.0) · Built with Go &amp; Flutter</p>
+    <p>© 2024-2026 File4Base Project · Version v0.24.0 · Licensed under GNU General Public License v3.0 (GPL-3.0) · Built with Go &amp; Flutter</p>
     <p>File4Base is an independent project. References to Claris products do not imply affiliation, sponsorship or endorsement. Claris, FileMaker and FileMaker WebDirect are trademarks of Claris International Inc.</p>
     <p><a href="https://github.com/file4base/file4base-app/blob/main/docs/LEGAL.md">Licensing and reference-material guidance</a></p>
   </footer>
