@@ -12,6 +12,8 @@ import (
 	"github.com/file4base/file4base-app/server/internal/containermeta"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/repetition"
+	"github.com/file4base/file4base-app/server/internal/sourcetext"
+	"github.com/shopspring/decimal"
 )
 
 // Containers in calculations.
@@ -115,6 +117,14 @@ func typedValue(table string, fields fieldSet, record map[string]interface{}, ke
 			return typedValue(table, fields, record, ref.Field, describe)
 		}
 		return calc.Container{Table: ref.Table, Record: ref.Record, Field: ref.Field, Database: ref.Database, Describe: describe}
+	case dbal.FieldTypeNumber:
+		if texts, ok := record[sourcetext.Key].(map[string]string); ok {
+			if raw := strings.TrimSpace(texts[key]); raw != "" {
+				if _, err := decimal.NewFromString(raw); err == nil {
+					return calc.Typed(calc.ResultNumber, raw)
+				}
+			}
+		}
 	}
 	return calc.Typed(resultTypeOf(fields.typeOf(key)), record[key])
 }

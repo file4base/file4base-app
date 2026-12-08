@@ -26,7 +26,8 @@ type calculation struct {
 	unstored bool
 	// occurrence is the table occurrence the formula is evaluated from, which
 	// decides the records its Occurrence::Field references reach.
-	occurrence string
+	occurrence  string
+	skipIfEmpty bool
 	// reps is the number of repetitions of a repeating calculation: the
 	// formula is computed once for each.
 	reps int
@@ -71,6 +72,10 @@ func (c calculation) evaluate(record map[string]interface{}) (map[string]interfa
 func (c calculation) evaluateIn(env calc.Context) (map[string]interface{}, error) {
 	answers := make(map[string]interface{}, max(c.reps, 1))
 	for rep := 1; rep <= max(c.reps, 1); rep++ {
+		if c.skipIfEmpty && calc.AllReferencedEmpty(c.expr, env, rep) {
+			answers[repetition.Key(c.field, rep)] = nil
+			continue
+		}
 		answer, err := calc.EvaluateRepetition(c.expr, env, c.result, rep)
 		if err != nil {
 			return nil, err
@@ -119,6 +124,9 @@ type StoredCalculation struct {
 	// Context is the table occurrence the formula is evaluated from. Empty
 	// means the occurrence named like the table, or its first one.
 	Context string `json:"context,omitempty"`
+	// SkipIfEmpty matches FileMaker's "Do not evaluate if all referenced fields
+	// are empty" (<AutoEnter alwaysEvaluate="False">).
+	SkipIfEmpty bool `json:"skip_if_empty,omitempty"`
 }
 
 // IsStored reports whether the result is stored with the record.
@@ -186,7 +194,7 @@ func (s *Service) tableCalculations(ctx context.Context, tableName string) ([]ca
 			continue
 		}
 		c := calculation{field: name, expr: expr, result: calc.ParseResultType(stored.ResultType),
-			types: types, unstored: !stored.IsStored(), occurrence: stored.Context, reps: types.maxRepetitions(name),
+			types: types, unstored: !stored.IsStored(), occurrence: stored.Context, skipIfEmpty: stored.SkipIfEmpty, reps: types.maxRepetitions(name),
 			table: tableName, describe: s.describeContainer(ctx)}
 		// Read when asked, so Evaluate can ask too.
 		c.identify = func(record map[string]interface{}) (*Identity, error) { return s.identityOf(ctx, tableName, record) }

@@ -556,6 +556,11 @@ func AnalyzeAndConvert(req MigrationRequest) (*ConvertedSolution, error) {
 		fieldRenames := newFieldNameMap()
 		fieldNamesByTable[sqlName] = fieldRenames
 		fieldRenames.claim("id", "id", false)
+		type summaryNode struct {
+			colIdx int
+			fn     *xmlNode
+		}
+		var summaries []summaryNode
 		for _, fn := range fieldNodes {
 			fRawName := firstAttr(fn, "name", "display_name", "Name")
 			if fRawName == "" {
@@ -604,6 +609,9 @@ func AnalyzeAndConvert(req MigrationRequest) (*ConvertedSolution, error) {
 				fieldRenames.claimID(sourceID, colName)
 			}
 			bTable.Columns = append(bTable.Columns, col)
+			if strings.HasPrefix(col.SourceType, "summary/") {
+				summaries = append(summaries, summaryNode{colIdx: len(bTable.Columns) - 1, fn: fn})
+			}
 			// What the source called the field is the authoritative name: a
 			// formula written against this design used it. The imported name
 			// is added only where no source field already claims it, so a
@@ -636,6 +644,13 @@ func AnalyzeAndConvert(req MigrationRequest) (*ConvertedSolution, error) {
 				}
 			}
 			report.Counts.Fields++
+		}
+		for _, sm := range summaries {
+			if spec := extractSummarySpec(sm.fn, fieldRenames); spec != nil {
+				if encoded, err := spec.Encode(); err == nil {
+					bTable.Columns[sm.colIdx].CalculationFormula = &encoded
+				}
+			}
 		}
 
 		bundle.Tables = append(bundle.Tables, bTable)
@@ -1181,6 +1196,17 @@ func convertFieldNode(tableSQL, rawFieldName, colName string, fn *xmlNode) (sche
 			if calcContext != "" {
 				spec["context"] = calcContext
 			}
+			if autoEnterNode != nil {
+				alwaysEval := firstAttr(autoEnterNode, "alwaysEvaluate")
+				if alwaysEval == "" {
+					if calcAE := findFirstChild(autoEnterNode, "Calculated", "Calculation"); calcAE != nil {
+						alwaysEval = firstAttr(calcAE, "alwaysEvaluate")
+					}
+				}
+				if strings.EqualFold(alwaysEval, "false") {
+					spec["skip_if_empty"] = true
+				}
+			}
 			payload, _ := json.Marshal(spec)
 			s := string(payload)
 			col.FieldType = "CALCULATION"
@@ -1259,6 +1285,68 @@ func convertFieldNode(tableSQL, rawFieldName, colName string, fn *xmlNode) (sche
 		Detail:     fmt.Sprintf("Field mapped as %s", col.FieldType),
 	})
 	return col, items
+}
+
+func extractSummarySpec(fn *xmlNode, fieldRenames *fieldNameMap) *data.SummarySpec {
+	if fn == nil || fieldRenames == nil {
+		return nil
+	}
+	si := findFirstChild(fn, "SummaryInfo", "summary_info")
+	if si == nil {
+		return nil
+	}
+	op := strings.ToLower(strings.TrimSpace(firstAttr(si, "operation", "type", "summary_type")))
+	var kind data.SummaryType
+	switch op {
+	case "total", "sum":
+		kind = data.SummaryTotal
+	case "average", "avg":
+		kind = data.SummaryAverage
+	case "count":
+		kind = data.SummaryCount
+	case "minimum", "min":
+		kind = data.SummaryMinimum
+	case "maximum", "max":
+		kind = data.SummaryMaximum
+	case "stddev", "stddevp", "standard_deviation":
+		kind = data.SummaryStandardDeviation
+	case "fraction", "fractionoftotal", "fraction_of_total":
+		kind = data.SummaryFractionOfTotal
+	default:
+		return nil
+	}
+	sf := findFirstChild(si, "SummaryField", "summary_field")
+	if sf == nil {
+		return nil
+	}
+	var targetName, targetID string
+	if fr := findFirstChild(sf, "FieldReference", "Field", "field"); fr != nil {
+		targetName = strings.TrimSpace(firstAttr(fr, "name", "Name"))
+		targetID = strings.TrimSpace(firstAttr(fr, "id", "ID"))
+	} else {
+		targetName = strings.TrimSpace(firstAttr(sf, "name", "field"))
+	}
+	var resolved string
+	if targetID != "" {
+		if r, ok := fieldRenames.resolveID(targetID); ok {
+			resolved = r
+		}
+	}
+	if resolved == "" && targetName != "" {
+		if r, ok := fieldRenames.resolve(targetName); ok {
+			resolved = r
+		} else {
+			resolved = sanitizeIdentifier(targetName)
+		}
+	}
+	if resolved == "" {
+		return nil
+	}
+	return &data.SummarySpec{
+		Type:    kind,
+		Field:   resolved,
+		Running: parseBoolAttr(si, "running", "runningTotal"),
+	}
 }
 
 // nestedOption reads a DDR field option, which FileMaker writes either as an

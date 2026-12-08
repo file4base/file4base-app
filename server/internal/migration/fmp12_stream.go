@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/file4base/file4base-app/server/internal/containermeta"
 	"github.com/file4base/file4base-app/server/internal/data"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/repetition"
@@ -352,6 +353,8 @@ func readHBAM7RecordsWith(source []byte, tables map[int]string, fields map[int]m
 		stats.ReconstructedByTbl = map[string]int{}
 	}
 	rows := map[int]map[string]bool{}
+	globalTables := map[int]bool{}
+	const globalRowToken = "\x00global"
 	issues := map[string]int{}
 	catalogCollector := newHBAM7CatalogCollector()
 	err := walkHBAM7(source, func(c hbamChunk) error {
@@ -359,20 +362,42 @@ func readHBAM7RecordsWith(source []byte, tables map[int]string, fields map[int]m
 		if containerStore.observeSection31(c) {
 			return nil
 		}
-		if len(c.path) < 3 {
+		if len(c.path) < 2 {
 			return nil
 		}
 		table, section := hbamPathInt(c.path[0]), hbamPathInt(c.path[1])
-		// Record tokens are opaque: three-byte tokens can share their final
-		// two bytes. Reducing them to path integers silently merges records.
-		row := string(c.path[2])
-		if tables[table] == "" || section != 5 || len(row) == 0 {
+		if tables[table] == "" {
 			return nil
 		}
-		if rows[table] == nil {
-			rows[table] = map[string]bool{}
+		var row string
+		switch section {
+		case 5:
+			if len(c.path) < 3 {
+				return nil
+			}
+			// Record tokens are opaque: three-byte tokens can share their final
+			// two bytes. Reducing them to path integers silently merges records.
+			row = string(c.path[2])
+			if len(row) == 0 {
+				return nil
+			}
+			if rows[table] == nil {
+				rows[table] = map[string]bool{}
+			}
+			rows[table][row] = true
+		case 8:
+			// Global field initial values persist at [table].[8] (+ optional
+			// [fid]/[forkTag]), with no record token segment. Normalize the path
+			// to include globalRowToken so field/container decoding is shared.
+			row = globalRowToken
+			globalTables[table] = true
+			shifted := make([][]byte, 0, len(c.path)+1)
+			shifted = append(shifted, c.path[0], c.path[1], []byte(globalRowToken))
+			shifted = append(shifted, c.path[2:]...)
+			c.path = shifted
+		default:
+			return nil
 		}
-		rows[table][row] = true
 
 		// Container cells live at depth 4 ([table].[5].[row].[fid]) or depth 5
 		// ([table].[5].[row].[fid].[forkTag]) and legitimately use long keys
@@ -411,15 +436,17 @@ func readHBAM7RecordsWith(source []byte, tables map[int]string, fields map[int]m
 		} else if len(c.path) != 3 {
 			return nil
 		}
-		// A two-byte key is either a field id from 128 up or a (field,
-		// repetition) pair: the first byte is 0x80|field and the second the
-		// repetition. FileMaker writes both the same way, so field 1
-		// repetition 2 and field 386 share the bytes 81 02. A field that
-		// declares that repetition takes the cell; otherwise a field with the
-		// whole id does, and a pair whose field is not known to repeat still
-		// reads as its repetition (joined later), as before.
+		// FileMaker writes a two-byte key for (field, repetition): for field
+		// IDs < 128 the first byte is the raw field ID and the second is the
+		// 1-based repetition; for synthetic/extended keys with high bit set,
+		// the first byte is 0x80|field.
 		repetition := 1
-		if len(rawKey) == 2 && rawKey[0]&0x80 != 0 {
+		if len(rawKey) == 2 && rawKey[0]&0x80 == 0 {
+			candidate, rep := int(rawKey[0]), int(rawKey[1])
+			if _, ok := fields[table][candidate]; ok && rep >= 1 {
+				fid, repetition = candidate, rep
+			}
+		} else if len(rawKey) == 2 && rawKey[0]&0x80 != 0 {
 			candidate, rep := int(rawKey[0]&0x7f), int(rawKey[1])
 			_, direct := fields[table][fid]
 			if meta, ok := fields[table][candidate]; ok && rep >= 1 && (!direct || (rep >= 2 && meta.Repetitions >= rep)) {
@@ -608,10 +635,9 @@ func readHBAM7RecordsWith(source []byte, tables map[int]string, fields map[int]m
 							issues["REPETITIONS"]++
 							continue
 						}
-						// The original text is kept for the first repetition
-						// only: the store of original texts (#124) is by field.
-						if err == nil && original != "" && rep == 0 {
-							addSourceText(row, meta.ColName, original)
+						// Keep original text by storage key (including repetitions).
+						if err == nil && original != "" {
+							addSourceText(row, key, original)
 						}
 					default:
 						value, err = coerceNativeValue(text, kind, dateOrder)
@@ -624,6 +650,102 @@ func readHBAM7RecordsWith(source []byte, tables map[int]string, fields map[int]m
 				}
 			}
 			out[tables[table]] = append(out[tables[table]], row)
+		}
+		if globalTables[table] && len(out[tables[table]]) > 0 {
+			globalRow := map[string]interface{}{}
+			for _, fid := range fieldIDs {
+				meta := fields[table][fid]
+				if meta.cachedOnly() {
+					continue
+				}
+				kind := types[tables[table]+"."+meta.ColName]
+				if kind == "CONTAINER" {
+					cc := containerCells[cellKey{table: table, row: globalRowToken, field: fid}]
+					if cc == nil {
+						if reps := cells[cellKey{table: table, row: globalRowToken, field: fid}]; len(reps) > 0 && len(reps[0]) > 0 {
+							cc = &hbam7ContainerCell{refPayload: reps[0], hasData: true}
+						}
+					}
+					if cc != nil && cc.hasData {
+						stats.CellsDetected++
+						reconstructed, missingRef, cerr := reconstructContainerCell(table, cc, containerStore, opts.externalResolver)
+						if cerr == nil && missingRef == "" && reconstructed != nil {
+							globalRow[meta.ColName] = reconstructed.Bytes
+							addContainerMeta(globalRow, meta.ColName, reconstructed.Meta)
+							stats.FilesReconstructed++
+							stats.ReconstructedByTbl[tables[table]]++
+						}
+					}
+					continue
+				}
+				if kind == "CALCULATION" || kind == "SUMMARY" {
+					continue
+				}
+				repetitions := cells[cellKey{table: table, row: globalRowToken, field: fid}]
+				if len(repetitions) == 0 {
+					continue
+				}
+				values := make([]string, len(repetitions))
+				for rep, raw := range repetitions {
+					value, e := decodeHBAM7Text(raw)
+					if e != nil {
+						return nil, nil, fmt.Errorf("invalid native text encoding")
+					}
+					values[rep] = value
+				}
+				if meta.Repetitions <= 1 {
+					values = []string{strings.Join(values, "\x1d")}
+				} else if len(values) > meta.Repetitions {
+					values = values[:meta.Repetitions]
+				}
+				for rep, text := range values {
+					key := repetition.Key(meta.ColName, rep+1)
+					if text == "" {
+						continue
+					}
+					var value interface{}
+					var gerr error
+					switch {
+					case kind == "TEXT" || kind == "":
+						value = text
+					case opts.locale != nil && !rawValues:
+						var original string
+						order := data.DateOrder(strings.ToLower(dateOrder))
+						if order == "" {
+							order = opts.locale.DateOrder
+						}
+						value, original, gerr = interpretSourceValue(text, kind, opts.locale, order)
+						if gerr == nil && original != "" {
+							addSourceText(globalRow, key, original)
+						}
+					default:
+						value, gerr = coerceNativeValue(text, kind, dateOrder)
+					}
+					if gerr == nil {
+						globalRow[key] = value
+					}
+				}
+			}
+			if len(globalRow) > 0 {
+				globalTexts, _ := globalRow[sourceTextKey].(map[string]string)
+				globalMeta, _ := globalRow[containermeta.Key].(map[string]containermeta.Entry)
+				for _, destRow := range out[tables[table]] {
+					for k, v := range globalRow {
+						if k == sourceTextKey || k == containermeta.Key {
+							continue
+						}
+						if _, exists := destRow[k]; !exists {
+							destRow[k] = v
+						}
+					}
+					for k, t := range globalTexts {
+						addSourceText(destRow, k, t)
+					}
+					for k, m := range globalMeta {
+						addContainerMeta(destRow, k, m)
+					}
+				}
+			}
 		}
 	}
 	if len(issues) > 0 {
@@ -683,7 +805,7 @@ func coerceNativeValue(text, kind, dateOrder string) (interface{}, error) {
 	}
 	for _, layout := range layouts {
 		if at, err := time.Parse(layout, strings.TrimSpace(text)); err == nil {
-			return at.Format(time.RFC3339), nil
+			return at.Format(time.RFC3339Nano), nil
 		}
 	}
 	return nil, fmt.Errorf("native timestamp is not representable in the declared date order")

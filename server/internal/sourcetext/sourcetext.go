@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/file4base/file4base-app/server/internal/dbal"
+	"github.com/file4base/file4base-app/server/internal/repetition"
 )
 
 const (
@@ -253,9 +254,12 @@ func DeleteRecords(ctx context.Context, q Execer, d dbal.Dialect, table string, 
 // deleteBatch is the most record ids one statement of DeleteRecords names.
 const deleteBatch = 500
 
-// DeleteField drops the original texts of a deleted field.
+// DeleteField drops the original texts of a deleted field (and any repetitions).
 func DeleteField(ctx context.Context, q Execer, d dbal.Dialect, table, field string) error {
-	return deleteWhere(ctx, q, `table_name = `+d.Placeholder(1)+` AND field_name = `+d.Placeholder(2), table, field)
+	return deleteWhere(ctx, q,
+		`table_name = `+d.Placeholder(1)+` AND (field_name = `+d.Placeholder(2)+` OR field_name LIKE `+d.Placeholder(3)+`)`,
+		table, field, field+"[%",
+	)
 }
 
 // DeleteTable drops the original texts of a deleted or emptied table.
@@ -291,7 +295,11 @@ func FromRecord(record map[string]interface{}, fields map[string]dbal.AgnosticFi
 		if !ok {
 			return fmt.Errorf("the original text of field '%s' is not text", field)
 		}
-		if _, known := fields[field]; !known {
+		checkField := field
+		if base, rep, ok := repetition.Split(field); ok && rep >= 1 {
+			checkField = base
+		}
+		if _, known := fields[checkField]; !known {
 			return fmt.Errorf("an original text names '%s', which is not a field of the table", field)
 		}
 		if len(text) > MaxTextBytes {

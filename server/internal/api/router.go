@@ -259,6 +259,7 @@ func Mount(r chi.Router, dbMgr *dbal.MultiDatabaseManager, sessions *auth.Store,
 	if dataAPI != nil {
 		r.Handle("/fmi/data", dataAPI)
 		r.Handle("/fmi/data/*", dataAPI)
+		r.Handle("/Streaming/MainDB/*", dataAPI)
 	}
 
 	r.Group(func(r chi.Router) {

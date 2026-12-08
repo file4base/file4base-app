@@ -40,8 +40,9 @@ type ServerAccounts interface {
 
 // Handler serves /fmi/data.
 type Handler struct {
-	cfg  Config
-	deps Deps
+	cfg       Config
+	deps      Deps
+	streamKey []byte
 }
 
 // New returns the Data API handler for cfg.
@@ -55,7 +56,7 @@ func New(cfg Config, deps Deps) *Handler {
 	if deps.ClientIP == nil {
 		deps.ClientIP = remoteHost
 	}
-	return &Handler{cfg: cfg, deps: deps}
+	return &Handler{cfg: cfg, deps: deps, streamKey: newStreamKey()}
 }
 
 // request is a call that passed the front end's routing checks.
@@ -81,6 +82,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	path, query, hasQuery := strings.Cut(target, "?")
 	path = mergeSlashes(path)
+	if IsStreamingPath(path) {
+		h.serveStreaming(w, r, path)
+		return
+	}
 	resource := path
 	if hasQuery {
 		resource += "?" + query
@@ -152,6 +157,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.layout(w, req)
 	case epMetadata:
 		h.metadata(w, req)
+	case epRecords:
+		h.records(w, req)
+	case epRecord:
+		h.record(w, req)
 	case epValidateSession:
 		if _, err := h.bearer(req, false); err != nil {
 			writeError(w, err)

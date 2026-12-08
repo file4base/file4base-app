@@ -94,6 +94,8 @@ type ContractPortal struct {
 	// Name is the portal's object name, empty when it has none.
 	Name       string
 	Occurrence string
+	RowCount   int
+	InitialRow int
 	Sort       []ContractSort
 	Filter     string
 	Fields     []ContractField
@@ -168,6 +170,8 @@ type contractField struct {
 
 type contractPortal struct {
 	Occurrence string `json:"occurrence"`
+	RowCount   int    `json:"row_count"`
+	InitialRow int    `json:"initial_row"`
 	Sort       string `json:"sort"`
 	Filter     string `json:"filter"`
 	SortFields []struct {
@@ -201,7 +205,14 @@ func compileLayoutContract(definition []byte) (*LayoutContract, error) {
 		if o.Type != "portal" || o.PortalConfig == nil {
 			continue
 		}
-		p := ContractPortal{ID: o.ID, Name: strings.TrimSpace(o.Name), Occurrence: o.PortalConfig.Occurrence, Filter: o.PortalConfig.Filter}
+		p := ContractPortal{
+			ID:         o.ID,
+			Name:       strings.TrimSpace(o.Name),
+			Occurrence: o.PortalConfig.Occurrence,
+			RowCount:   o.PortalConfig.RowCount,
+			InitialRow: o.PortalConfig.InitialRow,
+			Filter:     o.PortalConfig.Filter,
+		}
 		if len(o.PortalConfig.SortFields) > 0 {
 			for _, s := range o.PortalConfig.SortFields {
 				p.Sort = append(p.Sort, ContractSort{Occurrence: s.Occurrence, Field: s.FieldName, Order: s.Order, ValueListID: s.ValueListID})

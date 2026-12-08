@@ -13,6 +13,8 @@ import (
 	"github.com/file4base/file4base-app/server/internal/containermeta"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/repetition"
+	"github.com/file4base/file4base-app/server/internal/sourcetext"
+	"github.com/shopspring/decimal"
 )
 
 // The related records unstored calculations read.
@@ -915,6 +917,20 @@ func (r *relatedReader) fetch(
 		columns,
 		func(memo string) { r.hops[memo] = nil },
 		func(pending []string, related []map[string]interface{}) {
+			if dialect.Engine() == dbal.EngineMariaDB && len(related) > 0 {
+				hasNum := false
+				for _, ft := range columns {
+					if ft == dbal.FieldTypeNumber {
+						hasNum = true
+						break
+					}
+				}
+				if hasNum {
+					if texts := r.mariaTableNumberTexts(ctx, p.to.s, p.table); len(texts) > 0 {
+						sourcetext.Attach(related, texts)
+					}
+				}
+			}
 			for _, memo := range pending {
 				r.hops[memo] = []map[string]interface{}{}
 			}
@@ -1019,7 +1035,8 @@ func (r *relatedReader) fetchTotals(ctx context.Context, rt *route, rows []map[s
 	}
 	list, table := strings.Join(selects, ", "), dialect.QuoteIdentifier(p.table)
 	result := resultTypeOf(t)
-	return r.batch(ctx, h, p, missing, memos,
+	sumText := map[string]string{}
+	err := r.batch(ctx, h, p, missing, memos,
 		func(n int, match string) string {
 			return fmt.Sprintf("SELECT %d AS %s, %s FROM %s WHERE %s", n, batchBranch, list, table, match)
 		},
@@ -1032,13 +1049,131 @@ func (r *relatedReader) fetchTotals(ctx context.Context, rt *route, rows []map[s
 				if branch < 0 || branch >= len(pending) {
 					continue
 				}
-				r.sums[pending[branch]] = calc.RelatedTotals{
+				memo := pending[branch]
+				if row[totalSum] != nil {
+					sumText[memo] = fmt.Sprint(row[totalSum])
+				}
+				r.sums[memo] = calc.RelatedTotals{
 					Records: countOf(row[totalRecords]),
 					Values:  countOf(row[totalValues]),
 					Sum:     calc.Typed(calc.ResultNumber, row[totalSum]),
 					Min:     calc.Typed(result, row[totalMin]),
 					Max:     calc.Typed(result, row[totalMax]),
 				}
+			}
+		})
+	if err != nil {
+		return err
+	}
+	if dialect.Engine() == dbal.EngineMariaDB && t == dbal.FieldTypeNumber {
+		return r.adjustMariaDBTotals(ctx, h, p, end.field, missing, memos, sumText)
+	}
+	return nil
+}
+
+// mariaTableNumberTexts loads sys_source_values once per (relatedReader, table)
+// on MariaDB so page reads execute O(1) extra statements regardless of page size.
+func (r *relatedReader) mariaTableNumberTexts(ctx context.Context, s *Service, table string) sourcetext.Texts {
+	if r.mariaTextsLoaded == nil {
+		r.mariaTextsLoaded = map[string]bool{}
+		r.mariaNumberTexts = map[string]sourcetext.Texts{}
+	}
+	if r.mariaTextsLoaded[table] {
+		return r.mariaNumberTexts[table]
+	}
+	texts, err := sourcetext.LoadTable(ctx, s.driver.DB(), s.driver.Dialect(), table)
+	if err == nil {
+		r.mariaTextsLoaded[table] = true
+		r.mariaNumberTexts[table] = texts
+	}
+	return r.mariaNumberTexts[table]
+}
+
+// adjustMariaDBTotals preserves full >10-decimal precision in Sum(...) over
+// MariaDB DECIMAL(65,10) columns by folding deltas from sys_source_values.
+func (r *relatedReader) adjustMariaDBTotals(
+	ctx context.Context, h hop, p *hopPlan, field string,
+	missing []map[string]interface{}, memos []string, sumText map[string]string,
+) error {
+	texts := r.mariaTableNumberTexts(ctx, p.to.s, p.table)
+	exactByID := map[string]decimal.Decimal{}
+	for id, perField := range texts {
+		txt, ok := perField[field]
+		if !ok {
+			continue
+		}
+		txt = strings.TrimSpace(txt)
+		d, err := decimal.NewFromString(txt)
+		if err != nil {
+			continue
+		}
+		if _, frac, hasDot := strings.Cut(dbal.TrimNumericText(d.String()), "."); hasDot && len(frac) > 10 {
+			exactByID[id] = d
+		}
+	}
+	if len(exactByID) == 0 {
+		return nil
+	}
+	dialect := p.to.s.driver.Dialect()
+	colID := dialect.QuoteIdentifier("id")
+	colField := dialect.QuoteIdentifier(field)
+	table := dialect.QuoteIdentifier(p.table)
+	ids := make([]string, 0, len(exactByID))
+	for id := range exactByID {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	quotedIDs := make([]string, len(ids))
+	for i, id := range ids {
+		quotedIDs[i] = "'" + strings.ReplaceAll(id, "'", "''") + "'"
+	}
+	inClause := strings.Join(quotedIDs, ", ")
+	fields := fieldSet{"id": dbal.FieldTypeText, field: dbal.FieldTypeNumber}
+	return r.batch(ctx, h, p, missing, memos,
+		func(n int, match string) string {
+			return fmt.Sprintf("SELECT %d AS %s, %s, %s FROM %s WHERE (%s) AND %s IN (%s)",
+				n, batchBranch, colID, colField, table, match, colID, inClause)
+		},
+		func(branches []string) string { return strings.Join(branches, " UNION ALL ") },
+		fields,
+		func(string) {},
+		func(pending []string, matched []map[string]interface{}) {
+			deltas := map[string]decimal.Decimal{}
+			for _, row := range matched {
+				branch := branchOf(row[batchBranch])
+				if branch < 0 || branch >= len(pending) {
+					continue
+				}
+				memo := pending[branch]
+				recID := fmt.Sprint(row["id"])
+				exact, ok := exactByID[recID]
+				if !ok {
+					continue
+				}
+				var stored decimal.Decimal
+				if row[field] != nil {
+					if sDec, err := decimal.NewFromString(fmt.Sprint(row[field])); err == nil {
+						stored = sDec
+					}
+				}
+				deltas[memo] = deltas[memo].Add(exact.Sub(stored))
+			}
+			for memo, delta := range deltas {
+				if delta.IsZero() {
+					continue
+				}
+				cur, ok := r.sums[memo]
+				if !ok {
+					continue
+				}
+				var base decimal.Decimal
+				if s := strings.TrimSpace(sumText[memo]); s != "" {
+					if d, err := decimal.NewFromString(s); err == nil {
+						base = d
+					}
+				}
+				cur.Sum = calc.Typed(calc.ResultNumber, base.Add(delta).String())
+				r.sums[memo] = cur
 			}
 		})
 }
