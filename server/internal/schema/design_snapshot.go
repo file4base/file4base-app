@@ -30,10 +30,11 @@ type DesignSnapshot struct {
 	relationships map[string]bool
 	layoutIDs     map[string]bool
 	scriptIDs     map[string]bool
-	valueListIDs  map[string]bool
-	userIDs       map[string]bool
-	fileRefIDs    map[string]bool
-	functionIDs   map[string]bool
+	valueListIDs    map[string]bool
+	userIDs         map[string]bool
+	privilegeSetIDs map[string]bool
+	fileRefIDs      map[string]bool
+	functionIDs     map[string]bool
 	menus         menuState // the layout and script menus, exactly
 	// Each account's layout and table permissions, exactly: re-importing
 	// the bundle can only restrict an existing account's (ImportSolution).
@@ -135,6 +136,9 @@ func (s *Service) SnapshotDesign(ctx context.Context, solutionName string) (*Des
 	}
 	for _, fn := range functions {
 		snap.functionIDs[fn.ID] = true
+	}
+	if snap.privilegeSetIDs, err = s.listPrivilegeSetIDs(ctx); err != nil {
+		return nil, err
 	}
 	return snap, nil
 }
@@ -261,6 +265,17 @@ func (s *Service) RestoreDesign(ctx context.Context, snap *DesignSnapshot) error
 	}
 	for id, perms := range snap.tablePermissions {
 		fail("an account's table permissions", s.SetUserTablePermissions(ctx, id, perms))
+	}
+	if snap.privilegeSetIDs != nil {
+		if setIDs, err := s.listPrivilegeSetIDs(ctx); err != nil {
+			fail("privilege sets", err)
+		} else {
+			for id := range setIDs {
+				if !snap.privilegeSetIDs[id] {
+					fail("privilege set "+id, s.deletePrivilegeSetByID(ctx, id))
+				}
+			}
+		}
 	}
 	return firstErr
 }

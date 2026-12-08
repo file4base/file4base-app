@@ -46,7 +46,7 @@ func (h *Handler) layouts(w http.ResponseWriter, req *request) {
 		writeError(w, engineError("-1"))
 		return
 	}
-	hidden, herr := hiddenLayouts(ctx, svc, sess)
+	hidden, herr := hiddenLayouts(ctx, svc, sess, menu)
 	if herr != nil {
 		writeError(w, engineError("-1"))
 		return
@@ -82,19 +82,33 @@ func (h *Handler) layouts(w http.ResponseWriter, req *request) {
 
 // hiddenLayouts are the layouts an account has no access to. An owner or an
 // administrator reaches them all.
-func hiddenLayouts(ctx context.Context, svc *schema.Service, sess auth.Session) (map[string]bool, error) {
+func hiddenLayouts(ctx context.Context, svc *schema.Service, sess auth.Session, nodes []*schema.CatalogNode) (map[string]bool, error) {
 	hidden := map[string]bool{}
 	if sess.IsAdmin() {
 		return hidden, nil
 	}
-	perms, err := svc.GetUserPermissions(ctx, sess.UserID)
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range perms {
-		if p.AccessLevel != schema.AccessReadWrite && p.AccessLevel != schema.AccessReadOnly {
-			hidden[p.LayoutID] = true
+	var walk func([]*schema.CatalogNode) error
+	walk = func(list []*schema.CatalogNode) error {
+		for _, n := range list {
+			switch n.Kind {
+			case schema.MenuFolder:
+				if err := walk(n.Items); err != nil {
+					return err
+				}
+			case schema.MenuLayout:
+				level, err := svc.LayoutAccess(ctx, sess.UserID, n.ID)
+				if err != nil {
+					return err
+				}
+				if level == schema.AccessNone {
+					hidden[n.ID] = true
+				}
+			}
 		}
+		return nil
+	}
+	if err := walk(nodes); err != nil {
+		return nil, err
 	}
 	return hidden, nil
 }
@@ -169,16 +183,29 @@ func (h *Handler) layout(w http.ResponseWriter, req *request) {
 		writeError(w, err)
 		return
 	}
+	var anchorRecord *schema.ValueListRecord
 	if v, ok := parseQuery(req.URL.RawQuery).Get("recordId"); ok {
-		if err := checkLayoutRecord(req.Context(), driver, sess, layout, v); err != nil {
+		rowID, err := checkLayoutRecord(req.Context(), driver, sess, layout, v)
+		if err != nil {
 			writeError(w, err)
 			return
 		}
+		anchorRecord = &schema.ValueListRecord{Table: layout.Table, ID: rowID}
 	}
 	access, aerr := newLayoutFieldAccess(req.Context(), driver, sess)
 	if aerr != nil {
 		writeError(w, engineError("-1"))
 		return
+	}
+	type vlRef struct{ id, name string }
+	var vlRefs []vlRef
+	seenVL := map[string]bool{}
+	collectVL := func(f schema.LayoutField) {
+		if f.ValueListID == "" || f.ValueList == "" || seenVL[f.ValueList] {
+			return
+		}
+		seenVL[f.ValueList] = true
+		vlRefs = append(vlRefs, vlRef{id: f.ValueListID, name: f.ValueList})
 	}
 	fields := make([]Object, 0, len(layout.Fields))
 	for _, f := range layout.Fields {
@@ -191,6 +218,7 @@ func (h *Handler) layout(w http.ResponseWriter, req *request) {
 			fields = append(fields, noAccessFieldMetaData())
 			continue
 		}
+		collectVL(f)
 		fields = append(fields, fieldMetaData(f))
 	}
 	portals := map[string][]Object{}
@@ -210,6 +238,7 @@ func (h *Handler) layout(w http.ResponseWriter, req *request) {
 				rows = append(rows, noAccessFieldMetaData())
 				continue
 			}
+			collectVL(f)
 			rows = append(rows, fieldMetaData(f))
 		}
 		portals[key] = rows
@@ -223,33 +252,117 @@ func (h *Handler) layout(w http.ResponseWriter, req *request) {
 	for _, k := range keys {
 		portalMeta = append(portalMeta, Field{k, portals[k]})
 	}
-	writeOK(w, Object{{"fieldMetaData", fields}, {"portalMetaData", portalMeta}}, true)
+	resp := Object{{"fieldMetaData", fields}, {"portalMetaData", portalMeta}}
+	if len(vlRefs) > 0 {
+		svc := schema.NewService(driver)
+		reader := layoutDataReader(driver, svc, sess)
+		vls := make([]Object, 0, len(vlRefs))
+		for _, ref := range vlRefs {
+			vlObj, verr := resolveLayoutValueList(req.Context(), svc, reader, ref.id, ref.name, anchorRecord)
+			if verr != nil {
+				writeError(w, engineError("-1"))
+				return
+			}
+			vls = append(vls, vlObj)
+		}
+		resp = append(resp, Field{"valueLists", vls})
+	}
+	writeOK(w, resp, true)
+}
+
+func layoutDataReader(driver dbal.DatabaseDriver, svc *schema.Service, sess auth.Session) *data.Service {
+	reader := data.NewService(driver).WithDatabase(sess.Database).WithAccount(sess.Username)
+	if !sess.IsAdmin() {
+		reader.WithReadAccess(func(ctx context.Context, table string) (bool, error) {
+			level, err := svc.TableAccess(ctx, sess.UserID, table)
+			return level != schema.AccessNone, err
+		})
+		reader.WithHiddenFields(func(ctx context.Context, table string) (map[string]bool, error) {
+			rules, err := svc.RestrictedFields(ctx, sess.UserID, table)
+			if err != nil {
+				return nil, err
+			}
+			hidden := make(map[string]bool, len(rules))
+			for name, acc := range rules {
+				if acc == schema.FieldNoAccess {
+					hidden[strings.ToLower(name)] = true
+				}
+			}
+			return hidden, nil
+		})
+	}
+	return reader
+}
+
+func resolveLayoutValueList(
+	ctx context.Context,
+	svc *schema.Service,
+	reader *data.Service,
+	id, name string,
+	anchor *schema.ValueListRecord,
+) (Object, error) {
+	list, err := svc.GetValueList(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if list.Kind == schema.ValueListCustom {
+		items, _, err := svc.ValueListItems(ctx, list.ID, anchor, reader)
+		if err != nil {
+			return nil, err
+		}
+		vals := make([]Object, 0, len(items))
+		for _, item := range items {
+			vals = append(vals, Object{{"displayValue", item.Value}, {"value", item.Value}})
+		}
+		return Object{{"name", name}, {"type", "customList"}, {"values", vals}}, nil
+	}
+	if list.RelatedOccurrenceID != nil && anchor == nil {
+		return Object{{"name", name}, {"type", ""}, {"values", []Object{}}}, nil
+	}
+	items, _, err := svc.ValueListItems(ctx, list.ID, anchor, reader)
+	if err != nil {
+		return nil, err
+	}
+	vals := make([]Object, 0, len(items))
+	for _, item := range items {
+		display := item.Value
+		if item.Second != nil {
+			if list.ShowSecondOnly {
+				display = *item.Second
+			} else if *item.Second != "" {
+				display = item.Value + " " + *item.Second
+			}
+		}
+		vals = append(vals, Object{{"displayValue", display}, {"value", item.Value}})
+	}
+	return Object{{"name", name}, {"type", "byField"}, {"values", vals}}, nil
 }
 
 // checkLayoutRecord checks that the recordId of a layout description names
 // a record of the layout's table. A table whose records the account may not
 // read has none it can name, so that the answer says nothing of them.
-func checkLayoutRecord(ctx context.Context, driver dbal.DatabaseDriver, sess auth.Session, layout *schema.ResolvedLayout, v Value) *Error {
+func checkLayoutRecord(ctx context.Context, driver dbal.DatabaseDriver, sess auth.Session, layout *schema.ResolvedLayout, v Value) (string, *Error) {
 	id, ok := readInteger(v)
 	if !ok || !(id > 0) || id >= 1<<63 || layout.Table == "" {
-		return engineError("101")
+		return "", engineError("101")
 	}
 	if !sess.IsAdmin() {
 		level, err := schema.NewService(driver).TableAccess(ctx, sess.UserID, layout.Table)
 		if err != nil {
-			return engineError("-1")
+			return "", engineError("-1")
 		}
 		if level == schema.AccessNone {
-			return engineError("101")
+			return "", engineError("101")
 		}
 	}
-	if _, err := data.NewService(driver).FindByRecordID(ctx, layout.Table, int64(id)); err != nil {
+	rowID, err := data.NewService(driver).FindByRecordID(ctx, layout.Table, int64(id))
+	if err != nil {
 		if errors.Is(err, data.ErrRecordNotFound) {
-			return engineError("101")
+			return "", engineError("101")
 		}
-		return engineError("-1")
+		return "", engineError("-1")
 	}
-	return nil
+	return rowID, nil
 }
 
 // fieldMetaData describes a field object of a layout.

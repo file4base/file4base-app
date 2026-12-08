@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/file4base/file4base-app/server/internal/calc"
 	"github.com/file4base/file4base-app/server/internal/data"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/google/uuid"
@@ -887,13 +888,15 @@ func (o entryOrder) entries(items []ValueListItem) (kept []ValueListItem, more b
 	}
 	sort.SliceStable(items, func(i, j int) bool {
 		a, b := items[i], items[j]
-		if o.bySecond && second(a) != second(b) {
-			return second(a) < second(b)
+		if o.bySecond {
+			if c := calc.CompareText(second(a), second(b)); c != 0 {
+				return c < 0
+			}
 		}
-		if a.Value != b.Value {
-			return a.Value < b.Value
+		if c := calc.CompareText(a.Value, b.Value); c != 0 {
+			return c < 0
 		}
-		return second(a) < second(b)
+		return calc.CompareText(second(a), second(b)) < 0
 	})
 	seen := map[string]bool{}
 	kept = items[:0]

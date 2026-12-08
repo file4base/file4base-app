@@ -84,41 +84,41 @@ type PrivilegeSetSummary struct {
 // PrivilegeSetTableRule is a table override (2.2). View, Edit and Delete are
 // yes or no; limited is reserved and answers ErrPrivilegeSetReserved.
 type PrivilegeSetTableRule struct {
-	TableID       string `json:"table_id"`
-	View          string `json:"view"`
-	Edit          string `json:"edit"`
-	Delete        string `json:"delete"`
-	Create        bool   `json:"create"`
-	FieldsDefault string `json:"fields_default"`
-	ViewCalc      string `json:"view_calc,omitempty"`
-	EditCalc      string `json:"edit_calc,omitempty"`
-	DeleteCalc    string `json:"delete_calc,omitempty"`
+	TableID       string `json:"table_id" msgpack:"table_id"`
+	View          string `json:"view" msgpack:"view"`
+	Edit          string `json:"edit" msgpack:"edit"`
+	Delete        string `json:"delete" msgpack:"delete"`
+	Create        bool   `json:"create" msgpack:"create"`
+	FieldsDefault string `json:"fields_default" msgpack:"fields_default"`
+	ViewCalc      string `json:"view_calc,omitempty" msgpack:"view_calc,omitempty"`
+	EditCalc      string `json:"edit_calc,omitempty" msgpack:"edit_calc,omitempty"`
+	DeleteCalc    string `json:"delete_calc,omitempty" msgpack:"delete_calc,omitempty"`
 }
 
 // PrivilegeSetFieldRule is a field override (2.2).
 type PrivilegeSetFieldRule struct {
-	FieldID string `json:"field_id"`
-	Access  string `json:"access"`
+	FieldID string `json:"field_id" msgpack:"field_id"`
+	Access  string `json:"access" msgpack:"access"`
 }
 
 // PrivilegeSetLayoutRule is a layout override (2.2).
 type PrivilegeSetLayoutRule struct {
-	LayoutID string `json:"layout_id"`
-	Layout   string `json:"layout"`
-	Records  string `json:"records"`
+	LayoutID string `json:"layout_id" msgpack:"layout_id"`
+	Layout   string `json:"layout" msgpack:"layout"`
+	Records  string `json:"records" msgpack:"records"`
 }
 
 // PrivilegeSetValueListRule is a value list override (2.2).
 type PrivilegeSetValueListRule struct {
-	ValueListID string `json:"value_list_id"`
-	Access      string `json:"access"`
+	ValueListID string `json:"value_list_id" msgpack:"value_list_id"`
+	Access      string `json:"access" msgpack:"access"`
 }
 
 // PrivilegeSetScriptRule is a script override (2.2). FullAccess is reserved.
 type PrivilegeSetScriptRule struct {
-	ScriptID   string `json:"script_id"`
-	Access     string `json:"access"`
-	FullAccess bool   `json:"full_access"`
+	ScriptID   string `json:"script_id" msgpack:"script_id"`
+	Access     string `json:"access" msgpack:"access"`
+	FullAccess bool   `json:"full_access" msgpack:"full_access"`
 }
 
 // PrivilegeSetRules are the overrides of one set.
@@ -1108,4 +1108,378 @@ func (s *Service) AssignPrivilegeSet(ctx context.Context, actor PrivilegeSetActo
 		}
 		return st.exec(ctx, `UPDATE sys_users SET privilege_set_id = ? WHERE id = ?`, setID, userID)
 	})
+}
+
+func (st privilegeSetStore) listAllSets(ctx context.Context) ([]PrivilegeSet, error) {
+	var sets []PrivilegeSet
+	err := st.eachRow(ctx, `SELECT `+privilegeSetColumns+` FROM sys_privilege_sets ORDER BY name`, func(rows *sql.Rows) error {
+		p, err := scanPrivilegeSet(rows)
+		if err != nil {
+			return fmt.Errorf("failed reading privilege sets: %w", err)
+		}
+		sets = append(sets, p)
+		return nil
+	})
+	return sets, err
+}
+
+func (st privilegeSetStore) extendedPrivileges(ctx context.Context, setID string) (fmapp, fmwebdirect, fmodata, fmxdbc bool, err error) {
+	err = st.queryRow(ctx, `SELECT fmapp, fmwebdirect, fmodata, fmxdbc FROM sys_privilege_sets WHERE id = ?`, setID).
+		Scan(&fmapp, &fmwebdirect, &fmodata, &fmxdbc)
+	return fmapp, fmwebdirect, fmodata, fmxdbc, err
+}
+
+func (st privilegeSetStore) insertImportedSet(ctx context.Context, p BundlePrivilegeSet, now time.Time) error {
+	return st.exec(ctx, `INSERT INTO sys_privilege_sets (id, name, name_key, description, builtin, full_access, design,
+		manage_accounts, records_default, layouts_default, layout_records_default, value_lists_default, scripts_default,
+		bulk_export, bulk_import, fmrest, fmapp, fmwebdirect, fmodata, fmxdbc, allow_print, allow_override_validation,
+		change_own_password, idle_disconnect, min_password_length, revision, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+		p.ID, p.Name, strings.ToLower(p.Name), p.Description, p.Builtin, p.FullAccess, p.Design,
+		p.ManageAccounts, p.RecordsDefault, p.LayoutsDefault, p.LayoutRecordsDefault, p.ValueListsDefault, p.ScriptsDefault,
+		p.BulkExport, p.BulkImport, p.FMRest, p.FMApp, p.FMWebDirect, p.FMOData, p.FMXDBC,
+		p.AllowPrint, p.AllowOverrideValidation, p.ChangeOwnPassword, p.IdleDisconnect, p.MinPasswordLength, now, now)
+}
+
+func (s *Service) exportPrivilegeSets(ctx context.Context) ([]BundlePrivilegeSet, error) {
+	st := s.privilegeSetStore()
+	sets, err := st.listAllSets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]BundlePrivilegeSet, 0, len(sets))
+	for _, p := range sets {
+		fmapp, fmweb, fmodata, fmxdbc, err := st.extendedPrivileges(ctx, p.ID)
+		if err != nil {
+			return nil, fmt.Errorf("failed reading extended privileges of %q: %w", p.Name, err)
+		}
+		rules, err := st.loadRules(ctx, p.ID)
+		if err != nil {
+			return nil, fmt.Errorf("failed reading rules of %q: %w", p.Name, err)
+		}
+		out = append(out, BundlePrivilegeSet{
+			ID:                      p.ID,
+			Name:                    p.Name,
+			Description:             p.Description,
+			Builtin:                 p.Builtin,
+			FullAccess:              p.FullAccess,
+			Design:                  p.Design,
+			ManageAccounts:          p.ManageAccounts,
+			RecordsDefault:          p.RecordsDefault,
+			LayoutsDefault:          p.LayoutsDefault,
+			LayoutRecordsDefault:    p.LayoutRecordsDefault,
+			ValueListsDefault:       p.ValueListsDefault,
+			ScriptsDefault:          p.ScriptsDefault,
+			BulkExport:              p.BulkExport,
+			BulkImport:              p.BulkImport,
+			FMRest:                  p.FMRest,
+			FMApp:                   fmapp,
+			FMWebDirect:             fmweb,
+			FMOData:                 fmodata,
+			FMXDBC:                  fmxdbc,
+			AllowPrint:              p.AllowPrint,
+			AllowOverrideValidation: p.AllowOverrideValidation,
+			ChangeOwnPassword:       p.ChangeOwnPassword,
+			IdleDisconnect:          p.IdleDisconnect,
+			MinPasswordLength:       p.MinPasswordLength,
+			Tables:                  rules.Tables,
+			Fields:                  rules.Fields,
+			Layouts:                 rules.Layouts,
+			ValueLists:              rules.ValueLists,
+			Scripts:                 rules.Scripts,
+		})
+	}
+	return out, nil
+}
+
+func (s *Service) exportAccountSetIDs(ctx context.Context) (map[string]string, error) {
+	st := s.privilegeSetStore()
+	out := map[string]string{}
+	err := st.eachRow(ctx, `SELECT id, privilege_set_id FROM sys_users WHERE privilege_set_id IS NOT NULL`, func(rows *sql.Rows) error {
+		var userID, setID string
+		if err := rows.Scan(&userID, &setID); err != nil {
+			return err
+		}
+		out[userID] = setID
+		return nil
+	})
+	return out, err
+}
+
+func (s *Service) setAccountPrivilegeSet(ctx context.Context, userID, setID string) error {
+	st := s.privilegeSetStore()
+	return st.exec(ctx, `UPDATE sys_users SET privilege_set_id = ? WHERE id = ?`, setID, userID)
+}
+
+func (s *Service) assignImportedAccountPrivilegeSet(ctx context.Context, userID, setID string) error {
+	st := s.privilegeSetStore()
+	oldSetID, err := st.setIDOf(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if err := st.exec(ctx, `UPDATE sys_users SET privilege_set_id = ? WHERE id = ?`, setID, userID); err != nil {
+		return err
+	}
+	if oldSetID != "" && oldSetID != setID {
+		return st.deleteIfUnused(ctx, oldSetID)
+	}
+	return nil
+}
+
+func (s *Service) listPrivilegeSetIDs(ctx context.Context) (map[string]bool, error) {
+	st := s.privilegeSetStore()
+	sets, err := st.listAllSets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(sets))
+	for _, p := range sets {
+		out[p.ID] = true
+	}
+	return out, nil
+}
+
+func (s *Service) deletePrivilegeSetByID(ctx context.Context, id string) error {
+	st := s.privilegeSetStore()
+	return st.exec(ctx, `DELETE FROM sys_privilege_sets WHERE id = ? AND builtin = '' AND NOT EXISTS (SELECT 1 FROM sys_users WHERE privilege_set_id = ?)`, id, id)
+}
+
+func (s *Service) importBundlePrivilegeSets(
+	ctx context.Context,
+	sets []BundlePrivilegeSet,
+	tableIDs, columnIDs, layoutIDs, valueListIDs, scriptIDs map[string]string,
+) (idMap map[string]string, undo []func(context.Context) error, warnings []string, err error) {
+	idMap = map[string]string{}
+	if len(sets) == 0 {
+		return idMap, nil, nil, nil
+	}
+	st := s.privilegeSetStore()
+	existing, err := st.listAllSets(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	byID := make(map[string]PrivilegeSet, len(existing))
+	byKey := make(map[string]PrivilegeSet, len(existing))
+	byBuiltin := make(map[string]PrivilegeSet, 4)
+	for _, e := range existing {
+		byID[e.ID] = e
+		byKey[strings.ToLower(e.Name)] = e
+		if e.Builtin != "" {
+			byBuiltin[e.Builtin] = e
+		}
+	}
+
+	now := time.Now().UTC()
+	for _, ps := range sets {
+		builtin := ps.Builtin
+		if builtin == "" {
+			switch strings.ToLower(strings.TrimSpace(ps.Name)) {
+			case strings.ToLower(privilegeSetFullAccess):
+				builtin = "full_access"
+			case strings.ToLower(privilegeSetDataEntryOnly):
+				builtin = "data_entry_only"
+			case strings.ToLower(privilegeSetReadOnlyAccess):
+				builtin = "read_only_access"
+			}
+		}
+		if builtin != "" {
+			if target, ok := byBuiltin[builtin]; ok {
+				idMap[ps.ID] = target.ID
+				if !target.FullAccess && ps.FMRest && !target.FMRest {
+					users, uerr := st.accountNamesUsing(ctx, target.ID)
+					if uerr != nil {
+						return nil, undo, warnings, uerr
+					}
+					if len(users) == 0 {
+						prevRest := target.FMRest
+						if err := st.exec(ctx, `UPDATE sys_privilege_sets SET fmrest = TRUE, revision = revision + 1, updated_at = ? WHERE id = ?`, now, target.ID); err != nil {
+							return nil, undo, warnings, err
+						}
+						tid := target.ID
+						undo = append(undo, func(bg context.Context) error {
+							return s.privilegeSetStore().exec(bg, `UPDATE sys_privilege_sets SET fmrest = ? WHERE id = ?`, prevRest, tid)
+						})
+					}
+				}
+				continue
+			}
+		}
+
+		if existingSet, ok := byID[ps.ID]; ok && ps.ID != "" {
+			idMap[ps.ID] = existingSet.ID
+			continue
+		}
+
+		name := strings.TrimSpace(ps.Name)
+		if name == "" {
+			name = "Migrated"
+		}
+		if _, taken := byKey[strings.ToLower(name)]; taken {
+			base := name
+			candidate := base + " (migrated)"
+			for n := 2; ; n++ {
+				if _, used := byKey[strings.ToLower(candidate)]; !used {
+					break
+				}
+				candidate = fmt.Sprintf("%s (migrated %d)", base, n)
+			}
+			warnings = append(warnings, fmt.Sprintf("Privilege set %q already exists in this database; imported as %q instead", ps.Name, candidate))
+			name = candidate
+		}
+
+		dst := normalizeImportedPrivilegeSet(ps, uuid.NewString(), name)
+		if err := st.insertImportedSet(ctx, dst, now); err != nil {
+			return nil, undo, warnings, err
+		}
+		createdID := dst.ID
+		undo = append(undo, func(bg context.Context) error {
+			return s.privilegeSetStore().exec(bg, `DELETE FROM sys_privilege_sets WHERE id = ?`, createdID)
+		})
+		byID[dst.ID] = PrivilegeSet{ID: dst.ID, Name: dst.Name}
+		byKey[strings.ToLower(dst.Name)] = byID[dst.ID]
+		idMap[ps.ID] = dst.ID
+
+		rules := remapPrivilegeSetRules(ps, tableIDs, columnIDs, layoutIDs, valueListIDs, scriptIDs)
+		if err := st.replaceAllRules(ctx, dst.ID, rules); err != nil {
+			return nil, undo, warnings, err
+		}
+	}
+	return idMap, undo, warnings, nil
+}
+
+func normalizeImportedPrivilegeSet(ps BundlePrivilegeSet, id, name string) BundlePrivilegeSet {
+	ps.ID = id
+	ps.Name = name
+	if len(ps.Name) > 128 {
+		ps.Name = ps.Name[:128]
+	}
+	if !oneOf(ps.ManageAccounts, "none", "limited", "full") {
+		ps.ManageAccounts = "none"
+	}
+	if !ps.FullAccess && ps.ManageAccounts == "full" {
+		ps.ManageAccounts = "limited"
+	}
+	if !oneOf(ps.RecordsDefault, "none", "read_only", "read_write") {
+		ps.RecordsDefault = "none"
+	}
+	if !oneOf(ps.LayoutsDefault, "none", "view_only", "modifiable") {
+		ps.LayoutsDefault = "view_only"
+	}
+	if !ps.Design && ps.LayoutsDefault == "modifiable" {
+		ps.LayoutsDefault = "view_only"
+	}
+	if !oneOf(ps.LayoutRecordsDefault, "view_only", "modifiable") {
+		ps.LayoutRecordsDefault = "view_only"
+	}
+	if !oneOf(ps.ValueListsDefault, "none", "view_only", "modifiable") {
+		ps.ValueListsDefault = "view_only"
+	}
+	if !ps.Design && ps.ValueListsDefault == "modifiable" {
+		ps.ValueListsDefault = "view_only"
+	}
+	if !oneOf(ps.ScriptsDefault, "none", "executable", "modifiable") {
+		ps.ScriptsDefault = "executable"
+	}
+	if !ps.Design && ps.ScriptsDefault == "modifiable" {
+		ps.ScriptsDefault = "executable"
+	}
+	if ps.MinPasswordLength < 0 {
+		ps.MinPasswordLength = 0
+	}
+	return ps
+}
+
+func remapPrivilegeSetRules(
+	ps BundlePrivilegeSet,
+	tableIDs, columnIDs, layoutIDs, valueListIDs, scriptIDs map[string]string,
+) PrivilegeSetRules {
+	var out PrivilegeSetRules
+	seenTables := make(map[string]bool, len(ps.Tables))
+	for _, t := range ps.Tables {
+		dstID := tableIDs[t.TableID]
+		if dstID == "" || seenTables[dstID] {
+			continue
+		}
+		seenTables[dstID] = true
+		t.TableID = dstID
+		if !oneOf(t.View, "yes", "no") {
+			t.View = "no"
+		}
+		if !oneOf(t.Edit, "yes", "no") {
+			t.Edit = "no"
+		}
+		if !oneOf(t.Delete, "yes", "no") {
+			t.Delete = "no"
+		}
+		if !oneOf(t.FieldsDefault, "modifiable", "view_only", "no_access") {
+			t.FieldsDefault = "modifiable"
+		}
+		out.Tables = append(out.Tables, t)
+	}
+	seenFields := make(map[string]bool, len(ps.Fields))
+	for _, f := range ps.Fields {
+		dstID := columnIDs[f.FieldID]
+		if dstID == "" || seenFields[dstID] {
+			continue
+		}
+		seenFields[dstID] = true
+		f.FieldID = dstID
+		if !oneOf(f.Access, "modifiable", "view_only", "no_access") {
+			f.Access = "no_access"
+		}
+		out.Fields = append(out.Fields, f)
+	}
+	seenLayouts := make(map[string]bool, len(ps.Layouts))
+	for _, l := range ps.Layouts {
+		dstID := layoutIDs[l.LayoutID]
+		if dstID == "" || seenLayouts[dstID] {
+			continue
+		}
+		seenLayouts[dstID] = true
+		l.LayoutID = dstID
+		if !oneOf(l.Layout, "no_access", "view_only", "modifiable") {
+			l.Layout = "view_only"
+		}
+		if !ps.Design && l.Layout == "modifiable" {
+			l.Layout = "view_only"
+		}
+		if !oneOf(l.Records, "view_only", "modifiable") {
+			l.Records = "view_only"
+		}
+		out.Layouts = append(out.Layouts, l)
+	}
+	seenVLs := make(map[string]bool, len(ps.ValueLists))
+	for _, v := range ps.ValueLists {
+		dstID := valueListIDs[v.ValueListID]
+		if dstID == "" || seenVLs[dstID] {
+			continue
+		}
+		seenVLs[dstID] = true
+		v.ValueListID = dstID
+		if !oneOf(v.Access, "no_access", "view_only", "modifiable") {
+			v.Access = "view_only"
+		}
+		if !ps.Design && v.Access == "modifiable" {
+			v.Access = "view_only"
+		}
+		out.ValueLists = append(out.ValueLists, v)
+	}
+	seenScripts := make(map[string]bool, len(ps.Scripts))
+	for _, sc := range ps.Scripts {
+		dstID := scriptIDs[sc.ScriptID]
+		if dstID == "" || seenScripts[dstID] {
+			continue
+		}
+		seenScripts[dstID] = true
+		sc.ScriptID = dstID
+		if !oneOf(sc.Access, "no_access", "executable", "modifiable") {
+			sc.Access = "executable"
+		}
+		if !ps.Design && sc.Access == "modifiable" {
+			sc.Access = "executable"
+		}
+		sc.FullAccess = false
+		out.Scripts = append(out.Scripts, sc)
+	}
+	return out
 }

@@ -3,7 +3,6 @@ package migration
 import (
 	"errors"
 	"fmt"
-	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -257,9 +256,9 @@ func TestAnalyzeAndConvert_SaveAsXMLAccounts(t *testing.T) {
 	}
 }
 
-// The fmrest extended privilege (Access via FileMaker Data API) is granted to
-// the roles of the privilege sets that carry it, per role (#213): the
-// accounts of the role's other sets gain it too, which the report says.
+// The fmrest extended privilege (Access via FileMaker Data API) is carried on
+// each privilege set (#213): sets that carry it get fmrest=true, and sets
+// without it get fmrest=false without role spillover.
 func TestAnalyzeAndConvert_SaveAsXMLCarriesFMRestToRoles(t *testing.T) {
 	doc := `<FMSaveAsXML Has_DDR_INFO="True"><Structure><AddAction>
  <BaseTableCatalog><BaseTable id="129" name="Notes"/></BaseTableCatalog>
@@ -281,91 +280,33 @@ func TestAnalyzeAndConvert_SaveAsXMLCarriesFMRestToRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []CapabilityGrant{{Role: "user", Capability: schema.CapabilityFMRest, Sets: []string{"Clerks"}}}
-	if !reflect.DeepEqual(got.Grants, want) {
-		t.Fatalf("grants = %v, want %v", got.Grants, want)
+	if len(got.Grants) != 0 {
+		t.Fatalf("grants = %v, want none (fmrest now lives on each privilege set)", got.Grants)
 	}
-	privilegeItems := func(items []ReportItem) []ReportItem {
-		var out []ReportItem
-		for _, it := range items {
-			if it.Domain == "privilege" {
-				out = append(out, it)
-			}
-		}
-		return out
+	byName := map[string]schema.BundlePrivilegeSet{}
+	for _, ps := range got.Bundle.PrivilegeSets {
+		byName[ps.Name] = ps
 	}
-	// One item per role. The user role is granted it, and its Desk set,
-	// which does not carry it, gains it too, which is to review; a set the
-	// owner role maps from gains it without carrying it.
-	if translated := privilegeItems(got.Report.Translated); len(translated) != 0 {
-		t.Fatalf("translated privilege items = %+v, want none: each role with a set without fmrest is to review", translated)
+	if !byName["[Full Access]"].FMRest || !byName["Clerks"].FMRest {
+		t.Fatalf("expected [Full Access] and Clerks to carry fmrest: %+v", byName)
 	}
-	byRole := map[string]ReportItem{}
-	for _, it := range privilegeItems(got.Report.ManualActionRequired) {
-		if !strings.Contains(it.Detail, "#213") {
-			t.Errorf("privilege item without #213: %+v", it)
-		}
-		if _, dup := byRole[it.TargetName]; dup {
-			t.Fatalf("two privilege items for the role %s", it.TargetName)
-		}
-		byRole[it.TargetName] = it
+	if byName["Desk"].FMRest || !byName["Desk"].FMApp {
+		t.Fatalf("expected Desk to carry fmapp=true and fmrest=false: %+v", byName["Desk"])
 	}
-	if len(byRole) != 2 || byRole["user"].SourceName != "Clerks, Desk" || byRole["owner"].SourceName != "Owner" ||
-		!strings.Contains(byRole["user"].Detail, `of privilege set(s) "Clerks" is granted to the role "user"`) ||
-		!strings.Contains(byRole["user"].Detail, `"Desk" do not carry fmrest`) {
-		t.Fatalf("manual privilege items = %+v, want the user grant with Desk gaining it, and Owner gaining it through owner", byRole)
+	if byName["Owner"].FMRest {
+		t.Fatalf("expected Owner not to carry fmrest unless listed in ExtendedPrivilegesCatalog: %+v", byName["Owner"])
 	}
-
-	// Withheld at apply time, the grant leaves one item for its role, saying
-	// it was not granted and why; the other roles' items and the counts
-	// follow.
-	translatedCount, manualCount := got.Report.Counts.TranslatedCount, got.Report.Counts.ManualActionCount
-	got.Report.WithholdGrant(got.Grants[0], "the test says so")
-	var user []ReportItem
-	owner := 0
-	for _, it := range privilegeItems(got.Report.ManualActionRequired) {
-		switch it.TargetName {
-		case "user":
-			user = append(user, it)
-		case "owner":
-			owner++
-		}
+	userSetByName := map[string]string{}
+	for _, u := range got.Bundle.Users {
+		userSetByName[u.Username] = u.PrivilegeSetID
 	}
-	if len(user) != 1 || user[0].SourceName != "Clerks" ||
-		!strings.Contains(user[0].Detail, `which was not granted to the role "user" because the test says so`) {
-		t.Fatalf("user privilege items after withholding = %+v, want one saying it was not granted", user)
-	}
-	if owner != 1 {
-		t.Fatalf("owner privilege items after withholding = %d, want 1", owner)
-	}
-	if got.Report.Counts.TranslatedCount != translatedCount || got.Report.Counts.ManualActionCount != manualCount ||
-		len(got.Report.ManualActionRequired) != manualCount {
-		t.Fatalf("counts after withholding = %d translated, %d manual; want %d, %d",
-			got.Report.Counts.TranslatedCount, got.Report.Counts.ManualActionCount, translatedCount, manualCount)
-	}
-
-	// A role whose sets all carry it is granted it as a translation; so
-	// withheld, it becomes the one item to review.
-	only := strings.Replace(doc, `<Account id="4" kind="0" type="FileMaker" enable="True"><Authentication><AccountName>desk</AccountName></Authentication><PrivilegeSetReference id="6" name="Desk"/></Account>`, "", 1)
-	got, err = AnalyzeAndConvert(MigrationRequest{DesignXML: only})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if items := privilegeItems(got.Report.Translated); len(items) != 1 || items[0].TargetName != "user" || items[0].SourceName != "Clerks" {
-		t.Fatalf("translated privilege items = %+v, want Clerks granted to user", items)
-	}
-	translatedCount, manualCount = got.Report.Counts.TranslatedCount, got.Report.Counts.ManualActionCount
-	got.Report.WithholdGrant(got.Grants[0], "the test says so")
-	if items := privilegeItems(got.Report.Translated); len(items) != 0 {
-		t.Fatalf("translated privilege items after withholding = %+v, want none", items)
-	}
-	if got.Report.Counts.TranslatedCount != translatedCount-1 || got.Report.Counts.ManualActionCount != manualCount+1 {
-		t.Fatalf("counts after withholding = %d translated, %d manual; want %d, %d",
-			got.Report.Counts.TranslatedCount, got.Report.Counts.ManualActionCount, translatedCount-1, manualCount+1)
+	if userSetByName["clerk"] != byName["Clerks"].ID || userSetByName["desk"] != byName["Desk"].ID {
+		t.Fatalf("accounts not linked to their privilege sets: %+v", userSetByName)
 	}
 }
 
-// A document without an ExtendedPrivilegesCatalog grants nothing and says so.
+// A document without an ExtendedPrivilegesCatalog leaves fmrest off on
+// non-full-access privilege sets and reports a manual action item.
 func TestAnalyzeAndConvert_FMRestUnknownGrantsNothing(t *testing.T) {
 	doc := `<FMSaveAsXML Has_DDR_INFO="True"><Structure><AddAction>
  <BaseTableCatalog><BaseTable id="129" name="Notes"/></BaseTableCatalog>
@@ -382,9 +323,14 @@ func TestAnalyzeAndConvert_FMRestUnknownGrantsNothing(t *testing.T) {
 	if len(got.Grants) != 0 {
 		t.Fatalf("grants = %v, want none", got.Grants)
 	}
+	for _, ps := range got.Bundle.PrivilegeSets {
+		if ps.Name == "Clerks" && ps.FMRest {
+			t.Fatalf("Clerks should not carry fmrest when ExtendedPrivilegesCatalog is absent")
+		}
+	}
 	found := false
 	for _, it := range got.Report.ManualActionRequired {
-		if it.Domain == "privilege" && it.TargetName == "user" && strings.Contains(it.Detail, "fmrest") {
+		if it.Domain == "privilege" && strings.Contains(it.SourceName, "Clerks") && strings.Contains(it.Detail, "fmrest") {
 			found = true
 		}
 	}
