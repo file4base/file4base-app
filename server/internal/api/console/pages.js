@@ -138,7 +138,7 @@ export function renderSignIn(main, ctx) {
       try {
         const res = await api.login(name.value.trim(), current);
         setToken(res.token);
-        ctx.navigate('#/accounts');
+        ctx.navigate('#/dashboard');
       } catch (err) {
         if (err.code === 'password_change_required') {
           renderChangePassword(main, ctx, name.value.trim(), current, true);
@@ -192,7 +192,7 @@ function renderChangePassword(main, ctx, name, current, required) {
         const res = await api.login(name, next);
         setToken(res.token);
         ctx.flash('success', 'The password was changed.');
-        ctx.navigate('#/accounts');
+        ctx.navigate('#/dashboard');
       } catch (err) {
         ctx.flash(err.code === 'no_server_role' ? 'info' : 'error', `The password was changed. ${err.message}`);
         renderSignIn(main, ctx);
@@ -252,8 +252,11 @@ const accountActions = {
 
 export async function renderAccounts(main, ctx) {
   const msg = messages();
+  const sub = el('nav', { class: 'subnav', attrs: { 'aria-label': 'Administration tabs' } },
+    el('a', { href: '#/accounts', class: 'subnav-btn active', attrs: { 'aria-current': 'page' }, text: 'Server accounts' }),
+    el('a', { href: '#/overview', class: 'subnav-btn', text: 'Access overview' }));
   const body = el('div', { class: 'card' }, el('p', { class: 'hint', text: 'Loading...' }));
-  page(main, 'Server accounts', ctx.takeFlash(), msg.node, newAccountForm(ctx, msg), body);
+  page(main, 'Administration', ctx.takeFlash(), sub, msg.node, newAccountForm(ctx, msg), body);
 
   let accounts;
   try {
@@ -609,7 +612,10 @@ async function chooseLevel(accountName, database, info, isDefaultRow) {
 export async function renderOverview(main, ctx, state = { page: 1, q: '', pending: new Map() }) {
   const msg = messages();
   const flash = ctx.takeFlash();
-  page(main, 'Access overview', flash, msg.node, el('p', { class: 'hint', text: 'Loading...' }));
+  const sub = el('nav', { class: 'subnav', attrs: { 'aria-label': 'Administration tabs' } },
+    el('a', { href: '#/accounts', class: 'subnav-btn', text: 'Server accounts' }),
+    el('a', { href: '#/overview', class: 'subnav-btn active', attrs: { 'aria-current': 'page' }, text: 'Access overview' }));
+  page(main, 'Administration', flash, sub, msg.node, el('p', { class: 'hint', text: 'Loading...' }));
   let matrix;
   let accounts;
   try {
@@ -712,7 +718,7 @@ export async function renderOverview(main, ctx, state = { page: 1, q: '', pendin
 
   const tooMany = accounts.length > cols.length
     ? el('p', { class: 'hint', text: `The overview shows the first ${cols.length} of ${accounts.length} accounts.` }) : null;
-  page(main, 'Access overview', flash, msg.node,
+  page(main, 'Administration', flash, sub, msg.node,
     el('div', { class: 'card' },
       el('div', { class: 'actions spread' }, searchForm, legend),
       el('p', { class: 'hint', text: 'Solutions are rows and server accounts are columns. Select a cell to change its level; save to apply every pending change at once, on every page.' }),

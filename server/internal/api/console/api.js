@@ -140,4 +140,94 @@ export const api = {
   },
   matrix: (page, q) => request(`/access/matrix?page=${page}&page_size=50${q ? `&q=${encodeURIComponent(q)}` : ''}`),
   batchGrants: (changes) => request('/grants/batch', { method: 'POST', body: { changes } }),
+
+  telemetry: (minutes = 30) => request(`/telemetry?minutes=${minutes}`),
+  settings: () => request('/settings'),
+  serverSolutions: () => request('/solutions'),
+  deleteSolution: (database) => request(`/solutions/${encodeURIComponent(database)}`, { method: 'DELETE' }),
+  maintenance: (database) => request(`/maintenance?database=${encodeURIComponent(database)}`),
+  optimizeDatabase: (database, operation) => request('/maintenance/optimize', { method: 'POST', body: { database, operation } }),
+
+  activeSessions: () => request('/sessions'),
+  revokeSession: (id) => request(`/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  schedules: () => request('/schedules'),
+  createSchedule: (body) => request('/schedules', { method: 'POST', body }),
+  updateSchedule: (id, body) => request(`/schedules/${encodeURIComponent(id)}`, { method: 'PUT', body }),
+  runScheduleNow: (id) => request(`/schedules/${encodeURIComponent(id)}/run`, { method: 'POST' }),
+  scheduleRuns: (id) => request(`/schedules/${encodeURIComponent(id)}/runs`),
+  deleteSchedule: (id) => request(`/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  backups: (database = '') => request(`/backups${database ? `?database=${encodeURIComponent(database)}` : ''}`),
+  createBackup: (database, notes = '') => request('/backups', { method: 'POST', body: { database, notes, type: 'manual' } }),
+  restoreBackup: (id) => request(`/backups/${encodeURIComponent(id)}/restore`, { method: 'POST' }),
+  deleteBackup: (id) => request(`/backups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  downloadBackup: (id) => downloadBlob(`/backups/${encodeURIComponent(id)}/download?format=targz`, `${id}.tar.gz`),
+
+  tls: () => request('/tls'),
+  updateTLS: (body) => request('/tls', { method: 'PUT', body }),
+  renewTLS: () => request('/tls/renew', { method: 'POST' }),
+  downloadCA: () => downloadBlob('/tls/ca.crt', 'file4base-local-ca.crt'),
+  downloadTLSBundle: () => downloadBlob('/tls/bundle.pem', 'file4base-tls-bundle.pem'),
+
+  mailProfiles: () => request('/mail-profiles'),
+  putMailProfile: (body) => request('/mail-profiles', { method: 'PUT', body }),
+  deleteMailProfile: (solution = '') => request(`/mail-profiles${solution ? `?solution=${encodeURIComponent(solution)}` : ''}`, { method: 'DELETE' }),
+  testMailProfile: (solution, to) => request('/mail-profiles/test', { method: 'POST', body: { solution, to } }),
+  setServerMailAccess: (solution, allowed) => request('/mail-profiles/server-access', { method: 'PUT', body: { solution, allowed } }),
+
+  notifications: () => request('/notifications'),
+  updateNotifications: (body) => request('/notifications', { method: 'PUT', body }),
+  testNotification: () => request('/notifications/test', { method: 'POST' }),
+
+  auditLogs: () => request('/audit-logs'),
+  clearAuditLogs: () => request('/audit-logs', { method: 'DELETE' }),
+  serviceLogs: (name = 'file4base-api') => request(`/containers/${encodeURIComponent(name)}/logs`),
 };
+
+function triggerBlobDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function saveClientFile(filename, mimeType, text) {
+  triggerBlobDownload(new Blob([text], { type: mimeType }), filename);
+}
+
+export async function downloadBlob(path, fallbackFilename) {
+  const headers = {};
+  if (token()) headers.Authorization = `Bearer ${token()}`;
+  let response;
+  try {
+    response = await fetch(BASE + path, {
+      method: 'GET',
+      headers,
+      credentials: 'omit',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+    });
+  } catch {
+    throw new ApiError(0, null);
+  }
+  if (!response.ok) {
+    let data = null;
+    try { data = JSON.parse(await response.text()); } catch { data = null; }
+    if (response.status === 401) {
+      setToken(null);
+      onUnauthorized();
+    }
+    throw new ApiError(response.status, data);
+  }
+  const disp = response.headers.get('Content-Disposition') || '';
+  const match = disp.match(/filename="?([^";]+)"?/i);
+  const filename = match ? match[1] : fallbackFilename;
+  const blob = await response.blob();
+  triggerBlobDownload(blob, filename);
+}

@@ -89,6 +89,9 @@ type Options struct {
 	// #204), while its Context lasts. Without one they are stored and
 	// listed but not run, and Run Now is refused.
 	Schedules *ScheduleOptions
+	// CORSOrigins lists the web origins allowed by corsMiddleware, reported
+	// read-only by the server console's Access paths view (#200).
+	CORSOrigins []string
 }
 
 // nodeOnlyMethods are the methods Node's HTTP parser accepts that chi does
@@ -222,6 +225,7 @@ func Mount(r chi.Router, dbMgr *dbal.MultiDatabaseManager, sessions *auth.Store,
 	setup.logStartup(controlStore)
 	serverAdminHandler := NewServerAdminHandler(dbMgr, sessions, controlStore, opts.Version)
 	serverAdminHandler.ConfigureAccess(opts.AdminDatabase, opts.BackupsDir)
+	serverAdminHandler.ConfigureRuntime(opts)
 	serverAdminHandler.cutover = cutover
 	serverAdminHandler.ConfigureTLS(opts.TLSDir)
 	serverAdminHandler.configureConsole(setup, throttle, ipResolver)

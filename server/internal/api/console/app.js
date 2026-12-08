@@ -4,6 +4,7 @@
 import { api, token, setToken, whenSignedOut } from './api.js';
 import { el, clear, notice } from './dom.js';
 import { renderSetup, renderSignIn, renderAccounts, renderAccount, renderOverview } from './pages.js';
+import { renderDashboard, renderSolutions, renderBackups, renderConfiguration, renderAccessPaths, renderLogs } from './sections.js';
 
 const main = document.getElementById('main');
 const nav = document.getElementById('nav');
@@ -33,8 +34,13 @@ const ctx = {
 };
 
 const SECTIONS = [
-  { hash: '#/accounts', label: 'Server accounts' },
-  { hash: '#/overview', label: 'Access overview' },
+  { hash: '#/dashboard', label: 'Dashboard' },
+  { hash: '#/solutions', label: 'Solutions' },
+  { hash: '#/backups', label: 'Backups' },
+  { hash: '#/configuration', label: 'Configuration' },
+  { hash: '#/access-paths', label: 'Access paths' },
+  { hash: '#/accounts', label: 'Administration', match: (h) => h.startsWith('#/accounts') || h === '#/overview' },
+  { hash: '#/logs', label: 'Logs & audit' },
 ];
 
 function showChrome(session, current) {
@@ -45,7 +51,8 @@ function showChrome(session, current) {
   if (!signedIn) return;
   for (const s of SECTIONS) {
     const link = el('a', { href: s.hash, text: s.label });
-    if (current.startsWith(s.hash)) link.setAttribute('aria-current', 'page');
+    const active = s.match ? s.match(current) : current.startsWith(s.hash);
+    if (active) link.setAttribute('aria-current', 'page');
     nav.append(link);
   }
   whoName.textContent = session.account ? session.account.name : session.username;
@@ -88,7 +95,7 @@ async function signedOutRoute(hash) {
 }
 
 async function route() {
-  const hash = location.hash || '#/accounts';
+  const hash = location.hash || '#/dashboard';
   if (!token()) {
     ctx.session = null;
     showChrome(null, hash);
@@ -113,14 +120,20 @@ async function route() {
     return;
   }
   if (hash === '#/setup' || hash === '#/sign-in' || hash === '#/' || hash === '#') {
-    ctx.navigate('#/accounts');
+    ctx.navigate('#/dashboard');
     return;
   }
   showChrome(ctx.session, hash);
   const account = hash.match(/^#\/accounts\/(.+)$/);
-  if (account) await renderAccount(main, ctx, decodeURIComponent(account[1]));
+  if (hash === '#/solutions') await renderSolutions(main, ctx);
+  else if (hash === '#/backups') await renderBackups(main, ctx);
+  else if (hash === '#/configuration') await renderConfiguration(main, ctx);
+  else if (hash === '#/access-paths') await renderAccessPaths(main, ctx);
+  else if (hash === '#/logs') await renderLogs(main, ctx);
+  else if (account) await renderAccount(main, ctx, decodeURIComponent(account[1]));
   else if (hash === '#/overview') await renderOverview(main, ctx);
-  else await renderAccounts(main, ctx);
+  else if (hash === '#/accounts') await renderAccounts(main, ctx);
+  else await renderDashboard(main, ctx);
 }
 
 window.addEventListener('hashchange', route);

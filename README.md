@@ -179,10 +179,16 @@ docker logs file4base-api 2>&1 | grep 'setup code'
 ```
 
 Setup happens once: afterwards the page answers that the server is set up, and
-administrators sign in there with their server account. The console manages
-the server accounts (create, enable or disable, delete, password, server roles),
-each account's access to the solutions, and an overview of every account's
-access to every solution. A code set in `FILE4BASE_SETUP_CODE` is used instead
+administrators sign in there with their server account. The console is organized
+into **Dashboard** (sessions by client type, solutions, engine pool, TLS expiry,
+latest backup, and API traffic), **Solutions** (hosted solution list, catalog
+inspection/optimization, backups, deletion, and connected clients with
+disconnect), **Backups** (schedules, run history, and on-demand snapshots),
+**Configuration** (General, TLS & certificates, Send Mail SMTP profiles, and
+alert notifications), **Access paths** (REST API, Web Client, Data API aliases,
+and reserved OData status), **Administration** (server accounts, roles, per-solution
+grants, and access overview), and **Logs & audit** (filterable audit trail with
+CSV/JSON export and API log viewer). A code set in `FILE4BASE_SETUP_CODE` is used instead
 of the printed one and is never logged; a printed code is valid until the
 server restarts. Wrong codes are throttled per client address, but a printed code
 is still accepted from a throttled address, so wrong guesses cannot lock you out.

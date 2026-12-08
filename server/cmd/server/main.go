@@ -472,6 +472,7 @@ func main() {
 		TLSDir:                      tlsStore.Dir(),
 		MaxMigrationUploadBytes:     maxMigrationUpload,
 		MigrationUploadDir:          migrationUploadDir,
+		CORSOrigins:                 corsOrigins,
 		DataAPI:                     dataAPI,
 		Schedules:                   serverSchedules,
 	})

@@ -486,7 +486,6 @@ func TestConsoleSession_OnlyOnServerRoutes(t *testing.T) {
 		assert.Equal(t, http.StatusUnauthorized, rec.Code, "%s %s: %s", route.method, route.path, rec.Body.String())
 	}
 	for _, route := range []struct{ method, path string }{
-		{http.MethodGet, "/api/v1/server/backups"},
 		{http.MethodPost, "/api/v1/server/backups"},
 		{http.MethodGet, "/api/v1/server/maintenance"},
 		// Its snapshot is of the session's database: none to take here.
@@ -497,9 +496,10 @@ func TestConsoleSession_OnlyOnServerRoutes(t *testing.T) {
 		assert.Equal(t, http.StatusForbidden, rec.Code, "%s %s", route.method, route.path)
 		assert.Equal(t, "database_session_required", p.Code, route.path)
 	}
-	// The session survives those refusals.
+	// The session survives those refusals and reaches all server-wide console routes.
 	for _, path := range []string{"/api/v1/server/accounts", "/api/v1/server/access-model", "/api/v1/server/access",
-		"/api/v1/server/sessions", "/api/v1/server/audit-logs", "/api/v1/server/access/matrix"} {
+		"/api/v1/server/sessions", "/api/v1/server/audit-logs", "/api/v1/server/access/matrix",
+		"/api/v1/server/backups", "/api/v1/server/solutions", "/api/v1/server/settings"} {
 		rec := h.do(http.MethodGet, path, token, nil, nil)
 		assert.Equal(t, http.StatusOK, rec.Code, "%s: %s", path, rec.Body.String())
 	}
@@ -727,7 +727,7 @@ func TestConsolePages_AreServedWithStrictHeaders(t *testing.T) {
 		assert.NotEmpty(t, rec.Header().Get("Content-Security-Policy"), ref[1])
 		assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"), ref[1])
 	}
-	for _, name := range []string{"app.js", "api.js", "pages.js", "dom.js", "console.css"} {
+	for _, name := range []string{"app.js", "api.js", "pages.js", "sections.js", "dom.js", "console.css"} {
 		rec := get("/admin/" + name)
 		require.Equal(t, http.StatusOK, rec.Code, name)
 		if strings.HasSuffix(name, ".js") {
