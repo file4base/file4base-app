@@ -98,6 +98,7 @@ Sessions live in server memory, expire after `SESSION_TTL` of inactivity (defaul
 | `401 Unauthorized` | Missing, invalid, expired or revoked token. Sign in again. |
 | `403 Forbidden` | The session's role or layout permissions do not allow the operation. |
 | `429 Too Many Requests` | Too many failed password checks in a row for this database + username + client; `Retry-After` gives the seconds to wait. Covers `POST /api/v1/auth/login` and credential-based database drops. |
+| `503 Service Unavailable` | Database server or server-wide connection budget is saturated (or the control store/database cannot be reached); `Retry-After` indicates seconds before retrying when connections are busy. |
 
 ### Real-time change notifications (`GET /api/v1/realtime`)
 

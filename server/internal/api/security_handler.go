@@ -359,6 +359,10 @@ func (h *SecurityHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	canonical, exists, err := h.dbMgr.LookupDatabase(r.Context(), dbName)
 	if err != nil {
+		if dbal.IsTooManyConnections(err) {
+			telemetry.WriteDatabaseBusy(w, r)
+			return
+		}
 		telemetry.WriteProblem(w, r, http.StatusServiceUnavailable, "Database Unavailable", "the database server is not reachable")
 		return
 	}
@@ -370,6 +374,10 @@ func (h *SecurityHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	driver, err := h.dbMgr.DriverFor(r.Context(), dbName)
 	if err != nil {
+		if dbal.IsTooManyConnections(err) {
+			telemetry.WriteDatabaseBusy(w, r)
+			return
+		}
 		telemetry.WriteProblem(w, r, http.StatusServiceUnavailable, "Database Unavailable", "database '"+dbName+"' is not reachable")
 		return
 	}
@@ -378,17 +386,33 @@ func (h *SecurityHandler) Login(w http.ResponseWriter, r *http.Request) {
 	// Signing in never initializes a database: only databases that already
 	// carry the File4Base catalog accept logins. For those, pending catalog
 	// migrations are applied (idempotent, creates no accounts).
-	if !svc.HasSystemCatalog(r.Context()) {
+	hasCatalog, catErr := svc.HasSystemCatalogErr(r.Context())
+	if catErr != nil {
+		if dbal.IsTooManyConnections(catErr) {
+			telemetry.WriteDatabaseBusy(w, r)
+			return
+		}
+		telemetry.WriteProblem(w, r, http.StatusServiceUnavailable, "Database Unavailable", "database '"+dbName+"' is not reachable")
+		return
+	}
+	if !hasCatalog {
 		telemetry.WriteProblem(w, r, http.StatusUnauthorized, "Authentication Failed", schema.ErrInvalidCredentials.Error())
 		return
 	}
 	if err := svc.EnsureSystemTables(r.Context()); err != nil {
+		if dbal.IsTooManyConnections(err) {
+			telemetry.WriteDatabaseBusy(w, r)
+			return
+		}
 		telemetry.WriteInternalError(w, r, errors.New("failed preparing the system catalog"))
 		return
 	}
 
 	isServer, err := h.takesServerAccountPath(r.Context(), req.Username, dbName)
 	if err != nil {
+		if dbal.IsTooManyConnections(err) {
+			w.Header().Set("Retry-After", telemetry.DatabaseBusyRetryAfter)
+		}
 		writeServerAccountsUnavailable(w, r)
 		return
 	}
@@ -408,6 +432,10 @@ func (h *SecurityHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	user, err := svc.Authenticate(r.Context(), req.Username, req.Password, req.TOTPCode)
 	if err != nil {
+		if dbal.IsTooManyConnections(err) {
+			telemetry.WriteDatabaseBusy(w, r)
+			return
+		}
 		// A missing second factor is not a wrong credential: the first factor
 		// was right, so it does not count against the limit.
 		if !errors.Is(err, schema.ErrMFARequired) {

@@ -171,6 +171,10 @@ func (m *AuthMiddleware) attach(w http.ResponseWriter, r *http.Request) (*http.R
 
 	driver, err := m.dbMgr.DriverFor(r.Context(), sess.Database)
 	if err != nil {
+		if dbal.IsTooManyConnections(err) {
+			telemetry.WriteDatabaseBusy(w, r)
+			return r, false, true
+		}
 		telemetry.WriteProblem(w, r, http.StatusServiceUnavailable, "Database Unavailable",
 			"the database bound to this session is not reachable")
 		return r, false, true
@@ -181,6 +185,9 @@ func (m *AuthMiddleware) attach(w http.ResponseWriter, r *http.Request) (*http.R
 	// accounts, including one created by a sign-in that raced a revocation.
 	stamp, err := m.currentStamp(r.Context(), &sess, driver)
 	if err != nil && !errors.Is(err, schema.ErrAccountNotFound) && !errors.Is(err, control.ErrServerAccountNotFound) {
+		if dbal.IsTooManyConnections(err) {
+			w.Header().Set("Retry-After", telemetry.DatabaseBusyRetryAfter)
+		}
 		telemetry.WriteProblem(w, r, http.StatusServiceUnavailable, "Database Unavailable",
 			"the account of this session could not be checked")
 		return r, false, true
@@ -194,6 +201,9 @@ func (m *AuthMiddleware) attach(w http.ResponseWriter, r *http.Request) (*http.R
 	// cutover was being recorded included, ends here.
 	retired, err := legacySessionRetired(r.Context(), m.cutover, sess)
 	if err != nil {
+		if dbal.IsTooManyConnections(err) {
+			w.Header().Set("Retry-After", telemetry.DatabaseBusyRetryAfter)
+		}
 		writeLegacyCutoverUnavailable(w, r)
 		return r, false, true
 	}
@@ -252,6 +262,9 @@ func (m *AuthMiddleware) attachConsole(w http.ResponseWriter, r *http.Request, t
 	}
 	acc, err := m.serverAccounts.GetServerAccount(r.Context(), sess.ServerAccount)
 	if err != nil && !errors.Is(err, control.ErrServerAccountNotFound) {
+		if dbal.IsTooManyConnections(err) {
+			w.Header().Set("Retry-After", telemetry.DatabaseBusyRetryAfter)
+		}
 		telemetry.WriteProblem(w, r, http.StatusServiceUnavailable, "Accounts Unavailable",
 			"the account of this session could not be checked")
 		return r, false, true

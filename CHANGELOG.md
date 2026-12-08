@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Server-wide database connection budget and `max_connections=300` stack defaults (#291).** `dbal.MultiDatabaseManager` now coordinates all per-solution SQL connection pools (and pinned transactions) under a shared server-wide open-connection cap derived automatically from PostgreSQL `max_connections` or MariaDB `@@max_connections` (or overridden via `FILE4BASE_DB_MAX_OPEN_CONNS` and `FILE4BASE_DB_MAX_OPEN_PER_DB`), reduces per-solution idle connections automatically when many solutions are active, evicts idle connections from least-recently-used solutions when slots fill, avoids tearing down cached pools under transient saturation, and maps engine/budget saturation (`ErrTooManyConnections` / `IsTooManyConnections`) to HTTP `503 Service Unavailable` with a `Retry-After` header. Shipped `deploy/postgres/compose.yml` (`POSTGRES_MAX_CONNECTIONS=300`) and `deploy/mariadb/compose.yml` (`MARIADB_MAX_CONNECTIONS=300`) raise default engine capacity and document PgBouncer transaction-pooling setup in `README.md`.
+
 ## [0.23.0] - 2026-12-07
 
 ### Changed

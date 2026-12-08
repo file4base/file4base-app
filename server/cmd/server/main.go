@@ -86,7 +86,7 @@ func corsMiddleware(allowed []string) func(http.Handler) http.Handler {
 			if allowAny || listed {
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, HEAD, PATCH")
 				w.Header().Set("Access-Control-Allow-Headers", "Accept, Authorization, Content-Type, X-CSRF-Token, X-Requested-With, X-Database-Name, X-File4Base-Encrypted, X-File4Base-Entry, X-File4Base-Validation, Accept-Encryption, traceparent, tracestate, X-Trace-ID")
-				w.Header().Set("Access-Control-Expose-Headers", "Link, Content-Length, Content-Disposition, X-File4Base-Encrypted, X-Original-Content-Type, traceparent, X-Trace-ID, Deprecation, Sunset")
+				w.Header().Set("Access-Control-Expose-Headers", "Link, Content-Length, Content-Disposition, X-File4Base-Encrypted, X-Original-Content-Type, traceparent, X-Trace-ID, Deprecation, Sunset, Retry-After")
 				w.Header().Set("Access-Control-Max-Age", "300")
 			}
 
@@ -301,6 +301,17 @@ func main() {
 		log.Fatalf("Failed initializing multi-database manager: %v", err)
 	}
 	defer dbMgr.Close()
+
+	maxTotalConns := envInt("FILE4BASE_DB_MAX_OPEN_CONNS", 0)
+	maxPerDBConns := envInt("FILE4BASE_DB_MAX_OPEN_PER_DB", 0)
+	if maxTotalConns > 0 || maxPerDBConns > 0 {
+		dbMgr.SetPoolConfig(dbal.PoolConfig{
+			MaxTotalOpen:       maxTotalConns,
+			MaxOpenPerDatabase: maxPerDBConns,
+		})
+		log.Printf("Configured DB connection pool limits (server max open: %d, per-DB max open: %d)",
+			dbMgr.ConnectionLimit(), max(maxPerDBConns, dbal.DefaultMaxOpenConnsPerDatabase))
+	}
 
 	// Initialize Control Store inside protected system database file4base_control.
 	startupCtx, cancelStartup := context.WithTimeout(context.Background(), 30*time.Second)

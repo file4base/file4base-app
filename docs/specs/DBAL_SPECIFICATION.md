@@ -218,3 +218,6 @@ DATABASE_URL=postgres://file4base:dev_password@localhost:5432/file4base_dev?sslm
 ```
 
 The Go server initializes the corresponding `Dialect` and connection pool at bootstrap based on `DB_ENGINE`. Without `DB_ENGINE` it uses `dbal.DefaultEngine` (PostgreSQL), the one place the default is set.
+
+### Server-Wide Connection Budget (`PoolConfig`)
+`MultiDatabaseManager` maintains one `*sql.DB` pool per solution database behind a shared server-wide open-connection budget (`FILE4BASE_DB_MAX_OPEN_CONNS` overrides the cap; otherwise `DeriveServerConnectionLimit` auto-sizes from PostgreSQL `max_connections - superuser_reserved_connections` or MariaDB `@@max_connections`, keeping headroom for `file4base_control` and host tools). As open solution pools grow, idle connections per pool drop automatically from 2 (`5m` idle timeout) to 1 (`30s` idle timeout), and when the server-wide cap is reached, idle connections on least-recently-used solution pools are evicted before opening new connections (`5s` wait timeout). Both pool saturation and engine-level limits (`53300`/`53400`, `1040`/`1203`, PgBouncer) match `dbal.ErrTooManyConnections` / `dbal.IsTooManyConnections` and map to HTTP `503 Service Unavailable` with `Retry-After`.

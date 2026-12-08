@@ -5,6 +5,8 @@ services:
     image: mariadb:11-jammy
     container_name: file4base-mariadb
     restart: unless-stopped
+    command:
+      - "--max-connections=${MARIADB_MAX_CONNECTIONS:-300}"
     environment:
       MARIADB_DATABASE: file4base_dev
       MARIADB_USER: file4base

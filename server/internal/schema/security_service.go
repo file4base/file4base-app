@@ -158,12 +158,18 @@ func (s *Service) Authenticate(ctx context.Context, username, password string, t
 		q = `SELECT id, username, password_hash, role, COALESCE(is_active, TRUE), COALESCE(mfa_enabled, FALSE), COALESCE(mfa_secret, ''), COALESCE(super_owner, FALSE) FROM sys_users WHERE LOWER(username) = LOWER(?) AND id NOT LIKE 'srv-%' LIMIT 1`
 	}
 	if err := db.QueryRowContext(ctx, q, cleanUser).Scan(&id, &uName, &hash, &role, &isActive, &mfaEnabled, &mfaSecret, &superOwner); err != nil {
+		if dbal.IsTooManyConnections(err) {
+			return nil, err
+		}
 		// Fallback for older unmigrated catalog tables in tests
 		qLegacy := `SELECT id, username, password_hash, role, COALESCE(is_active, TRUE) FROM sys_users WHERE LOWER(username) = LOWER($1) AND id NOT LIKE 'srv-%' LIMIT 1`
 		if dialect.Engine() != dbal.EnginePostgres {
 			qLegacy = `SELECT id, username, password_hash, role, COALESCE(is_active, TRUE) FROM sys_users WHERE LOWER(username) = LOWER(?) AND id NOT LIKE 'srv-%' LIMIT 1`
 		}
 		if errLegacy := db.QueryRowContext(ctx, qLegacy, cleanUser).Scan(&id, &uName, &hash, &role, &isActive); errLegacy != nil {
+			if dbal.IsTooManyConnections(errLegacy) {
+				return nil, errLegacy
+			}
 			burnPasswordCheck(password)
 			return nil, ErrInvalidCredentials
 		}
@@ -285,8 +291,22 @@ func (s *Service) EnsureCatalogCurrent(ctx context.Context) error {
 
 // HasSystemCatalog reports whether the database already contains the File4Base user catalog.
 func (s *Service) HasSystemCatalog(ctx context.Context) bool {
+	ok, err := s.HasSystemCatalogErr(ctx)
+	return err == nil && ok
+}
+
+// HasSystemCatalogErr reports whether sys_users is present, distinguishing a
+// missing catalog table from a database connectivity or saturation error.
+func (s *Service) HasSystemCatalogErr(ctx context.Context) (bool, error) {
 	var count int
-	return s.driver.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM sys_users`).Scan(&count) == nil
+	err := s.driver.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM sys_users`).Scan(&count)
+	if err == nil {
+		return true, nil
+	}
+	if dbal.IsUndefinedTable(err) {
+		return false, nil
+	}
+	return false, err
 }
 
 // GetUser returns a single user account by id.

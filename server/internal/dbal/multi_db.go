@@ -3,9 +3,11 @@ package dbal
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -22,12 +24,12 @@ const ControlDatabaseName = "file4base_control"
 // ErrDatabaseExists is returned by CreateDatabase when the database is already present.
 var ErrDatabaseExists = errors.New("database already exists")
 
-// Per-database connection pool limits. Every solution database gets its own
-// pool, so the limits are deliberately small to keep the total bounded.
+// Per-database connection pool limits. Replaced defaults live in pool_budget.go;
+// these constants are preserved here as thin aliases for clarity.
 const (
-	maxOpenConnsPerDatabase = 10
-	maxIdleConnsPerDatabase = 2
-	connMaxIdleTime         = 5 * time.Minute
+	maxOpenConnsPerDatabase = DefaultMaxOpenConnsPerDatabase
+	maxIdleConnsPerDatabase = DefaultMaxIdleConnsPerDatabase
+	connMaxIdleTime         = DefaultConnMaxIdleTime
 )
 
 // protectedDatabases are engine-internal databases that must never be used as
@@ -54,6 +56,12 @@ func IsValidDatabaseName(name string) bool {
 	return validDatabaseName.MatchString(name)
 }
 
+type connectCall struct {
+	done   chan struct{}
+	driver DatabaseDriver
+	err    error
+}
+
 // MultiDatabaseManager manages connection pools across multiple databases on a server.
 //
 // The manager is stateless with respect to callers: it has a fixed default
@@ -66,9 +74,14 @@ type MultiDatabaseManager struct {
 	baseEngine    EngineType
 	baseDSN       string
 	defaultDBName string
-	drivers       map[string]DatabaseDriver
+	drivers       map[string]*managedPool
+	inFlight      map[string]*connectCall
 	dsn           dsnTemplate
 	onClose       []func()
+	budget        *connBudget
+	poolCfg       PoolConfig
+	autoSizeLimit bool
+	probeOnce     sync.Once
 }
 
 // OnClose registers a cleanup callback invoked when Close is called.
@@ -100,8 +113,12 @@ func NewMultiDatabaseManager(engine EngineType, baseDSN string) (*MultiDatabaseM
 		baseEngine:    engine,
 		baseDSN:       baseDSN,
 		defaultDBName: initialDB,
-		drivers:       make(map[string]DatabaseDriver),
+		drivers:       make(map[string]*managedPool),
+		inFlight:      make(map[string]*connectCall),
 		dsn:           parsed,
+		budget:        newConnBudget(defaultFallbackTotalOpenConns, DefaultAcquireTimeout),
+		poolCfg:       PoolConfig{}.withDefaults(),
+		autoSizeLimit: true,
 	}, nil
 }
 
@@ -167,66 +184,318 @@ func (m *MultiDatabaseManager) Ping(ctx context.Context) error {
 	return driver.Ping(ctx)
 }
 
+// SetPoolConfig overrides the server-wide and per-database pool sizing.
+// Passing MaxTotalOpen > 0 disables automatic sizing from engine max_connections.
+func (m *MultiDatabaseManager) SetPoolConfig(cfg PoolConfig) {
+	resolved := cfg.withDefaults()
+	m.mu.Lock()
+	m.poolCfg = resolved
+	if cfg.MaxTotalOpen > 0 {
+		m.autoSizeLimit = false
+		m.budget.setLimit(cfg.MaxTotalOpen)
+	}
+	m.budget.setAcquireTimeout(resolved.AcquireTimeout)
+	pools, maxOpen, maxIdle, idleTime := m.rebalanceSnapshotLocked()
+	m.mu.Unlock()
+	applyPoolLimits(pools, maxOpen, maxIdle, idleTime)
+	if m.budget.openCount() > m.budget.currentLimit() {
+		m.evictIdleConnections("")
+	}
+}
+
+// OpenConnections returns the number of physical connections currently held open
+// across all pools managed by this manager.
+func (m *MultiDatabaseManager) OpenConnections() int {
+	return m.budget.openCount()
+}
+
+// ConnectionLimit returns the active server-wide open-connection cap.
+func (m *MultiDatabaseManager) ConnectionLimit() int {
+	return m.budget.currentLimit()
+}
+
 // GetDriver returns or establishes a DatabaseDriver for the specified database
 func (m *MultiDatabaseManager) GetDriver(ctx context.Context, dbName string) (DatabaseDriver, error) {
 	if dbName == "" {
 		dbName = m.defaultDBName
 	}
 
-	m.mu.RLock()
-	driver, exists := m.drivers[dbName]
-	m.mu.RUnlock()
+	for {
+		m.mu.RLock()
+		entry := m.drivers[dbName]
+		m.mu.RUnlock()
 
-	if exists {
-		if err := driver.Ping(ctx); err == nil {
-			return driver, nil
+		var broken *managedPool
+		if entry != nil {
+			entry.touch()
+			if err := entry.driver.Ping(ctx); err == nil {
+				return entry.driver, nil
+			} else if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			} else if IsTooManyConnections(err) {
+				// Shed idle connections from older pools rather than tearing
+				// down a cached pool under transient saturation.
+				m.evictIdleForce(dbName, 4)
+				if retryErr := entry.driver.Ping(ctx); retryErr == nil {
+					return entry.driver, nil
+				} else if ctxErr := ctx.Err(); ctxErr != nil {
+					return nil, ctxErr
+				} else {
+					return nil, retryErr
+				}
+			}
+			broken = entry
 		}
-		// A ping cut short by the caller says nothing of the pool.
-		if err := ctx.Err(); err != nil {
+
+		m.mu.Lock()
+		current := m.drivers[dbName]
+		if current != nil && current != broken {
+			m.mu.Unlock()
+			current.touch()
+			if err := current.driver.Ping(ctx); err == nil {
+				return current.driver, nil
+			} else if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			} else if IsTooManyConnections(err) {
+				return nil, err
+			}
+			broken = current
+			m.mu.Lock()
+		}
+
+		if call, waiting := m.inFlight[dbName]; waiting {
+			m.mu.Unlock()
+			select {
+			case <-call.done:
+				if call.err == nil {
+					return call.driver, nil
+				}
+				if errors.Is(call.err, context.Canceled) && ctx.Err() == nil {
+					continue
+				}
+				return nil, call.err
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+
+		call := &connectCall{done: make(chan struct{})}
+		m.inFlight[dbName] = call
+		if broken != nil && m.drivers[dbName] == broken {
+			delete(m.drivers, dbName)
+		} else {
+			broken = nil
+		}
+		dsn := m.buildDSNLocked(dbName)
+		m.mu.Unlock()
+
+		if broken != nil {
+			_ = broken.driver.Close()
+		}
+
+		newDriver, err := m.openManagedDriver(ctx, dbName, dsn)
+
+		m.mu.Lock()
+		delete(m.inFlight, dbName)
+		var (
+			pools    []*managedPool
+			maxOpen  int
+			maxIdle  int
+			idleTime time.Duration
+			autoSize bool
+		)
+		if err == nil {
+			newEntry := &managedPool{name: dbName, driver: newDriver}
+			newEntry.touch()
+			m.drivers[dbName] = newEntry
+			pools, maxOpen, maxIdle, idleTime = m.rebalanceSnapshotLocked()
+			autoSize = m.autoSizeLimit
+		}
+		call.driver = newDriver
+		call.err = err
+		close(call.done)
+		m.mu.Unlock()
+
+		if err != nil {
 			return nil, err
 		}
-	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	// Double check after acquiring write lock
-	stale, exists := m.drivers[dbName]
-	if exists {
-		if err := stale.Ping(ctx); err == nil {
-			return stale, nil
+		applyPoolLimits(pools, maxOpen, maxIdle, idleTime)
+		if autoSize {
+			m.probeOnce.Do(func() {
+				m.detectEngineLimit(newDriver)
+			})
 		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		delete(m.drivers, dbName)
+		return newDriver, nil
 	}
-	dsn := m.buildDSNLocked(dbName)
-	if exists {
-		_ = stale.Close()
-	}
+}
 
-	newDriver, err := Connect(DriverConfig{
-		EngineType: m.baseEngine,
-		DSN:        dsn,
-	})
+func (m *MultiDatabaseManager) openManagedConnector(dbName, rawDSN string) (driver.Connector, Dialect, error) {
+	baseConn, dialect, err := openBaseConnector(m.baseEngine, rawDSN)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &managedConnector{
+		dbName:     dbName,
+		inner:      baseConn,
+		budget:     m.budget,
+		evict:      m.evictIdleConnections,
+		evictForce: m.evictIdleForce,
+		onTouch:    func() { m.touchPool(dbName) },
+	}, dialect, nil
+}
+
+func (m *MultiDatabaseManager) openManagedDriver(ctx context.Context, dbName, rawDSN string) (DatabaseDriver, error) {
+	connector, dialect, err := m.openManagedConnector(dbName, rawDSN)
 	if err != nil {
 		return nil, fmt.Errorf("failed connecting to database %s: %w", dbName, err)
 	}
+	sqlDB := sql.OpenDB(connector)
+	m.mu.RLock()
+	cfg := m.poolCfg
+	targetIdle, idleTime := m.idleLimitsLocked(len(m.drivers) + 1)
+	m.mu.RUnlock()
+	sqlDB.SetMaxOpenConns(min(cfg.MaxOpenPerDatabase, m.budget.currentLimit()))
+	sqlDB.SetMaxIdleConns(min(targetIdle, cfg.MaxOpenPerDatabase))
+	sqlDB.SetConnMaxIdleTime(idleTime)
 
+	newDriver := NewGenericDriver(dialect, sqlDB)
 	if err := newDriver.Ping(ctx); err != nil {
 		_ = newDriver.Close()
 		return nil, fmt.Errorf("ping failed for database %s: %w", dbName, err)
 	}
-
-	if pool := newDriver.DB(); pool != nil {
-		pool.SetMaxOpenConns(maxOpenConnsPerDatabase)
-		pool.SetMaxIdleConns(maxIdleConnsPerDatabase)
-		pool.SetConnMaxIdleTime(connMaxIdleTime)
-	}
-
-	m.drivers[dbName] = newDriver
 	return newDriver, nil
+}
+
+func (m *MultiDatabaseManager) touchPool(dbName string) {
+	m.mu.RLock()
+	entry := m.drivers[dbName]
+	m.mu.RUnlock()
+	if entry != nil {
+		entry.touch()
+	}
+}
+
+func (m *MultiDatabaseManager) detectEngineLimit(driver DatabaseDriver) {
+	if driver == nil {
+		return
+	}
+	usable, ok := queryUsableEngineConnections(context.Background(), m.baseEngine, driver.DB())
+	if !ok {
+		return
+	}
+	derived := DeriveServerConnectionLimit(usable)
+	m.mu.Lock()
+	if !m.autoSizeLimit {
+		m.mu.Unlock()
+		return
+	}
+	m.budget.setLimit(derived)
+	pools, maxOpen, maxIdle, idleTime := m.rebalanceSnapshotLocked()
+	m.mu.Unlock()
+	applyPoolLimits(pools, maxOpen, maxIdle, idleTime)
+	if m.budget.openCount() > m.budget.currentLimit() {
+		m.evictIdleConnections("")
+	}
+}
+
+func (m *MultiDatabaseManager) idleLimitsLocked(poolCount int) (int, time.Duration) {
+	totalLimit := m.budget.currentLimit()
+	idleBudget := max(2, totalLimit/2)
+	targetIdle := m.poolCfg.MaxIdlePerDatabase
+	targetIdleTime := m.poolCfg.ConnMaxIdleTime
+	if poolCount*targetIdle > idleBudget {
+		targetIdle = min(1, targetIdle)
+		targetIdleTime = min(targetIdleTime, shortConnMaxIdleTime)
+	}
+	return targetIdle, targetIdleTime
+}
+
+func (m *MultiDatabaseManager) rebalanceSnapshotLocked() ([]*managedPool, int, int, time.Duration) {
+	pools := make([]*managedPool, 0, len(m.drivers))
+	for _, p := range m.drivers {
+		pools = append(pools, p)
+	}
+	maxOpen := min(m.poolCfg.MaxOpenPerDatabase, m.budget.currentLimit())
+	maxIdle, idleTime := m.idleLimitsLocked(len(pools))
+	maxIdle = min(maxIdle, maxOpen)
+	return pools, maxOpen, maxIdle, idleTime
+}
+
+func applyPoolLimits(pools []*managedPool, maxOpen, maxIdle int, idleTime time.Duration) {
+	for _, p := range pools {
+		db := p.driver.DB()
+		if db == nil {
+			continue
+		}
+		p.evictMu.Lock()
+		db.SetMaxOpenConns(maxOpen)
+		db.SetMaxIdleConns(maxIdle)
+		db.SetConnMaxIdleTime(idleTime)
+		p.evictMu.Unlock()
+	}
+}
+
+func (m *MultiDatabaseManager) evictCandidatePools(excludeDB string) ([]*managedPool, int) {
+	m.mu.RLock()
+	targetIdle, _ := m.idleLimitsLocked(len(m.drivers))
+	candidates := make([]*managedPool, 0, len(m.drivers))
+	var adminPool *managedPool
+	for _, p := range m.drivers {
+		if strings.EqualFold(p.name, excludeDB) {
+			continue
+		}
+		if strings.EqualFold(p.name, m.defaultDBName) {
+			adminPool = p
+			continue
+		}
+		candidates = append(candidates, p)
+	}
+	m.mu.RUnlock()
+
+	sort.Slice(candidates, func(i, j int) bool {
+		return candidates[i].lastUsed.Load() < candidates[j].lastUsed.Load()
+	})
+	if adminPool != nil {
+		candidates = append(candidates, adminPool)
+	}
+	return candidates, targetIdle
+}
+
+func (m *MultiDatabaseManager) evictIdleConnections(excludeDB string) {
+	candidates, targetIdle := m.evictCandidatePools(excludeDB)
+	for _, p := range candidates {
+		if m.budget.hasFreeSlot() {
+			return
+		}
+		db := p.driver.DB()
+		if db == nil || db.Stats().Idle == 0 {
+			continue
+		}
+		p.evictMu.Lock()
+		db.SetMaxIdleConns(0)
+		db.SetMaxIdleConns(targetIdle)
+		p.evictMu.Unlock()
+	}
+}
+
+func (m *MultiDatabaseManager) evictIdleForce(excludeDB string, maxPools int) {
+	candidates, targetIdle := m.evictCandidatePools(excludeDB)
+	evicted := 0
+	for _, p := range candidates {
+		if maxPools > 0 && evicted >= maxPools {
+			return
+		}
+		db := p.driver.DB()
+		if db == nil || db.Stats().Idle == 0 {
+			continue
+		}
+		p.evictMu.Lock()
+		db.SetMaxIdleConns(0)
+		db.SetMaxIdleConns(targetIdle)
+		p.evictMu.Unlock()
+		evicted++
+	}
 }
 
 func (m *MultiDatabaseManager) buildDSNLocked(dbName string) string {
@@ -392,12 +661,20 @@ func (m *MultiDatabaseManager) DropDatabase(ctx context.Context, dbName string) 
 	dbName = strings.ToLower(strings.TrimSpace(dbName))
 
 	// Close driver connection to target db if open in pool
+	var dropped []DatabaseDriver
 	m.mu.Lock()
-	if d, ok := m.drivers[dbName]; ok {
-		_ = d.Close()
-		delete(m.drivers, dbName)
+	for k, p := range m.drivers {
+		if strings.EqualFold(k, dbName) {
+			dropped = append(dropped, p.driver)
+			delete(m.drivers, k)
+		}
 	}
+	pools, maxOpen, maxIdle, idleTime := m.rebalanceSnapshotLocked()
 	m.mu.Unlock()
+	for _, d := range dropped {
+		_ = d.Close()
+	}
+	applyPoolLimits(pools, maxOpen, maxIdle, idleTime)
 
 	// Connect through the administrative database to execute DROP DATABASE
 	adminDriver, err := m.GetDriver(ctx, m.defaultDBName)
@@ -495,14 +772,18 @@ func (m *MultiDatabaseManager) Close() error {
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	closing := make([]DatabaseDriver, 0, len(m.drivers))
+	for name, p := range m.drivers {
+		closing = append(closing, p.driver)
+		delete(m.drivers, name)
+	}
+	m.mu.Unlock()
 
 	var firstErr error
-	for name, d := range m.drivers {
+	for _, d := range closing {
 		if err := d.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
-		delete(m.drivers, name)
 	}
 	return firstErr
 }

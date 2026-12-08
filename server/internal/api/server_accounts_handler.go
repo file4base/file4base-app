@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/file4base/file4base-app/server/internal/control"
+	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/telemetry"
 	"github.com/go-chi/chi/v5"
 )
@@ -1146,6 +1147,9 @@ func writeServerAccountError(w http.ResponseWriter, r *http.Request, err error) 
 	case errors.Is(err, control.ErrInvalidServerAccount):
 		telemetry.WriteValidationProblem(w, r, err.Error(), nil)
 	default:
+		if dbal.IsTooManyConnections(err) {
+			w.Header().Set("Retry-After", telemetry.DatabaseBusyRetryAfter)
+		}
 		telemetry.WriteProblem(w, r, http.StatusServiceUnavailable, "Accounts Unavailable",
 			"the server accounts could not be read or written; try again later")
 	}

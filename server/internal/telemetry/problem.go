@@ -5,7 +5,13 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/file4base/file4base-app/server/internal/dbal"
 )
+
+// DatabaseBusyRetryAfter is the Retry-After delay (in seconds) returned with
+// 503 Service Unavailable when the database connection limit is reached (#291).
+const DatabaseBusyRetryAfter = "2"
 
 // ProblemDetails represents an RFC 9457 compliant error response.
 type ProblemDetails struct {
@@ -104,8 +110,22 @@ func WriteValidationProblem(w http.ResponseWriter, r *http.Request, detail strin
 	_ = json.NewEncoder(w).Encode(prob)
 }
 
-// WriteInternalError formats any Go error into a 500 ProblemDetails response.
+// WriteDatabaseBusy writes a 503 Service Unavailable RFC 9457 response with
+// Retry-After when the SQL engine or server-wide connection budget has no free
+// connections (#291).
+func WriteDatabaseBusy(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Retry-After", DatabaseBusyRetryAfter)
+	WriteProblem(w, r, http.StatusServiceUnavailable, "Database Busy",
+		"the database server has no free connections; try again shortly")
+}
+
+// WriteInternalError formats any Go error into a 500 ProblemDetails response,
+// except transient connection exhaustion which answers 503 with Retry-After.
 func WriteInternalError(w http.ResponseWriter, r *http.Request, err error) {
+	if dbal.IsTooManyConnections(err) {
+		WriteDatabaseBusy(w, r)
+		return
+	}
 	detail := "An unexpected server error occurred."
 	if err != nil {
 		detail = fmt.Sprintf("%v", err)

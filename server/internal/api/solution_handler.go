@@ -277,6 +277,10 @@ func (h *SolutionHandler) CreateDatabase(w http.ResponseWriter, r *http.Request)
 
 	// 1. Create the physical database
 	if err := h.dbMgr.CreateDatabase(r.Context(), dbName); err != nil {
+		if dbal.IsTooManyConnections(err) {
+			telemetry.WriteDatabaseBusy(w, r)
+			return
+		}
 		if errors.Is(err, dbal.ErrDatabaseExists) {
 			telemetry.WriteProblem(w, r, http.StatusConflict, "Database Already Exists",
 				"database '"+dbName+"' already exists; sign in with its credentials instead")
@@ -513,10 +517,17 @@ func (h *SolutionHandler) DeleteDatabase(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := h.opts.ControlStore.RemoveDatabaseGrants(r.Context(), name); err != nil {
+		if dbal.IsTooManyConnections(err) {
+			w.Header().Set("Retry-After", telemetry.DatabaseBusyRetryAfter)
+		}
 		writeServerAccountsUnavailable(w, r)
 		return
 	}
 	if err := h.dbMgr.DropDatabase(r.Context(), name); err != nil {
+		if dbal.IsTooManyConnections(err) {
+			telemetry.WriteDatabaseBusy(w, r)
+			return
+		}
 		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Database Deletion Error", err.Error())
 		return
 	}

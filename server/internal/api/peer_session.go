@@ -59,6 +59,10 @@ func resolvePeerSession(
 
 	driver, err := dbMgr.DriverFor(r.Context(), sess.Database)
 	if err != nil {
+		if dbal.IsTooManyConnections(err) {
+			telemetry.WriteDatabaseBusy(w, r)
+			return end, false
+		}
 		telemetry.WriteProblem(w, r, http.StatusServiceUnavailable, "Database Unavailable",
 			"the solution "+database+" is not reachable")
 		return end, false
@@ -68,6 +72,15 @@ func resolvePeerSession(
 	// with, the same check every authenticated request makes. Without it a
 	// revoked or demoted account could still act through another solution.
 	stamp, err := schema.NewService(driver).CurrentAccountStamp(r.Context(), sess.UserID)
+	if err != nil && !errors.Is(err, schema.ErrAccountNotFound) {
+		if dbal.IsTooManyConnections(err) {
+			telemetry.WriteDatabaseBusy(w, r)
+			return end, false
+		}
+		telemetry.WriteProblem(w, r, http.StatusServiceUnavailable, "Database Unavailable",
+			"the account of the peer_token could not be checked")
+		return end, false
+	}
 	if err != nil || stamp != sess.Stamp {
 		sessions.Revoke(token)
 		telemetry.WriteProblem(w, r, http.StatusForbidden, "Peer Token Rejected",

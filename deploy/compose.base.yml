@@ -27,6 +27,10 @@ services:
       # Proxies whose X-Forwarded-For the API believes (audit log, login
       # throttle). Empty: none. See .env.example.
       FILE4BASE_TRUSTED_PROXIES: "${FILE4BASE_TRUSTED_PROXIES:-}"
+      # Server-wide database connection budget across all hosted solutions
+      # (empty auto-sizes from the engine's max_connections). See .env.example.
+      FILE4BASE_DB_MAX_OPEN_CONNS: "${FILE4BASE_DB_MAX_OPEN_CONNS:-}"
+      FILE4BASE_DB_MAX_OPEN_PER_DB: "${FILE4BASE_DB_MAX_OPEN_PER_DB:-}"
       # Largest FileMaker migration upload (native .fmp12 copy) a signed-in
       # admin or owner may send, and how long a migration may run. Raise the
       # Web Client's client_max_body_size for /api/v1/solutions/migrate/ too.
