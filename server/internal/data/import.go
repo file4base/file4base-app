@@ -223,7 +223,9 @@ var dateLayouts = map[DateOrder][]string{
 }
 
 var timestampLayouts = []string{
-	time.RFC3339,
+	time.RFC3339Nano,
+	"2006-01-02T15:04:05.999999999",
+	"2006-01-02 15:04:05.999999999",
 	"2006-01-02T15:04:05",
 	"2006-01-02 15:04:05",
 	"2006-01-02 15:04",
@@ -282,7 +284,7 @@ func coerce(fieldType dbal.AgnosticFieldType, text string, order DateOrder) (int
 		}
 		for _, layout := range timestampLayouts {
 			if at, err := time.Parse(layout, trimmed); err == nil {
-				return at.Format(time.RFC3339), nil
+				return at.Format(time.RFC3339Nano), nil
 			}
 		}
 		return nil, errors.New("is not a date and time")

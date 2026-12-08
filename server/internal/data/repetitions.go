@@ -294,6 +294,11 @@ func joinRepetitionText(fieldType dbal.AgnosticFieldType, field string, reps int
 func (r *relatedReader) fillRepetitions(key string, c calculation, env calc.Context, row map[string]interface{}) {
 	for rep := 2; rep <= c.reps; rep++ {
 		k := repetition.Key(c.field, rep)
+		if c.skipIfEmpty && calc.AllReferencedEmpty(c.expr, env, rep) {
+			delete(row, k)
+			r.values[key+"["+strconv.Itoa(rep)+"]"] = nil
+			continue
+		}
 		answer, err := calc.EvaluateRepetition(c.expr, env, c.result, rep)
 		if err != nil || answer == nil {
 			delete(row, k)

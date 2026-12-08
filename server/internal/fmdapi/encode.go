@@ -17,9 +17,13 @@ type Field struct {
 	Value any
 }
 
+// RawNumber is a pre-validated JSON number emitted verbatim so its exact
+// spelling (including trailing zeros or >15-digit decimals) is preserved.
+type RawNumber string
+
 // Marshal encodes v as FileMaker Server's front end does with
 // JSON.stringify. v is built from nil, bool, string, int, int64, float64,
-// Object, []Object and []any; anything else is a programming error.
+// RawNumber, Object, []Object and []any; anything else is a programming error.
 func Marshal(v any) []byte {
 	return appendJSON(nil, v)
 }
@@ -32,6 +36,8 @@ func appendJSON(buf []byte, v any) []byte {
 		return strconv.AppendBool(buf, x)
 	case string:
 		return appendJSString(buf, x)
+	case RawNumber:
+		return append(buf, x...)
 	case int:
 		return strconv.AppendInt(buf, int64(x), 10)
 	case int64:

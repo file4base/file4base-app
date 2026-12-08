@@ -251,6 +251,181 @@ func EvaluateValue(expr *Expr, ctx Context) (Value, error) {
 	return evaluateAt(expr, ctx, 1)
 }
 
+// AllReferencedEmpty reports whether e references at least one field and every
+// referenced field holds an empty value for repetition rep, matching FileMaker's
+// "Do not evaluate if all referenced fields are empty" option.
+func AllReferencedEmpty(e *Expr, ctx Context, rep int) bool {
+	if e == nil || e.root == nil {
+		return false
+	}
+	if rep < 1 {
+		rep = 1
+	}
+	ev := &evaluator{
+		ctx:       ctx,
+		loc:       ctx.Locale().orISO(),
+		lib:       e.lib,
+		known:     e.known,
+		precision: precision,
+		now:       Now(),
+		rep:       rep,
+	}
+	hasFieldRef := false
+	nonEmptyFound := false
+	entered := map[string]bool{}
+
+	var walk func(n node)
+	walk = func(n node) {
+		if n == nil || nonEmptyFound {
+			return
+		}
+		switch t := n.(type) {
+		case callNode:
+			if t.name == "EXTEND" {
+				ev.extend++
+				for _, arg := range t.args {
+					walk(arg)
+				}
+				ev.extend--
+				return
+			}
+			if use, ok := wholeUse(t); ok {
+				f := t.args[0].(fieldNode)
+				hasFieldRef = true
+				if f.missing {
+					nonEmptyFound = true
+					return
+				}
+				switch use {
+				case UseTotals:
+					totals, tok, err := ev.relatedTotals(t)
+					if err != nil {
+						nonEmptyFound = true
+						return
+					}
+					if tok {
+						if totals.Values > 0 {
+							nonEmptyFound = true
+							return
+						}
+					} else if vals, rerr := ev.relatedValues(f); rerr != nil || len(nonEmpty(vals)) > 0 {
+						nonEmptyFound = true
+						return
+					}
+				case UseLast:
+					val, lok, err := ev.relatedNth(f, -1)
+					if err != nil {
+						nonEmptyFound = true
+						return
+					}
+					if lok {
+						if !val.isEmpty() {
+							nonEmptyFound = true
+							return
+						}
+					} else if vals, rerr := ev.relatedValues(f); rerr != nil || len(nonEmpty(vals)) > 0 {
+						nonEmptyFound = true
+						return
+					}
+				case UseNth:
+					for _, arg := range t.args[1:] {
+						walk(arg)
+						if nonEmptyFound {
+							return
+						}
+					}
+					idxVal, ierr := ev.eval(t.args[1])
+					if ierr != nil {
+						nonEmptyFound = true
+						return
+					}
+					nIdx := int(idxVal.asNumber(ev.loc).IntPart())
+					if nIdx >= 1 {
+						val, nok, err := ev.relatedNth(f, nIdx)
+						if err != nil {
+							nonEmptyFound = true
+							return
+						}
+						if nok {
+							if !val.isEmpty() {
+								nonEmptyFound = true
+								return
+							}
+						} else if vals, rerr := ev.relatedValues(f); rerr != nil || len(nonEmpty(vals)) > 0 {
+							nonEmptyFound = true
+							return
+						}
+					}
+					return
+				case UseAll:
+					if vals, rerr := ev.relatedValues(f); rerr != nil || len(nonEmpty(vals)) > 0 {
+						nonEmptyFound = true
+						return
+					}
+				}
+				for _, arg := range t.args[1:] {
+					walk(arg)
+				}
+				return
+			}
+			if len(t.args) == 1 {
+				switch t.name {
+				case "SUM", "COUNT", "AVERAGE", "MIN", "MAX", "LIST", "STDEV", "STDEVP", "VARIANCE", "VARIANCEP":
+					if f, ok := t.args[0].(fieldNode); ok && f.repetition == nil {
+						hasFieldRef = true
+						if f.missing {
+							nonEmptyFound = true
+							return
+						}
+						if f.table != "" {
+							if vals, rerr := ev.relatedValues(f); rerr != nil || len(nonEmpty(vals)) > 0 {
+								nonEmptyFound = true
+							}
+							return
+						}
+						if vals, repeats, rerr := ev.repetitionValues(f); repeats || rerr != nil {
+							if rerr != nil || len(nonEmpty(vals)) > 0 {
+								nonEmptyFound = true
+							}
+							return
+						}
+					}
+				}
+			}
+		case fieldNode:
+			hasFieldRef = true
+			if t.missing {
+				nonEmptyFound = true
+				return
+			}
+			if t.repetition != nil {
+				walk(t.repetition)
+				if nonEmptyFound {
+					return
+				}
+			}
+			v, err := ev.readField(t)
+			if err != nil || !v.isEmpty() {
+				nonEmptyFound = true
+			}
+			return
+		}
+		if body := e.customBody(n, entered); body != nil {
+			for _, child := range children(n) {
+				walk(child)
+			}
+			walk(body)
+			return
+		}
+		for _, child := range children(n) {
+			walk(child)
+		}
+	}
+
+	walk(e.root)
+	return hasFieldRef && !nonEmptyFound
+}
+
 func evaluateAt(expr *Expr, ctx Context, rep int) (value, error) {
 	if rep < 1 {
 		rep = 1
@@ -345,7 +520,7 @@ func (v value) store(at int, result ResultType, loc *Locale) (any, error) {
 		if !ok {
 			return nil, errorAt(at, "the result of the formula is not a timestamp: %q", v.asText(loc))
 		}
-		return toTime(secs).Format(time.RFC3339), nil
+		return toTime(secs).Format(time.RFC3339Nano), nil
 	default:
 		return v.asText(loc), nil
 	}

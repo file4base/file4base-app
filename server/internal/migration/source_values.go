@@ -11,6 +11,7 @@ import (
 	"github.com/file4base/file4base-app/server/internal/data"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/sourcetext"
+	"github.com/shopspring/decimal"
 )
 
 // sourceTextKey is the reserved row key a migrated row carries its original
@@ -177,7 +178,15 @@ func interpretSourceValue(text, kind string, loc *sourceLocale, dateOrder data.D
 	switch kind {
 	case "NUMBER":
 		if literal, ok := localeNumberLiteral(text, loc); ok {
-			return literal, "", nil
+			normalized := text
+			if loc.Decimal == ',' {
+				normalized = strings.Replace(text, ",", ".", 1)
+			}
+			canonical, exact := canonicalStoredDecimal(literal)
+			if exact && normalized == canonical {
+				return literal, "", nil
+			}
+			return literal, text, nil
 		}
 		if number, ok := fileMakerNumber(text, loc.Decimal); ok {
 			return number, text, nil
@@ -215,6 +224,25 @@ func interpretSourceValue(text, kind string, loc *sourceLocale, dateOrder data.D
 // of a second is kept.
 func timeOfDay(at time.Time) string {
 	return time.Date(1, time.January, 1, at.Hour(), at.Minute(), at.Second(), at.Nanosecond(), time.UTC).Format(time.RFC3339Nano)
+}
+
+// canonicalStoredDecimal returns the spelling that survives PostgreSQL NUMERIC
+// and MariaDB DECIMAL(65, 10) + TrimNumericText unchanged. If false, the
+// literal has more than 10 fractional digits or formatting differences that
+// must be preserved in sourcetext.
+func canonicalStoredDecimal(literal string) (string, bool) {
+	d, err := decimal.NewFromString(literal)
+	if err != nil {
+		return "", false
+	}
+	trimmed := dbal.TrimNumericText(d.String())
+	if trimmed == "" || trimmed == "-0" {
+		trimmed = "0"
+	}
+	if _, frac, hasDot := strings.Cut(trimmed, "."); hasDot && len(frac) > 10 {
+		return "", false
+	}
+	return trimmed, true
 }
 
 // countSourceTexts counts the values of migrated rows kept with their

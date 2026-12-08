@@ -14,6 +14,7 @@ import (
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/fmsql"
 	"github.com/file4base/file4base-app/server/internal/repetition"
+	"github.com/file4base/file4base-app/server/internal/sourcetext"
 )
 
 // Unstored calculations, and the related records they read.
@@ -78,7 +79,9 @@ type relatedReader struct {
 	overflow map[string]bool
 	sums     map[string]calc.RelatedTotals
 	// sqlTables keeps the fields of each table an ExecuteSQL query reads.
-	sqlTables map[string]*fmsql.Table
+	sqlTables        map[string]*fmsql.Table
+	mariaNumberTexts map[string]sourcetext.Texts
+	mariaTextsLoaded map[string]bool
 }
 
 // readState is what the readers of every solution a request reaches share.
@@ -285,7 +288,13 @@ func (r *relatedReader) fill(ctx context.Context, tableName string, rows []map[s
 				ownReader:      r,
 				ownTable:       tableName,
 			}
-			answer, err := calc.EvaluateWith(c.expr, env, c.result)
+			var answer interface{}
+			var err error
+			if c.skipIfEmpty && calc.AllReferencedEmpty(c.expr, env, 1) {
+				answer = nil
+			} else {
+				answer, err = calc.EvaluateWith(c.expr, env, c.result)
+			}
 			delete(r.computing, key)
 			if err != nil {
 				answer = nil
@@ -336,7 +345,7 @@ func rowValue(answer interface{}, fieldType dbal.AgnosticFieldType) interface{} 
 				return t
 			}
 		case dbal.FieldTypeTimestamp:
-			if t, err := time.Parse(time.RFC3339, v); err == nil {
+			if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
 				return t
 			}
 		}

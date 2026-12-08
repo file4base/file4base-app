@@ -48,6 +48,9 @@ func dateValue(day int64) value           { return value{kind: kindDate, num: de
 func timeOfDayValue(secs decimal.Decimal) value {
 	return value{kind: kindTime, num: secs}
 }
+
+// TimeValue constructs a calc time/duration Value from total seconds.
+func TimeValue(secs decimal.Decimal) Value { return timeOfDayValue(secs) }
 func timestampValue(secs decimal.Decimal) value { return value{kind: kindTimestamp, num: secs} }
 
 func boolValue(b bool) value {
@@ -180,6 +183,7 @@ func Typed(t ResultType, raw any) any {
 			return numberValue(n)
 		}
 	case time.Time:
+		r = r.UTC()
 		switch t {
 		case ResultTimestamp:
 			return timestampValue(timestampSeconds(r))
@@ -193,6 +197,7 @@ func Typed(t ResultType, raw any) any {
 // fromTime reads a moment from the database: midnight in UTC is a date, as a
 // DATE column comes back, and anything else a timestamp of its wall clock.
 func fromTime(t time.Time) value {
+	t = t.UTC()
 	if t.Hour() == 0 && t.Minute() == 0 && t.Second() == 0 && t.Nanosecond() == 0 {
 		return dateValue(dayNumber(t.Year(), int(t.Month()), t.Day()))
 	}
@@ -434,6 +439,7 @@ func floorDiv(a, b int64) int64 {
 func floorMod(a, b int64) int64 { return a - floorDiv(a, b)*b }
 
 func timestampSeconds(t time.Time) decimal.Decimal {
+	t = t.UTC()
 	day := dayNumber(t.Year(), int(t.Month()), t.Day())
 	secs := int64(t.Hour()*3600 + t.Minute()*60 + t.Second())
 	whole := decimal.NewFromInt((day-1)*secondsPerDay + secs)
@@ -452,5 +458,5 @@ func toTime(secs decimal.Decimal) time.Time {
 	rem := floorMod(total, secondsPerDay)
 	y, m, d := civil(day)
 	return time.Date(int(y), time.Month(m), int(d), int(rem/3600), int(rem%3600/60), int(rem%60),
-		int(frac.Mul(decimal.New(1, 9)).IntPart()), time.UTC)
+		int(frac.Mul(decimal.New(1, 9)).Round(0).IntPart()), time.UTC)
 }

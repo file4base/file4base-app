@@ -72,6 +72,9 @@ func dateFunctions() map[string]function {
 			return timeOfDayValue(secs), nil
 		}),
 		"TIMESTAMP": fixed(2, func(ev *evaluator, c callNode, a []value) (value, error) {
+			if a[0].isEmpty() || a[1].isEmpty() {
+				return empty, nil
+			}
 			day, ok := a[0].asDay(ev.loc)
 			if !ok {
 				return empty, errorAt(c.at, "%q is not a date", a[0].asText(ev.loc))

@@ -148,3 +148,35 @@ func TestRelatedReads(t *testing.T) {
 		{"Tax", UseFirst, "", 0},
 	}, got)
 }
+
+func TestAllReferencedEmpty(t *testing.T) {
+	t.Run("no fields never skips", func(t *testing.T) {
+		expr, err := Parse("1 + 1")
+		require.NoError(t, err)
+		assert.False(t, AllReferencedEmpty(expr, &RecordContext{}, 1))
+	})
+	t.Run("local zero is not empty", func(t *testing.T) {
+		expr, err := Parse("Round ( Balance ; 2 )")
+		require.NoError(t, err)
+		assert.False(t, AllReferencedEmpty(expr, &RecordContext{Record: Record{"Balance": 0}}, 1))
+		assert.True(t, AllReferencedEmpty(expr, &RecordContext{Record: Record{"Balance": ""}}, 1))
+	})
+	t.Run("repeating fields follow repetition index", func(t *testing.T) {
+		expr, err := Parse(`Tags & "#" & Get ( CalculationRepetitionNumber )`)
+		require.NoError(t, err)
+		ctx := &RecordContext{
+			Record:  Record{"Tags": "a", "Tags[3]": "c"},
+			Repeats: map[string]int{"Tags": 3},
+		}
+		assert.False(t, AllReferencedEmpty(expr, ctx, 1))
+		assert.True(t, AllReferencedEmpty(expr, ctx, 2))
+		assert.False(t, AllReferencedEmpty(expr, ctx, 3))
+	})
+	t.Run("bounded related totals", func(t *testing.T) {
+		expr, err := Parse("Sum ( Lines::Amount )")
+		require.NoError(t, err)
+		assert.True(t, AllReferencedEmpty(expr, &fixedTotals{totals: RelatedTotals{Records: 0, Values: 0}}, 1))
+		assert.True(t, AllReferencedEmpty(expr, &fixedTotals{totals: RelatedTotals{Records: 2, Values: 0}}, 1))
+		assert.False(t, AllReferencedEmpty(expr, &fixedTotals{totals: RelatedTotals{Records: 2, Values: 1, Sum: "5"}}, 1))
+	})
+}
