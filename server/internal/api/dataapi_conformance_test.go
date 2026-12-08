@@ -611,20 +611,22 @@ func migrateDataAPIReference(t *testing.T, h *apiHarness, created *bool) error {
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	}
 
-	// Data API access is the fmrest privilege of the account's role. The
-	// migration grants it to the role the file's fmrest privilege sets map
-	// to (#213), so the harness grants nothing itself; it checks the grant
-	// is there, since every sign-in of the fixtures depends on it. noapi
-	// maps to that role too, so login_variants stops at
-	// account-without-fmrest until access is per privilege set.
-	var privileges struct {
-		Privileges []schema.RolePrivileges `json:"privileges"`
+	// Data API access comes from the account's privilege set (#213):
+	// [Full Access], DataAPI_ReadWrite and DataAPI_ReadOnly carry fmrest;
+	// NoAPI_DataEntry does not.
+	var listed struct {
+		PrivilegeSets []schema.PrivilegeSetSummary `json:"privilege_sets"`
 	}
-	rec = daJSON(h, http.MethodGet, "/api/v1/security/privileges", login.Token, nil, &privileges)
+	rec = daJSON(h, http.MethodGet, "/api/v1/security/privilege-sets", login.Token, nil, &listed)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	for _, p := range privileges.Privileges {
-		require.Equal(t, p.Role != "admin", p.FMRest, "fmrest of the role %s after migrating the reference file", p.Role)
+	bySet := map[string]bool{}
+	for _, ps := range listed.PrivilegeSets {
+		bySet[ps.Name] = ps.FMRest
 	}
+	require.True(t, bySet["[Full Access]"], "[Full Access] fmrest")
+	require.True(t, bySet["DataAPI_ReadWrite"], "DataAPI_ReadWrite fmrest")
+	require.True(t, bySet["DataAPI_ReadOnly"], "DataAPI_ReadOnly fmrest")
+	require.False(t, bySet["NoAPI_DataEntry"], "NoAPI_DataEntry fmrest")
 	return nil
 }
 

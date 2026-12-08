@@ -882,6 +882,8 @@ func AnalyzeAndConvert(req MigrationRequest) (*ConvertedSolution, error) {
 		}
 	}
 	vlNodes := catalogDefinitions(root, []string{"ValueListCatalog", "value_lists"}, "ValueList", "value_list")
+	valueListIDBySource := map[string]string{}
+	valueListIDByName := map[string]string{}
 	for _, vn := range vlNodes {
 		vl, items := convertValueListNode(vn, tableIDByName, canonicalTableName, occTableByName, occIDByName, colIDByTableCol, fieldNamesByTable, externalOccs, unindexable)
 		for _, item := range items {
@@ -889,6 +891,10 @@ func AnalyzeAndConvert(req MigrationRequest) (*ConvertedSolution, error) {
 		}
 		if vl != nil {
 			bundle.ValueLists = append(bundle.ValueLists, *vl)
+			if id := strings.TrimSpace(firstAttr(vn, "id", "ID")); id != "" {
+				valueListIDBySource[id] = vl.ID
+			}
+			valueListIDByName[strings.ToLower(strings.TrimSpace(vl.Name))] = vl.ID
 		}
 	}
 	report.Counts.ValueLists = len(bundle.ValueLists)
@@ -902,6 +908,7 @@ func AnalyzeAndConvert(req MigrationRequest) (*ConvertedSolution, error) {
 	layoutTables := map[string]string{}
 	layoutMenu := newMenuBuilder(schema.CatalogLayouts, schema.MenuLayout)
 	layoutIDBySource := map[string]string{}
+	layoutIDByName := map[string]string{}
 	for _, ln := range layoutNodes {
 		lay, items := convertLayoutNode(ln, bundle.TableOccurrences, occIDByName, occTableByName, deletedOccurrences, layoutCtx)
 		for _, it := range items {
@@ -911,6 +918,7 @@ func AnalyzeAndConvert(req MigrationRequest) (*ConvertedSolution, error) {
 		if lay != nil {
 			bundle.Layouts = append(bundle.Layouts, *lay)
 			layoutID = lay.ID
+			layoutIDByName[strings.ToLower(strings.TrimSpace(lay.Name))] = lay.ID
 			if id := firstAttr(ln, "id", "ID"); id != "" {
 				layoutIDBySource[id] = lay.ID
 				if table := layoutTargetTable(ln, lay, bundle.TableOccurrences, occTableByName); table != "" {
@@ -1005,37 +1013,23 @@ func AnalyzeAndConvert(req MigrationRequest) (*ConvertedSolution, error) {
 		}
 	}
 
-	// 7. Extract Accounts & Privilege Sets (always disabled until password reset)
-	accNodes := catalogDefinitions(root, []string{"AccountCatalog", "AccountsCatalog", "accounts"}, "Account", "account")
-	setsByRole := map[string][]string{}
-	setOfAccount := map[string]string{}
-	fullAccess := privilegeSetsFullAccess(root)
-	for _, an := range accNodes {
-		acc, items := convertAccountNode(an, fullAccess)
-		for _, it := range items {
-			addReportItem(report, it)
-		}
-		if acc != nil {
-			bundle.Users = append(bundle.Users, *acc)
-			setsByRole[acc.Role] = appendUnique(setsByRole[acc.Role], accountPrivilegeSet(an))
-			setOfAccount[acc.ID] = accountPrivilegeSet(an)
-		}
-	}
-	report.Counts.Accounts = len(bundle.Users)
-	for _, it := range applyLayoutAccess(bundle.Users, setOfAccount, privilegeLayoutAccess(root, layoutIDBySource)) {
-		addReportItem(report, it)
-	}
-	recordItems := recordPrivilegesUnknownItems(setsByRole)
-	if restrictions, listed := privilegeRecordRestrictions(root); listed {
-		recordItems = recordPrivilegeItems(bundle.Users, setOfAccount, restrictions)
-	}
-	for _, it := range recordItems {
-		addReportItem(report, it)
-	}
-	grants, grantItems := fmrestGrants(root, setsByRole)
-	for _, it := range grantItems {
-		addReportItem(report, it)
-	}
+	// 7. Extract Privilege Sets & Accounts (always disabled until password reset)
+	migratePrivilegeSetsAndAccounts(privilegeMigrationContext{
+		root:                root,
+		bundle:              bundle,
+		tableIDBySourceID:   tableIDBySourceID,
+		tableSQLBySourceID:  tableSQLBySourceID,
+		tableIDByName:       tableIDByName,
+		canonicalTableName:  canonicalTableName,
+		colIDByTableCol:     colIDByTableCol,
+		fieldNamesByTable:   fieldNamesByTable,
+		layoutIDBySource:    layoutIDBySource,
+		layoutIDByName:      layoutIDByName,
+		valueListIDBySource: valueListIDBySource,
+		valueListIDByName:   valueListIDByName,
+		scripts:             &scripts,
+	}, report)
+	var grants []CapabilityGrant
 
 	// 8. Parse optional FMPXMLRESULT / XML data files and any attached .fmp12
 	// binary. Both routes go through the same reader, so an attachment sent

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/file4base/file4base-app/server/internal/schema"
 )
 
 // What a privilege set's record privileges withhold is read table by table
@@ -71,35 +73,30 @@ func TestPrivilegeRecordRestrictions(t *testing.T) {
 
 // The reference file of the Data API conformance suite hides
 // Customers::SecretNote from DataAPI_ReadWrite and makes DataAPI_ReadOnly
-// read-only: neither is enforced yet (#233), so the migration says so for
-// the accounts that use them, and for no other.
+// read-only, which now migrate directly as BundlePrivilegeSet rules (#213).
 func TestDataAPIReferenceReportsRecordPrivileges(t *testing.T) {
 	got := convertDataAPIReference(t)
-	items := map[string]ReportItem{}
-	for _, it := range got.Report.ManualActionRequired {
-		if it.Domain == "privilege" && strings.Contains(it.Detail, "record or field privileges") {
-			items[it.SourceName] = it
-		}
+	byName := map[string]schema.BundlePrivilegeSet{}
+	for _, ps := range got.Bundle.PrivilegeSets {
+		byName[ps.Name] = ps
 	}
-	if len(items) != 2 {
-		t.Fatalf("record privilege items for %d set(s), want 2: %v", len(items), items)
+	rw, ok := byName["DataAPI_ReadWrite"]
+	if !ok || !rw.FMRest || len(rw.Fields) != 1 || rw.Fields[0].Access != schema.FieldNoAccess {
+		t.Fatalf("DataAPI_ReadWrite = %+v (ok=%v), want fmrest and 1 no_access field rule", rw, ok)
 	}
-	rw, ro := items["DataAPI_ReadWrite"], items["DataAPI_ReadOnly"]
-	if rw.TargetName != "api_rw" || !strings.Contains(rw.Detail, "Customers::SecretNote (no access)") {
-		t.Errorf("DataAPI_ReadWrite item = %+v, want account api_rw and Customers::SecretNote", rw)
+	ro, ok := byName["DataAPI_ReadOnly"]
+	if !ok || !ro.FMRest || ro.RecordsDefault != "read_only" {
+		t.Fatalf("DataAPI_ReadOnly = %+v (ok=%v), want fmrest and records_default=read_only", ro, ok)
 	}
-	if strings.Contains(rw.Detail, "::Name") || strings.Contains(rw.Detail, "records of") {
-		t.Errorf("DataAPI_ReadWrite item names what the set grants: %s", rw.Detail)
-	}
-	if ro.TargetName != "api_ro" || !strings.Contains(ro.Detail, "the records of every table (read-only)") {
-		t.Errorf("DataAPI_ReadOnly item = %+v, want account api_ro, read-only", ro)
+	noapi, ok := byName["NoAPI_DataEntry"]
+	if !ok || noapi.FMRest || noapi.RecordsDefault != "read_write" {
+		t.Fatalf("NoAPI_DataEntry = %+v (ok=%v), want fmrest=false and records_default=read_write", noapi, ok)
 	}
 }
 
-// A file whose privilege sets are not listed does not show what they
-// withhold, which the report says for the sets of the accounts that are
-// not owners; and a set that withholds a field is reported with each
-// account using it, past the first ten restrictions counted.
+// A file whose privilege sets are not listed creates fail-safe none sets and
+// reports them for review; and a set with limited record calculations emits a
+// manual action item naming the affected operations.
 func TestRecordPrivilegeItems(t *testing.T) {
 	doc := `<FMSaveAsXML><Structure><AddAction><AccountsCatalog><ObjectList>
   <Account id="1"><Authentication><AccountName>ann</AccountName></Authentication><PrivilegeSetReference id="1" name="[Full Access]"/></Account>
@@ -111,7 +108,7 @@ func TestRecordPrivilegeItems(t *testing.T) {
 	}
 	var unknown []ReportItem
 	for _, it := range got.Report.ManualActionRequired {
-		if it.Domain == "privilege" && strings.Contains(it.Detail, "does not show the record and field privileges") {
+		if it.Domain == "privilege" && strings.Contains(it.Detail, "does not define the privileges") {
 			unknown = append(unknown, it)
 		}
 	}

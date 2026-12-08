@@ -194,9 +194,8 @@ func TestAPI_FileMakerMigrationRollsBackIntoAnExistingDatabase(t *testing.T) {
 		"a failed migration leaves the design exactly as it was")
 }
 
-// A migration grants fmrest to the role of the privilege sets that carry it
-// (#213) only when that role held no account before: otherwise it would open
-// the Data API to accounts the file knows nothing of, so it reports instead.
+// A migration preserves per-privilege-set fmrest without spilling over to
+// other sets or existing user accounts (#213).
 func TestAPI_MigrationGrantsFMRestOnlyToRolesItFills(t *testing.T) {
 	h := newAPIHarness(t, api.Options{AllowPublicDatabaseCreation: true})
 	design := `<FMSaveAsXML Has_DDR_INFO="True"><Structure><AddAction>
@@ -211,7 +210,7 @@ func TestAPI_MigrationGrantsFMRestOnlyToRolesItFills(t *testing.T) {
  </ObjectList></AccountsCatalog>
  </AddAction></Structure></FMSaveAsXML>`
 
-	migrate := func(withUser, granted bool) (bool, *migration.ConversionReport) {
+	for _, withUser := range []bool{false, true} {
 		db := uniqueDB("f4b_migrest")
 		h.createDatabase(db, "alice", "alice-secret")
 		owner := h.login(db, "alice", "alice-secret")
@@ -220,73 +219,27 @@ func TestAPI_MigrationGrantsFMRestOnlyToRolesItFills(t *testing.T) {
 				map[string]interface{}{"username": "dave", "password": "dave-secret-pw", "role": "user"}, nil)
 			require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 		}
-		if granted {
-			rec := h.do(http.MethodPut, "/api/v1/security/privileges", owner, map[string]interface{}{"privileges": []map[string]interface{}{
-				{"role": "user", "bulk_export": true, "bulk_import": true, "fmrest": true},
-			}}, nil)
-			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		}
 		var res struct {
 			Report *migration.ConversionReport `json:"report"`
 		}
 		rec := h.do(http.MethodPost, "/api/v1/solutions/migrate/apply", owner, map[string]interface{}{"design_xml": design}, &res)
 		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
 		var listed struct {
-			Privileges []schema.RolePrivileges `json:"privileges"`
+			PrivilegeSets []schema.PrivilegeSetSummary `json:"privilege_sets"`
 		}
-		rec = h.do(http.MethodGet, "/api/v1/security/privileges", owner, nil, &listed)
+		rec = h.do(http.MethodGet, "/api/v1/security/privilege-sets", owner, nil, &listed)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		for _, p := range listed.Privileges {
-			if p.Role == "user" {
-				return p.FMRest, res.Report
-			}
+		bySet := map[string]schema.PrivilegeSetSummary{}
+		for _, ps := range listed.PrivilegeSets {
+			bySet[ps.Name] = ps
 		}
-		t.Fatal("no user role listed")
-		return false, nil
+		assert.True(t, bySet["Clerks"].FMRest, "Clerks privilege set should allow fmrest")
+		assert.False(t, bySet["Viewers"].FMRest, "Viewers privilege set must not gain fmrest")
+		if withUser {
+			assert.False(t, bySet["Users"].FMRest, "existing Users set must not gain fmrest")
+		}
 	}
-
-	// The role's privilege items, whatever their category.
-	userItems := func(report *migration.ConversionReport) (translated, manual []migration.ReportItem) {
-		for _, it := range report.Translated {
-			if it.Domain == "privilege" && it.TargetName == "user" {
-				translated = append(translated, it)
-			}
-		}
-		for _, it := range report.ManualActionRequired {
-			if it.Domain == "privilege" && it.TargetName == "user" {
-				manual = append(manual, it)
-			}
-		}
-		return translated, manual
-	}
-
-	// One item per role: granted, with the set that gains it without
-	// carrying it to review.
-	granted, report := migrate(false, false)
-	assert.True(t, granted, "the role only migrated accounts hold is granted fmrest")
-	translated, manual := userItems(report)
-	assert.Empty(t, translated)
-	require.Len(t, manual, 1, "%+v", manual)
-	assert.Contains(t, manual[0].Detail, `is granted to the role "user"`)
-	assert.Contains(t, manual[0].Detail, `"Viewers" do not carry fmrest`)
-
-	// A role that already holds it keeps it, and the same item.
-	granted, report = migrate(true, true)
-	assert.True(t, granted)
-	translated, manual = userItems(report)
-	assert.Empty(t, translated)
-	require.Len(t, manual, 1, "%+v", manual)
-	assert.Contains(t, manual[0].Detail, `is granted to the role "user"`)
-
-	granted, report = migrate(true, false)
-	assert.False(t, granted, "a role that already held an account is not granted fmrest")
-	translated, manual = userItems(report)
-	assert.Empty(t, translated, "nor is it reported as granted")
-	require.Len(t, manual, 1, "one item says it was not granted, and why: %+v", manual)
-	assert.Contains(t, manual[0].Detail, "which was not granted")
-	assert.Contains(t, manual[0].Detail, "already had accounts")
-	assert.Equal(t, "Clerks", manual[0].SourceName)
-	assert.Equal(t, len(report.Translated), report.Counts.TranslatedCount)
 }
 
 // A layout migrated before objects inside containers were placed from them

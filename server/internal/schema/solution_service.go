@@ -239,9 +239,43 @@ type BundleAccount struct {
 	ID               string                  `msgpack:"id"`
 	Username         string                  `msgpack:"username"`
 	Role             string                  `msgpack:"role"`
+	PrivilegeSetID   string                  `msgpack:"privilege_set_id,omitempty"`
 	IsActive         bool                    `msgpack:"is_active"`
 	Permissions      []BundlePermission      `msgpack:"permissions"`
 	TablePermissions []BundleTablePermission `msgpack:"table_permissions,omitempty"`
+}
+
+// BundlePrivilegeSet carries a privilege set and its overrides (#213).
+type BundlePrivilegeSet struct {
+	ID                      string                    `msgpack:"id"`
+	Name                    string                    `msgpack:"name"`
+	Description             string                    `msgpack:"description,omitempty"`
+	Builtin                 string                    `msgpack:"builtin,omitempty"`
+	FullAccess              bool                      `msgpack:"full_access,omitempty"`
+	Design                  bool                      `msgpack:"design,omitempty"`
+	ManageAccounts          string                    `msgpack:"manage_accounts,omitempty"`
+	RecordsDefault          string                    `msgpack:"records_default,omitempty"`
+	LayoutsDefault          string                    `msgpack:"layouts_default,omitempty"`
+	LayoutRecordsDefault    string                    `msgpack:"layout_records_default,omitempty"`
+	ValueListsDefault       string                    `msgpack:"value_lists_default,omitempty"`
+	ScriptsDefault          string                    `msgpack:"scripts_default,omitempty"`
+	BulkExport              bool                      `msgpack:"bulk_export,omitempty"`
+	BulkImport              bool                      `msgpack:"bulk_import,omitempty"`
+	FMRest                  bool                      `msgpack:"fmrest,omitempty"`
+	FMApp                   bool                      `msgpack:"fmapp,omitempty"`
+	FMWebDirect             bool                      `msgpack:"fmwebdirect,omitempty"`
+	FMOData                 bool                      `msgpack:"fmodata,omitempty"`
+	FMXDBC                  bool                      `msgpack:"fmxdbc,omitempty"`
+	AllowPrint              bool                      `msgpack:"allow_print,omitempty"`
+	AllowOverrideValidation bool                      `msgpack:"allow_override_validation,omitempty"`
+	ChangeOwnPassword       bool                      `msgpack:"allow_own_secret_change,omitempty"`
+	IdleDisconnect          bool                      `msgpack:"idle_disconnect,omitempty"`
+	MinPasswordLength       int                       `msgpack:"min_secret_length,omitempty"`
+	Tables                  []PrivilegeSetTableRule   `msgpack:"tables,omitempty"`
+	Fields                  []PrivilegeSetFieldRule   `msgpack:"fields,omitempty"`
+	Layouts                 []PrivilegeSetLayoutRule  `msgpack:"layouts,omitempty"`
+	ValueLists              []PrivilegeSetValueListRule `msgpack:"value_lists,omitempty"`
+	Scripts                 []PrivilegeSetScriptRule  `msgpack:"scripts,omitempty"`
 }
 
 // SolutionBundle is the content of a .f4p solution file.
@@ -375,6 +409,7 @@ type SolutionBundle struct {
 	Scripts            []BundleScript         `msgpack:"scripts"`
 	ValueLists         []BundleValueList      `msgpack:"value_lists,omitempty"`
 	Users              []BundleAccount        `msgpack:"users"`
+	PrivilegeSets      []BundlePrivilegeSet   `msgpack:"privilege_sets,omitempty"`
 	Privileges         []RolePrivileges       `msgpack:"privileges,omitempty"`
 	SavedFinds         []BundleSavedFind      `msgpack:"saved_finds,omitempty"`
 	DataSources        []BundleDataSource     `msgpack:"data_sources,omitempty"`
@@ -601,6 +636,13 @@ func (s *Service) buildSolutionBundle(ctx context.Context, opts ExportOptions) (
 			Username: d.Username, Schema: d.Schema, TLS: d.TLS, PasswordEnv: d.PasswordEnv,
 		})
 	}
+	if b.PrivilegeSets, err = s.exportPrivilegeSets(ctx); err != nil {
+		return nil, fmt.Errorf("failed exporting privilege sets: %w", err)
+	}
+	userSetIDs, err := s.exportAccountSetIDs(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed reading account privilege sets: %w", err)
+	}
 	for _, u := range users {
 		// A server account belongs to the server, not to the solution: its
 		// row is not exported, or importing the file would make a database
@@ -620,6 +662,7 @@ func (s *Service) buildSolutionBundle(ctx context.Context, opts ExportOptions) (
 			ID:               u.ID,
 			Username:         u.Username,
 			Role:             u.Role,
+			PrivilegeSetID:   userSetIDs[u.ID],
 			IsActive:         u.IsActive,
 			Permissions:      make([]BundlePermission, 0, len(perms)),
 			TablePermissions: make([]BundleTablePermission, 0, len(tablePerms)),
@@ -1265,11 +1308,23 @@ func (s *Service) ImportSolution(ctx context.Context, data []byte) (*ImportRepor
 		}
 	}
 
+	// 5b. Privilege sets (#213), with their overrides remapped to the
+	// destination catalog IDs before accounts are created/linked.
+	setIDs, setUndo, setWarnings, err := s.importBundlePrivilegeSets(ctx, b.PrivilegeSets, tableIDs, columnIDs, layoutIDs, valueListIDs, scriptIDs)
+	for _, fn := range setUndo {
+		fnCopy := fn
+		undo = append(undo, func() { _ = fnCopy(bg) })
+	}
+	if err != nil {
+		return nil, rollback(fmt.Errorf("restoring privilege sets: %w", err))
+	}
+	report.Warnings = append(report.Warnings, setWarnings...)
+
 	// 6. Accounts: missing ones are created disabled, without a usable
 	// password and marked as waiting for one (#198), with their role and
-	// layout/table permissions. Existing accounts
-	// keep their active status and password while restoring any layout/table
-	// permissions carried by the bundle.
+	// privilege set (or legacy layout/table permissions for older bundles).
+	// Existing accounts keep their active status and password while restoring
+	// any layout/table permissions carried by the bundle.
 	//
 	// An existing account's layout permissions are never widened: on each
 	// of the file's layouts it keeps the stricter of its own access and the
@@ -1328,6 +1383,13 @@ func (s *Service) ImportSolution(ctx context.Context, data []byte) (*ImportRepor
 		if len(tablePerms) > 0 {
 			if err := s.SetUserTablePermissions(ctx, userID, tablePerms); err != nil {
 				return fmt.Errorf("restoring table permissions of %q: %w", username, err)
+			}
+		}
+		if !existing {
+			if dstSetID := setIDs[a.PrivilegeSetID]; dstSetID != "" {
+				if err := s.assignImportedAccountPrivilegeSet(ctx, userID, dstSetID); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
