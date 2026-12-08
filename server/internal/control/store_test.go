@@ -168,8 +168,30 @@ func TestNewStore_ControlFileIsPrivateWhateverItsSpelling(t *testing.T) {
 		require.NoError(t, err, spelling(path))
 		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), spelling(path))
 	}
-	for _, memory := range []string{":memory:", "file::memory:?cache=shared", "file:held?mode=memory"} {
-		_, ok := controlFilePath(memory)
-		assert.False(t, ok, memory)
+	for _, c := range []struct {
+		dsn, file string
+		create    bool
+	}{
+		{":memory:", "", false},
+		{"file::memory:?cache=shared", "", false},
+		{"file:held?mode=memory", "", false},
+		{"control.db?mode=memory", "control.db", true}, // options of a path change no file
+		{"file:///data/control.db", "/data/control.db", true},
+		{"file://localhost/data/control.db", "/data/control.db", true},
+		{"file:/data/control.db?mode=rw", "/data/control.db", false},
+		{"file:/data/my%20control.db", "/data/my control.db", true},
+	} {
+		file, create, err := FilePath(c.dsn)
+		require.NoError(t, err, c.dsn)
+		assert.Equal(t, c.file, file, c.dsn)
+		assert.Equal(t, c.create, create, c.dsn)
 	}
+	_, _, err := FilePath("file://elsewhere/data/control.db")
+	assert.Error(t, err)
+
+	// A URI that does not create the file does not make one.
+	missing := filepath.Join(dir, "missing.db")
+	_, _ = NewStore("file:" + missing + "?mode=rw")
+	_, err = os.Stat(missing)
+	assert.ErrorIs(t, err, os.ErrNotExist)
 }

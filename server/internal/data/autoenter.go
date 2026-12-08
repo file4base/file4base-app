@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -334,6 +335,9 @@ func (a *autoEnter) withCalculated(record map[string]interface{}) map[string]int
 	for k, v := range record {
 		view[k] = v
 	}
+	if texts, ok := record[sourcetext.Key].(map[string]string); ok {
+		view[sourcetext.Key] = maps.Clone(texts)
+	}
 	for _, c := range a.calcs {
 		if c.unstored {
 			continue
@@ -341,6 +345,7 @@ func (a *autoEnter) withCalculated(record map[string]interface{}) map[string]int
 		if answers, err := c.evaluate(view); err == nil {
 			for k, v := range answers {
 				view[k] = v
+				forgetText(view, k)
 			}
 		}
 	}
@@ -369,6 +374,16 @@ func (c *change) merged() map[string]interface{} {
 	}
 	for k, v := range c.record {
 		out[k] = v
+	}
+	// The exact numbers kept for the values the change leaves.
+	if texts, ok := c.current[sourcetext.Key].(map[string]string); ok {
+		kept := make(map[string]string, len(texts))
+		for k, t := range texts {
+			if _, replaced := c.record[k]; !replaced {
+				kept[k] = t
+			}
+		}
+		out[sourcetext.Key] = kept
 	}
 	return out
 }
@@ -608,6 +623,9 @@ func (a *autoEnter) evaluate(ctx context.Context, f *autoField, c *change, isNew
 	view := a.withCalculated(merged)
 	typed := make(calc.Record, len(view))
 	for name := range view {
+		if !formulaKey(name) {
+			continue
+		}
 		typed[name] = typedValue(a.table, a.types, view, name, a.s.describeContainer(ctx))
 	}
 	// Self is the field's value: what the record holds or what is typed in
@@ -1193,6 +1211,11 @@ func (s *Service) applyAutoEnter(
 	}
 	current, err := s.GetRow(ctx, tableName, id)
 	if err != nil {
+		return err
+	}
+	// The formulas read the numbers SQLite holds as doubles from their kept
+	// texts.
+	if _, err := attachExactInputs(ctx, s.driver.DB(), s.driver.Dialect(), tableName, []map[string]interface{}{current}); err != nil {
 		return err
 	}
 	return ae.enterModified(ctx, mode, record, current)

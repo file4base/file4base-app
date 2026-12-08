@@ -614,6 +614,11 @@ func (s *Service) ImportRecords(
 			}
 		}
 		if ae != nil {
+			if current != nil {
+				if _, err := attachExactInputs(ctx, tx, dialect, tableName, []map[string]interface{}{current}); err != nil {
+					return false, fmt.Errorf("%w: row %d: %v", ErrImport, rowNumber, err)
+				}
+			}
 			if err := ae.enterModified(ctx, autoMode{overwrite: true, tx: tx}, record, current); err != nil {
 				return false, fmt.Errorf("%w: row %d: %v", ErrImport, rowNumber, err)
 			}

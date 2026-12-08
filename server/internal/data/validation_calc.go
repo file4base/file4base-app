@@ -75,6 +75,9 @@ func (s *Service) validationCalculator(tableName string) validation.Calculator {
 		describe := s.describeContainer(ctx)
 		record := make(calc.Record, len(row))
 		for name := range row {
+			if !formulaKey(name) {
+				continue
+			}
 			record[name] = typedValue(tableName, fields, row, name, describe)
 		}
 		env := &selfContext{

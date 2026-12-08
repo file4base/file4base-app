@@ -97,7 +97,7 @@ func TestImportControlDatabase_RefusesAnotherFile(t *testing.T) {
 	require.NoError(t, err)
 	defer fresh.Close()
 	_, err = fresh.ImportControlDatabase(ctx, newer.db, controlSource, false)
-	require.ErrorIs(t, err, ErrControlMovedElsewhere)
+	require.ErrorIs(t, err, ErrControlMismatch)
 	_, err = fresh.GetServerAccountByName(ctx, "c.dupont")
 	assert.Error(t, err, "nothing was copied")
 
@@ -108,7 +108,7 @@ func TestImportControlDatabase_RefusesAnotherFile(t *testing.T) {
 	assert.NoError(t, err)
 
 	_, err = first.ImportControlDatabase(ctx, newer.db, controlSource, false)
-	assert.ErrorIs(t, err, ErrControlMovedElsewhere, "the database moved to the fresh file")
+	assert.ErrorIs(t, err, ErrControlMismatch, "the database moved to the fresh file")
 }
 
 // A solution of 0.22.0 named file4base_control is not a control store: it
@@ -116,8 +116,10 @@ func TestImportControlDatabase_RefusesAnotherFile(t *testing.T) {
 func TestImportControlDatabase_LeavesASolutionOfThatName(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	solution, _ := controlDatabase023(t, ctx, filepath.Join(dir, "solution.db"))
-	_, err := solution.db.ExecContext(ctx, `CREATE TABLE sys_tables (id TEXT PRIMARY KEY)`)
+	solution, err := NewStore(filepath.Join(dir, "solution.db"))
+	require.NoError(t, err)
+	defer solution.Close()
+	_, err = solution.db.ExecContext(ctx, `CREATE TABLE sys_tables (id TEXT PRIMARY KEY)`)
 	require.NoError(t, err)
 
 	file, err := NewStore(filepath.Join(dir, "control.db"))
@@ -132,6 +134,63 @@ func TestImportControlDatabase_LeavesASolutionOfThatName(t *testing.T) {
 	_, err = file.GetServerAccountByName(ctx, "old.admin")
 	assert.NoError(t, err)
 	assert.False(t, mustHaveTable(t, ctx, solution, "control_moved_to"), "the solution is not written to")
+}
+
+// A solution of 0.22.0 that 0.23.0 then used as its control store holds
+// both: the server does not guess, unless told to copy it.
+func TestImportControlDatabase_RefusesASolutionUsedAsTheStore(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	both, _ := controlDatabase023(t, ctx, filepath.Join(dir, "both.db"))
+	_, err := both.db.ExecContext(ctx, `CREATE TABLE sys_tables (id TEXT PRIMARY KEY)`)
+	require.NoError(t, err)
+
+	file, err := NewStore(filepath.Join(dir, "control.db"))
+	require.NoError(t, err)
+	defer file.Close()
+	_, err = file.ImportControlDatabase(ctx, both.db, controlSource, false)
+	require.ErrorIs(t, err, ErrControlMismatch)
+	done, err := file.ImportControlDatabase(ctx, both.db, controlSource, true)
+	require.NoError(t, err)
+	assert.Equal(t, ControlImported, done)
+}
+
+// A file copied from a database that no longer names it, such as the volume
+// of one server given to another, is not taken as that database's copy.
+func TestImportControlDatabase_RefusesAFileOfAnotherDatabase(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	serverA, _ := controlDatabase023(t, ctx, filepath.Join(dir, "a.db"))
+	serverB, _ := controlDatabase023(t, ctx, filepath.Join(dir, "b.db"))
+
+	file, err := NewStore(filepath.Join(dir, "control.db"))
+	require.NoError(t, err)
+	defer file.Close()
+	_, err = file.ImportControlDatabase(ctx, serverA.db, controlSource, false)
+	require.NoError(t, err)
+	_, err = file.ImportControlDatabase(ctx, serverB.db, controlSource, false)
+	require.ErrorIs(t, err, ErrControlMismatch)
+	assert.False(t, mustHaveTable(t, ctx, serverB, "control_moved_to"), "B is not claimed")
+}
+
+// A copy that fails gives its claim back: the next start copies again.
+func TestImportControlDatabase_FailedCopyReleasesTheClaim(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	newer, _ := controlDatabase023(t, ctx, filepath.Join(dir, "newer.db"))
+	_, err := newer.db.ExecContext(ctx, `ALTER TABLE server_grants ADD COLUMN broken TEXT`)
+	require.NoError(t, err)
+
+	file, err := NewStore(filepath.Join(dir, "control.db"))
+	require.NoError(t, err)
+	defer file.Close()
+	_, err = file.db.ExecContext(ctx, `DROP TABLE server_grants`)
+	require.NoError(t, err)
+	_, err = file.ImportControlDatabase(ctx, newer.db, controlSource, false)
+	require.Error(t, err)
+	movedTo, err := controlMovedTo(ctx, newer.db)
+	require.NoError(t, err)
+	assert.Empty(t, movedTo)
 }
 
 func mustHaveTable(t *testing.T, ctx context.Context, s *Store, table string) bool {

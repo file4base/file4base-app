@@ -249,12 +249,15 @@ func (r *relatedReader) fill(ctx context.Context, tableName string, rows []map[s
 		return nil
 	}
 	// The formulas read the numbers SQLite holds as doubles from their kept
-	// texts; the records are handed back as they were read.
-	detach, err := attachExactInputs(ctx, r.s.driver.DB(), r.s.driver.Dialect(), tableName, rows)
-	if err != nil {
-		return err
+	// texts; the records are handed back as they were read. Related records
+	// carry theirs already, read once per table (mariaTableNumberTexts).
+	if r.depth == 0 {
+		detach, err := attachExactInputs(ctx, r.s.driver.DB(), r.s.driver.Dialect(), tableName, rows)
+		if err != nil {
+			return err
+		}
+		defer detach()
 	}
-	defer detach()
 	r.depth++
 	defer func() { r.depth-- }()
 	// The identities of the rows, read at once for formulas that read them.

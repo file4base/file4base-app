@@ -102,12 +102,13 @@ SQLite's locks do not protect a WAL database. See
 the release after 0.23.0. Add `DB_ENGINE=postgres` (or `mariadb`) to `.env` to
 keep your engine: an install whose `.env` holds a database password but no
 `DB_ENGINE` refuses to start rather than open an empty SQLite server. From
-0.23.0, the first start copies the server accounts, grants and schedules of
-the `file4base_control` database into the control file, once, and marks the
-database as copied. Keep that control file (`CONTROL_DB_PATH`, the `data`
-volume): a server started on another one refuses to start rather than bring
-back a 0.23.0 snapshot; `FILE4BASE_CONTROL_REIMPORT=1` copies it again,
-replacing that file's accounts.
+0.23.0, stop every 0.23.0 server first: the first start copies the server
+accounts, grants and schedules of the `file4base_control` database into the
+control file, once, and marks the database as moved to that file. Keep that
+control file (`CONTROL_DB_PATH`, the `data` volume): a server started on
+another one refuses to start rather than bring back a 0.23.0 snapshot;
+`FILE4BASE_CONTROL_REIMPORT=1` copies it again, replacing that file's
+accounts.
 
 #### PostgreSQL (`DB_ENGINE=postgres`)
 For teams that already run PostgreSQL. The stack does not start without a

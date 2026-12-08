@@ -45,6 +45,9 @@ type calculation struct {
 func (c calculation) typedRecord(record map[string]interface{}) calc.Record {
 	typed := make(calc.Record, len(record))
 	for name := range record {
+		if !formulaKey(name) {
+			continue
+		}
 		typed[name] = typedValue(c.table, c.types, record, name, c.describe)
 	}
 	return typed

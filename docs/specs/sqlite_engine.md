@@ -277,7 +277,10 @@ between them (unverified against FileMaker in this work).
   Finds, sorts, relationship matches, related `Min`/`Max`/`Average` and
   report summaries use the double: two numbers past 15 significant digits
   that round to the same double match each other, so such a number is no
-  relationship key on SQLite. A number past 400 digits keeps no text.
+  relationship key on SQLite. A number past 400 digits keeps no text, and a
+  total that reaches one (past the largest double) is infinite. A field keeps
+  one text: a migrated number that already keeps its original display text
+  (`9007199254740993.125 USD`) keeps that one, and computes with the double.
 - A number compared with a line of a multi-key text field is compared as the
   text File4Base gives it back (`0.000015`), not SQLite's cast.
 - A number smaller than 10^-4 is cast to text in exponent form (`1.0e-06`,

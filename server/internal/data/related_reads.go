@@ -1184,7 +1184,11 @@ func (r *relatedReader) adjustExactTotals(
 				}
 				var stored decimal.Decimal
 				if row[field] != nil {
-					if sDec, err := decimal.NewFromString(fmt.Sprint(row[field])); err == nil {
+					held := row[field]
+					if b, isBytes := held.([]byte); isBytes {
+						held = string(b)
+					}
+					if sDec, err := decimal.NewFromString(fmt.Sprint(held)); err == nil {
 						stored = sDec
 					}
 				}
@@ -1200,9 +1204,13 @@ func (r *relatedReader) adjustExactTotals(
 				}
 				var base decimal.Decimal
 				if s := strings.TrimSpace(sumText[memo]); s != "" {
-					if d, err := decimal.NewFromString(s); err == nil {
-						base = d
+					d, err := decimal.NewFromString(s)
+					if err != nil {
+						// An infinite total (a value past the largest
+						// double) has no finite part to correct: it stays.
+						continue
 					}
+					base = d
 				}
 				cur.Sum = calc.Typed(calc.ResultNumber, base.Add(delta).String())
 				r.sums[memo] = cur

@@ -85,6 +85,9 @@ func containerSize(v any) (int64, bool) {
 // A container is a calc.Container, described by describe only if the formula
 // reads its name or type; an empty one is nil.
 func typedValue(table string, fields fieldSet, record map[string]interface{}, key string, describe func(*calc.Container)) any {
+	if !formulaKey(key) {
+		return nil
+	}
 	switch fields.typeOf(key) {
 	case dbal.FieldTypeContainer:
 		size, ok := containerSize(record[key])

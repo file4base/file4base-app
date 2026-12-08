@@ -259,6 +259,10 @@ func (r *relatedReader) activePortalRow(
 	if err != nil {
 		return nil, wrapExternal(portal, err)
 	}
+	db := rows.s.driver
+	if _, err := attachExactInputs(ctx, db.DB(), db.Dialect(), portal.table, []map[string]interface{}{row}); err != nil {
+		return nil, wrapExternal(portal, err)
+	}
 	return &pinnedRecord{occurrence: portal.id, row: row}, nil
 }
 

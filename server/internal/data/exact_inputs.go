@@ -38,6 +38,13 @@ func attachExactInputs(
 	}, nil
 }
 
+// formulaKey reports whether a record key is one a formula may read: not
+// the kept texts, which hold the original texts of every field, those the
+// caller may not read included.
+func formulaKey(key string) bool {
+	return key != sourcetext.Key
+}
+
 // forgetText drops the kept text of a key of a record given a new value: the
 // text described the value it replaces.
 func forgetText(record map[string]interface{}, key string) {

@@ -51,6 +51,9 @@ services:
       FILE4BASE_DATA_API_PRODUCT_BUILD_DATE: "${FILE4BASE_DATA_API_PRODUCT_BUILD_DATE:-}"
       # Embedded SQLite control store for project registry, options, and permissions
       CONTROL_DB_PATH: "/app/data/file4base_control.db"
+      # 1 copies the control store of 0.23.0 into this control file again,
+      # replacing its accounts (upgrade from 0.23.0 only; see CHANGELOG).
+      FILE4BASE_CONTROL_REIMPORT: "${FILE4BASE_CONTROL_REIMPORT:-}"
       # Shared secret for AES-256-GCM encrypted payload channel between Web/Desktop and API
       FILE4BASE_CHANNEL_SECRET: "${FILE4BASE_CHANNEL_SECRET:-}"
       # Password of the SMTP account a Send Mail profile names (Server Tools >

@@ -17,14 +17,17 @@ import (
 // server accounts, grants, schedules and the legacy cutover carry over: an
 // account revoked or a cutover completed on 0.23.0 stays so. The copy
 // replaces whatever an older file held, since the database is the newer of
-// the two.
+// the two. Every 0.23.0 server is stopped first: what one writes after the
+// copy is not carried over.
 //
-// The database is then marked with the id of the file it moved to
-// (control_moved_to), and is otherwise left as it was. A file that is not
-// that one, such as a new, empty volume or a second server's, does not copy
-// the database again: what it holds is a snapshot of 0.23.0, and accounts
-// revoked since would come back. The server refuses to start instead, unless
-// told to copy it again.
+// The database is claimed for this file before it is copied: one row
+// (control_moved_to) names the file it moved to, and is otherwise left as it
+// was. The row is inserted, so of two servers starting at once only one
+// copies it. A file that is not the one it moved to, such as a new, empty
+// volume or a second server's, does not copy the database again: what it
+// holds is a snapshot of 0.23.0, and accounts revoked since would come
+// back. Nor does a file that was copied from another database. The server
+// refuses to start instead, unless told to copy it again.
 
 // ControlImport is what ImportControlDatabase did.
 type ControlImport int
@@ -39,9 +42,11 @@ const (
 	ControlNotAStore
 )
 
-// ErrControlMovedElsewhere is returned when the database was copied into
-// another control file than this one.
-var ErrControlMovedElsewhere = errors.New("the control store of 0.23.0 was already copied into another control file")
+// ErrControlMismatch is returned when the database and the control file are
+// not the pair the copy made: the database was copied into another file,
+// or the file was copied from another database, or the database holds both
+// a solution and a control store.
+var ErrControlMismatch = errors.New("the control store of 0.23.0 and this control file do not match")
 
 // controlImportsTable records the copies made into the store.
 const controlImportsTable = `CREATE TABLE IF NOT EXISTS control_imports (
@@ -76,18 +81,21 @@ var renamedColumns = map[string]map[string]string{
 
 // ImportControlDatabase copies the tables of src, the control database
 // 0.23.0 kept on the server, into the store, once (see above). Either every
-// table is copied or nothing is. With again, a database already copied into
-// another file is copied into this one, which becomes the one it moved to.
+// table is copied or nothing is. With again, the database is copied whatever
+// file it was copied into, and this file becomes the one it moved to.
 func (s *Store) ImportControlDatabase(ctx context.Context, src *sql.DB, source string, again bool) (ControlImport, error) {
 	if _, err := s.db.ExecContext(ctx, controlImportsTable); err != nil {
 		return 0, fmt.Errorf("failed creating control_imports: %w", err)
 	}
-	isStore, err := isControlDatabase(ctx, src)
+	kind, err := controlDatabaseKind(ctx, src)
 	if err != nil {
 		return 0, err
 	}
-	if !isStore {
+	switch {
+	case kind == notAStore:
 		return ControlNotAStore, nil
+	case kind == mixed && !again:
+		return 0, fmt.Errorf("%w: %s holds both a solution and a control store", ErrControlMismatch, source)
 	}
 	movedTo, err := controlMovedTo(ctx, src)
 	if err != nil {
@@ -106,23 +114,27 @@ func (s *Store) ImportControlDatabase(ctx context.Context, src *sql.DB, source s
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("failed reading control_imports: %w", err)
 	}
-	copied := storeID != ""
 	switch {
-	case copied && movedTo == storeID:
+	case storeID != "" && movedTo == storeID:
 		return ControlAlreadyImported, nil
-	case copied && movedTo == "":
-		// Copied, but the mark was not written: it is now.
-		if err := tx.Rollback(); err != nil {
-			return 0, err
-		}
-		return ControlAlreadyImported, markControlMoved(ctx, src, storeID)
 	case movedTo != "" && !again:
-		return 0, ErrControlMovedElsewhere
+		return 0, fmt.Errorf("%w: %s was copied into another control file", ErrControlMismatch, source)
+	case storeID != "" && !again:
+		return 0, fmt.Errorf("%w: this control file was copied from another %s", ErrControlMismatch, source)
 	}
 
 	if storeID, err = newStoreID(); err != nil {
 		return 0, err
 	}
+	if err := claimControl(ctx, src, movedTo, storeID); err != nil {
+		return 0, err
+	}
+	copied := false
+	defer func() {
+		if !copied {
+			releaseControl(src, movedTo, storeID)
+		}
+	}()
 	// The rows of a table may name those of a table copied after it.
 	if _, err := tx.ExecContext(ctx, `PRAGMA defer_foreign_keys = ON`); err != nil {
 		return 0, err
@@ -139,7 +151,7 @@ func (s *Store) ImportControlDatabase(ctx context.Context, src *sql.DB, source s
 			return 0, fmt.Errorf("failed copying %s from %s: %w", table, source, err)
 		}
 	}
-	// Ended before the database is marked, which takes a connection of its own.
+	// Ended before the claim may be released, which takes a connection.
 	if err := read.Rollback(); err != nil {
 		return 0, err
 	}
@@ -150,22 +162,38 @@ func (s *Store) ImportControlDatabase(ctx context.Context, src *sql.DB, source s
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	return ControlImported, markControlMoved(ctx, src, storeID)
+	copied = true
+	return ControlImported, nil
 }
 
-// isControlDatabase reports whether src holds the control store of 0.23.0:
-// its lock table and its accounts, and no solution catalog.
-func isControlDatabase(ctx context.Context, src *sql.DB) (bool, error) {
-	for table, want := range map[string]bool{"control_lock": true, "server_accounts": true, "sys_tables": false} {
-		has, err := hasTable(ctx, src, table)
+type databaseKind int
+
+const (
+	notAStore databaseKind = iota
+	aStore
+	mixed
+)
+
+// controlDatabaseKind says whether src holds the control store of 0.23.0
+// (its lock table and its accounts), a solution (its catalog), or both: a
+// solution of 0.22.0 named file4base_control, which 0.23.0 then used as its
+// control store.
+func controlDatabaseKind(ctx context.Context, src *sql.DB) (databaseKind, error) {
+	has := map[string]bool{}
+	for _, table := range []string{"control_lock", "server_accounts", "sys_tables"} {
+		found, err := hasTable(ctx, src, table)
 		if err != nil {
-			return false, err
+			return 0, err
 		}
-		if has != want {
-			return false, nil
-		}
+		has[table] = found
 	}
-	return true, nil
+	switch {
+	case !has["control_lock"] || !has["server_accounts"]:
+		return notAStore, nil
+	case has["sys_tables"]:
+		return mixed, nil
+	}
+	return aStore, nil
 }
 
 func hasTable(ctx context.Context, q interface {
@@ -185,7 +213,7 @@ func hasTable(ctx context.Context, q interface {
 // into, or "" when it was not.
 func controlMovedTo(ctx context.Context, src *sql.DB) (string, error) {
 	var id string
-	err := src.QueryRowContext(ctx, `SELECT store_id FROM control_moved_to`).Scan(&id)
+	err := src.QueryRowContext(ctx, `SELECT store_id FROM control_moved_to WHERE id = 1`).Scan(&id)
 	switch {
 	case err == nil:
 		return id, nil
@@ -195,22 +223,45 @@ func controlMovedTo(ctx context.Context, src *sql.DB) (string, error) {
 	return "", fmt.Errorf("failed reading control_moved_to: %w", err)
 }
 
-// markControlMoved records in the database the id of the control file it
-// was copied into. The id and the time are generated here, never given, so
-// they are written as literals: the statement is the same on PostgreSQL and
-// MariaDB.
-func markControlMoved(ctx context.Context, src *sql.DB, storeID string) error {
+// claimControl records in the database that it moves to the control file
+// storeID, in place of previous ("" when it moved nowhere). Inserting the one
+// row, or replacing the id it holds, fails when another server claimed it
+// first. The ids and the time are generated here, never given, so they are
+// written as literals: the statements are the same on PostgreSQL and MariaDB.
+func claimControl(ctx context.Context, src *sql.DB, previous, storeID string) error {
+	if _, err := src.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS control_moved_to (
+		id INTEGER PRIMARY KEY, store_id VARCHAR(64) NOT NULL, moved_at VARCHAR(64) NOT NULL)`); err != nil {
+		return fmt.Errorf("failed claiming the control store of 0.23.0: %w", err)
+	}
 	at := time.Now().UTC().Format(time.RFC3339)
-	for _, stmt := range []string{
-		`CREATE TABLE IF NOT EXISTS control_moved_to (store_id VARCHAR(64) NOT NULL, moved_at VARCHAR(64) NOT NULL)`,
-		`DELETE FROM control_moved_to`,
-		fmt.Sprintf(`INSERT INTO control_moved_to (store_id, moved_at) VALUES ('%s', '%s')`, storeID, at),
-	} {
-		if _, err := src.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("failed marking the control store of 0.23.0 as copied: %w", err)
+	if previous == "" {
+		if _, err := src.ExecContext(ctx, fmt.Sprintf(
+			`INSERT INTO control_moved_to (id, store_id, moved_at) VALUES (1, '%s', '%s')`, storeID, at)); err != nil {
+			return fmt.Errorf("%w: another server claimed it first (%v)", ErrControlMismatch, err)
 		}
+		return nil
+	}
+	res, err := src.ExecContext(ctx, fmt.Sprintf(
+		`UPDATE control_moved_to SET store_id = '%s', moved_at = '%s' WHERE id = 1 AND store_id = '%s'`, storeID, at, previous))
+	if err != nil {
+		return fmt.Errorf("failed claiming the control store of 0.23.0: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("%w: another server claimed it first", ErrControlMismatch)
 	}
 	return nil
+}
+
+// releaseControl gives back a claim whose copy failed, so that the next start
+// copies again.
+func releaseControl(src *sql.DB, previous, storeID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stmt := fmt.Sprintf(`DELETE FROM control_moved_to WHERE id = 1 AND store_id = '%s'`, storeID)
+	if previous != "" {
+		stmt = fmt.Sprintf(`UPDATE control_moved_to SET store_id = '%s' WHERE id = 1 AND store_id = '%s'`, previous, storeID)
+	}
+	_, _ = src.ExecContext(ctx, stmt)
 }
 
 func newStoreID() (string, error) {

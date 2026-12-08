@@ -102,10 +102,14 @@ func runAdminCommand(args []string, cio adminCommandIO) int {
 	// Never create a store: one missing here is not the server's, and an
 	// account written to it would reach nothing.
 	path := strings.TrimSpace(cio.ControlDBPath)
-	if path == "" || path == ":memory:" {
+	file, _, err := control.FilePath(path)
+	if err != nil {
+		return fail("%v", err)
+	}
+	if file == "" {
 		return fail("CONTROL_DB_PATH must name the server's control store file")
 	}
-	if st, err := os.Stat(path); err != nil || st.IsDir() {
+	if st, err := os.Stat(file); err != nil || st.IsDir() {
 		return fail("no control store at %s (CONTROL_DB_PATH): run the command in the server's container", path)
 	}
 

@@ -360,6 +360,9 @@ func (e *evaluator) evaluate(ctx context.Context, recordID string) ([]Expression
 	}
 	record := calc.Record{}
 	for name := range row {
+		if !formulaKey(name) {
+			continue
+		}
 		record[name] = inSolution(typedValue(at.table, fields, row, name, at.describe), at.database)
 	}
 
@@ -492,6 +495,7 @@ func (s *Service) overlayEdit(ctx context.Context, reader *relatedReader, tableN
 				continue
 			}
 			row[name] = v
+			forgetText(row, name)
 		}
 	}
 	for _, c := range calculations {
@@ -501,6 +505,7 @@ func (s *Service) overlayEdit(ctx context.Context, reader *relatedReader, tableN
 		if answers, err := c.evaluate(row); err == nil {
 			for key, answer := range answers {
 				row[key] = answer
+				forgetText(row, key)
 			}
 		}
 	}

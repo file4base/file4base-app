@@ -80,6 +80,13 @@ func formatFieldValue(
 		return h.containerURL(req, database, f.TableName, rowID, repKey, filename, mimeType)
 	}
 
+	// A calculation whose column holds a rounding of its number (SQLite's
+	// double, MariaDB's 10 decimals) is written as PostgreSQL's exact
+	// column gives it, through the same formatting.
+	if hasSrc && kind == "calculation" && result == "number" && dbal.RoundingOf(srcText, rawVal) {
+		rawVal, hasSrc = strings.TrimSpace(srcText), false
+	}
+
 	if hasSrc {
 		switch result {
 		case "number":

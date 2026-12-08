@@ -71,23 +71,29 @@ func NewStore(dbPath string) (*Store, error) {
 	if cleanPath == "" {
 		cleanPath = ":memory:"
 	}
-	if file, ok := controlFilePath(cleanPath); ok {
-		dir := filepath.Dir(file)
-		if dir != "" && dir != "." {
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				return nil, fmt.Errorf("failed creating control store directory: %w", err)
-			}
-		}
+	file, create, err := FilePath(cleanPath)
+	if err != nil {
+		return nil, err
+	}
+	if file != "" {
 		// The store holds password hashes and grants: it is readable by
 		// its owner only, also when it was made before this rule.
-		f, err := os.OpenFile(file, os.O_RDWR|os.O_CREATE, 0o600)
-		if err != nil {
-			return nil, fmt.Errorf("failed creating control store: %w", err)
+		if create {
+			if dir := filepath.Dir(file); dir != "" && dir != "." {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					return nil, fmt.Errorf("failed creating control store directory: %w", err)
+				}
+			}
+			f, err := os.OpenFile(file, os.O_RDWR|os.O_CREATE, 0o600)
+			if err != nil {
+				return nil, fmt.Errorf("failed creating control store: %w", err)
+			}
+			_ = f.Close()
 		}
-		chmodErr := f.Chmod(0o600)
-		_ = f.Close()
-		if chmodErr != nil {
-			return nil, fmt.Errorf("failed restricting control store permissions: %w", chmodErr)
+		// A file a URI opens without creating it (mode=ro, mode=rw) is left
+		// for SQLite to find, or not.
+		if err := os.Chmod(file, 0o600); err != nil && (create || !errors.Is(err, os.ErrNotExist)) {
+			return nil, fmt.Errorf("failed restricting control store permissions: %w", err)
 		}
 	}
 
@@ -753,30 +759,39 @@ func (s *Store) ListServerMailGrants(ctx context.Context) ([]string, error) {
 	return out, rows.Err()
 }
 
-// controlFilePath returns the file a control store path names: a path, with
-// or without options after "?", or a "file:" URI. It returns false for a
-// store held in memory.
-func controlFilePath(dsn string) (string, bool) {
+// FilePath returns the file a control store path names, as SQLite opens
+// it: a path, whose options after "?" do not change the file, or a "file:"
+// URI. It returns "" for a store held in memory (":memory:", or a URI with
+// mode=memory), and create false for a URI that opens the file without
+// creating it (mode=ro or mode=rw). A URI naming another host than this one
+// is an error.
+func FilePath(dsn string) (path string, create bool, err error) {
+	dsn = strings.TrimSpace(dsn)
 	file, query, _ := strings.Cut(dsn, "?")
-	if rest, ok := strings.CutPrefix(file, "file:"); ok {
-		if strings.HasPrefix(rest, "//") {
-			// file:///abs/path; file://host/... names no local file.
-			if !strings.HasPrefix(rest, "///") {
-				return "", false
-			}
-			rest = rest[2:]
+	rest, isURI := strings.CutPrefix(file, "file:")
+	if !isURI {
+		if file == "" || file == ":memory:" {
+			return "", false, nil
 		}
-		unescaped, err := url.PathUnescape(rest)
-		if err != nil {
-			return "", false
+		return file, true, nil
+	}
+	if after, ok := strings.CutPrefix(rest, "//"); ok {
+		host, p, _ := strings.Cut(after, "/")
+		if host != "" && !strings.EqualFold(host, "localhost") {
+			return "", false, fmt.Errorf("CONTROL_DB_PATH %q names a file on another host", dsn)
 		}
-		file = unescaped
+		rest = "/" + p
 	}
-	if file == "" || file == ":memory:" {
-		return "", false
+	if rest, err = url.PathUnescape(rest); err != nil {
+		return "", false, fmt.Errorf("CONTROL_DB_PATH %q: %w", dsn, err)
 	}
-	if values, err := url.ParseQuery(query); err == nil && values.Get("mode") == "memory" {
-		return "", false
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return "", false, fmt.Errorf("CONTROL_DB_PATH %q: %w", dsn, err)
 	}
-	return file, true
+	mode := values.Get("mode")
+	if rest == "" || rest == ":memory:" || mode == "memory" {
+		return "", false, nil
+	}
+	return rest, mode != "ro" && mode != "rw", nil
 }

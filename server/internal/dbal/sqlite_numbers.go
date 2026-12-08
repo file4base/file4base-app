@@ -56,7 +56,7 @@ func parseBoundedDecimal(text string) (decimal.Decimal, bool) {
 	if exp < 0 {
 		exp = -exp
 	}
-	if exp > sqliteExactDigits || len(d.Coefficient().String()) > sqliteExactDigits {
+	if exp > sqliteExactDigits || len(d.Coefficient().Abs(d.Coefficient()).String()) > sqliteExactDigits {
 		return decimal.Decimal{}, false
 	}
 	return d, true
@@ -158,7 +158,25 @@ func RoundingOf(text string, held interface{}) bool {
 			return true
 		}
 	}
+	if withinADouble(exact, stored) {
+		// SQLite's own reading of a decimal text is not always the
+		// nearest double: 9007199254740993.0001 is kept as
+		// 9007199254740992, the double below it.
+		return true
+	}
 	return exact.Round(10).Equal(stored)
+}
+
+// withinADouble reports whether exact lies strictly between the doubles
+// next to stored, a double: stored is then a rounding of it.
+func withinADouble(exact, stored decimal.Decimal) bool {
+	f, ok := stored.Float64()
+	if !ok || math.IsInf(f, 0) {
+		return false
+	}
+	below, err1 := decimal.NewFromString(strconv.FormatFloat(math.Nextafter(f, math.Inf(-1)), 'f', -1, 64))
+	above, err2 := decimal.NewFromString(strconv.FormatFloat(math.Nextafter(f, math.Inf(1)), 'f', -1, 64))
+	return err1 == nil && err2 == nil && exact.GreaterThan(below) && exact.LessThan(above)
 }
 
 // decimalSum is f4b_decimal_sum, an exact SUM: each number is added as the
