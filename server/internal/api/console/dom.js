@@ -65,10 +65,10 @@ export function formatDate(value) {
 
 // openDialog shows a modal dialog built by build(close), and resolves with
 // what close() is given, or null when it is dismissed.
-export function openDialog(title, build) {
+export function openDialog(title, build, wide = false) {
   return new Promise((resolve) => {
     const titleId = uid('dialog-title');
-    const dialog = el('dialog', { class: 'dialog', attrs: { 'aria-labelledby': titleId } });
+    const dialog = el('dialog', { class: wide ? 'dialog dialog-wide' : 'dialog', attrs: { 'aria-labelledby': titleId } });
     let settled = false;
     const close = (value) => {
       if (settled) return;

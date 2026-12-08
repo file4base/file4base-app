@@ -170,6 +170,26 @@ func (s *Store) SetDataAPITTL(ttl time.Duration) {
 	s.mu.Unlock()
 }
 
+// TTL returns the idle lifetime of regular client and console sessions.
+func (s *Store) TTL() time.Duration {
+	if s == nil {
+		return DefaultSessionTTL
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ttl
+}
+
+// DataAPITTL returns the idle lifetime of Data API sessions.
+func (s *Store) DataAPITTL() time.Duration {
+	if s == nil {
+		return DefaultDataAPISessionTTL
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dataAPITTL
+}
+
 // SetClock replaces the clock that decides when sessions expire. Tests use
 // it to move time forward instead of waiting; nil restores the wall clock.
 func (s *Store) SetClock(now func() time.Time) {

@@ -163,6 +163,9 @@ type ServerAdminHandler struct {
 	// run and sign-in (server_console.go).
 	console consoleAuth
 
+	// runtime holds read-only configuration surfaced to console sections (#200).
+	runtime consoleRuntimeConfig
+
 	// restoring holds the databases a restore is running on (lockRestore).
 	// backingUp counts the backups being taken of each (beginBackup).
 	restoreMu sync.Mutex
@@ -234,7 +237,15 @@ func (h *ServerAdminHandler) RequireServerAdmin(next http.Handler) http.Handler 
 func (h *ServerAdminHandler) databaseFor(w http.ResponseWriter, r *http.Request, requested string) (string, bool) {
 	sess := currentSession(r)
 	requested = strings.TrimSpace(requested)
-	if requested == "" || strings.EqualFold(requested, sess.Database) {
+	if requested == "" {
+		if sess.Database == "" {
+			writeCodedProblem(w, r, http.StatusForbidden, "Database Session Required",
+				"this operation requires a database name; pass one or use a database session", codeDatabaseSessionRequired)
+			return "", false
+		}
+		return sess.Database, true
+	}
+	if sess.Database != "" && strings.EqualFold(requested, sess.Database) {
 		return sess.Database, true
 	}
 	if h.isServerAdmin(sess) {
@@ -243,6 +254,20 @@ func (h *ServerAdminHandler) databaseFor(w http.ResponseWriter, r *http.Request,
 	telemetry.WriteProblem(w, r, http.StatusForbidden, "Another Database",
 		"this session can only use the tools of its own database")
 	return "", false
+}
+
+// requireDatabaseToolOrServerAdmin lets server administrators (including console
+// sessions) reach backup and maintenance tools alongside database owners/admins
+// with a full grant on their own database.
+func (h *ServerAdminHandler) requireDatabaseToolOrServerAdmin(next http.Handler) http.Handler {
+	guarded := RequireDatabaseSession(RequireAdmin(RequireFullAccess(next)))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h.isServerAdmin(currentSession(r)) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		guarded.ServeHTTP(w, r)
+	})
 }
 
 // mayUseBackup reports whether the session may see or act on a backup of
@@ -495,12 +520,11 @@ func (h *ServerAdminHandler) RegisterRoutes(r chi.Router) {
 		r.Get("/auth/session", h.ConsoleSession)
 
 		// Tools of one database: its owners and admins, for their own
-		// database only (a server administrator may name any database).
-		// A console session has no database of its own: refused here.
+		// database only, or any server administrator (including console sessions).
 		r.Group(func(r chi.Router) {
 			// A backup holds every table: a server account needs a full
 			// grant (spec 2.2 and 2.3).
-			r.Use(RequireDatabaseSession, RequireAdmin, RequireFullAccess)
+			r.Use(h.requireDatabaseToolOrServerAdmin)
 			r.Get("/backups", h.ListBackups)
 			r.Post("/backups", h.CreateBackup)
 			r.Post("/backups/upload", h.UploadBackup)
@@ -526,6 +550,9 @@ func (h *ServerAdminHandler) RegisterRoutes(r chi.Router) {
 func (h *ServerAdminHandler) registerServerWideRoutes(r chi.Router) {
 	{
 		r.Get("/telemetry", h.GetTelemetry)
+		r.Get("/settings", h.GetServerSettings)
+		r.Get("/solutions", h.ListServerSolutions)
+		r.Delete("/solutions/{database}", h.DeleteServerSolution)
 		r.Get("/containers", h.ListContainers)
 		r.Post("/containers/check-updates", h.CheckContainerUpdates)
 		r.Post("/containers/update", h.ApplyContainerUpdate)
@@ -584,12 +611,17 @@ func (h *ServerAdminHandler) GetTelemetry(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"telemetry":       snap,
-		"db_engine":       string(h.dbMgr.Engine()),
-		"db_status":       dbStatus,
-		"db_latency_ms":   dbLatencyMs,
-		"databases_count": len(dbs),
-		"active_sessions": h.sessions.Len(),
+		"telemetry":           snap,
+		"version":             h.currentVersion,
+		"started_at":          h.startTime.UTC().Format(time.RFC3339),
+		"uptime_seconds":      int64(time.Since(h.startTime).Seconds()),
+		"db_engine":           string(h.dbMgr.Engine()),
+		"db_status":           dbStatus,
+		"db_latency_ms":       dbLatencyMs,
+		"databases_count":     len(dbs),
+		"active_sessions":     h.sessions.Len(),
+		"db_open_connections": h.dbMgr.OpenConnections(),
+		"db_connection_limit": h.dbMgr.ConnectionLimit(),
 	})
 }
 
@@ -1090,6 +1122,10 @@ func (h *ServerAdminHandler) ListBackups(w http.ResponseWriter, r *http.Request)
 	}
 
 	sess := currentSession(r)
+	filterDB := ""
+	if h.isServerAdmin(sess) {
+		filterDB = strings.TrimSpace(r.URL.Query().Get("database"))
+	}
 	records := make([]BackupRecord, 0, len(entries))
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".f4b.json") {
@@ -1129,6 +1165,9 @@ func (h *ServerAdminHandler) ListBackups(w http.ResponseWriter, r *http.Request)
 		// Only the backups of the session's own database (all of them for a
 		// server administrator).
 		if !h.isServerAdmin(sess) && !h.mayUseBackup(sess, rec.Database) {
+			continue
+		}
+		if filterDB != "" && !strings.EqualFold(rec.Database, filterDB) {
 			continue
 		}
 		records = append(records, rec)
@@ -1403,7 +1442,11 @@ func (h *ServerAdminHandler) DeleteBackup(w http.ResponseWriter, r *http.Request
 		telemetry.WriteProblem(w, r, http.StatusNotFound, "Backup Not Found", "snapshot file does not exist")
 		return
 	}
-	h.recordAudit("backup", "Delete Backup", sess.Username, sess.Database, id, "warning", "Deleted backup snapshot "+id)
+	auditDB := hdr.Database
+	if auditDB == "" {
+		auditDB = sess.Database
+	}
+	h.recordAudit("backup", "Delete Backup", sess.Username, auditDB, id, "warning", "Deleted backup snapshot "+id)
 	w.WriteHeader(http.StatusNoContent)
 }
 

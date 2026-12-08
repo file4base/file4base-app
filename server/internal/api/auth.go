@@ -119,9 +119,11 @@ func bearerToken(r *http.Request) string {
 
 // requestedDatabase returns the database a client explicitly named on the request, if any.
 func requestedDatabase(r *http.Request) string {
-	if r.URL.Path == effectiveAccessPath {
-		// The database this super-owner read is about, not the one the
-		// request runs against: the handler never uses the request's driver.
+	if r.URL.Path == effectiveAccessPath ||
+		r.URL.Path == "/api/v1/server/backups" || strings.HasPrefix(r.URL.Path, "/api/v1/server/backups/") ||
+		r.URL.Path == "/api/v1/server/maintenance" || strings.HasPrefix(r.URL.Path, "/api/v1/server/maintenance/") {
+		// These server tools take ?database= as the target of a server
+		// administrator's operation, rather than switching the caller's session.
 		return strings.TrimSpace(r.Header.Get("X-Database-Name"))
 	}
 	if name := strings.TrimSpace(r.URL.Query().Get("database")); name != "" {
