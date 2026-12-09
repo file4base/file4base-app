@@ -269,5 +269,14 @@
   "languageNameDe": "Deutsch",
   "languageNameIt": "Italienisch",
   "languageNameNl": "Niederländisch",
-  "languageNamePt": "Portugiesisch"
+  "languageNamePt": "Portugiesisch",
+
+  "gateConnecting": "Verbindung zum Server wird hergestellt...",
+  "setupRequiredTitle": "Dieser Server ist noch nicht eingerichtet",
+  "setupRequiredBody": "Niemand kann sich anmelden, solange der Server keinen Administrator hat. Öffnen Sie die Serverkonsole, geben Sie den im Serverprotokoll ausgegebenen Einrichtungscode ein und legen Sie den ersten Administrator an. Die Einrichtung wird in der Konsole fortgesetzt.",
+  "setupConsoleLabel": "Serverkonsole",
+  "setupOpenConsole": "Serverkonsole öffnen",
+  "setupCheckAgain": "Erneut prüfen",
+  "setupServerAddress": "Serveradresse",
+  "setupRedirecting": "Dieser Server ist noch nicht eingerichtet. Die Serverkonsole wird geöffnet..."
 }

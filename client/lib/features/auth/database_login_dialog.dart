@@ -7,6 +7,7 @@ import 'package:file4base_client/core/providers/server_hosts_provider.dart';
 import 'package:file4base_client/core/services/solution_storage.dart';
 import 'package:file4base_client/features/about/about_dialog.dart';
 import 'package:file4base_client/features/solution_manager/new_database_dialog.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 class DatabaseLoginDialog extends StatefulWidget {
@@ -18,6 +19,8 @@ class DatabaseLoginDialog extends StatefulWidget {
     this.onForgetServer,
     this.linkDatabase,
     this.usedBy = '',
+    this.onSignedIn,
+    this.askServer = !kIsWeb,
   });
   final ApiClient apiClient;
   final ValueChanged<String>? onServerUrlChanged;
@@ -36,6 +39,15 @@ class DatabaseLoginDialog extends StatefulWidget {
 
   /// The solution that reads [linkDatabase], named in the title.
   final String usedBy;
+
+  /// Set when the sign-in is the app's full-page sign-in rather than a
+  /// dialog: it is called with the session instead of popping a route, and
+  /// there is no Cancel, as there is nothing behind the page to return to.
+  final ValueChanged<AuthResult>? onSignedIn;
+
+  /// Whether the API server address is asked for. The Web Client always
+  /// calls the server it was loaded from, so it never asks.
+  final bool askServer;
 
   /// Asks for an account of [database], a solution [usedBy] reads, and signs
   /// the session in to it. True once it is signed in.
@@ -96,6 +108,8 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
   String? _errorMessage;
 
   bool get _linking => widget.linkDatabase != null;
+
+  bool get _embedded => widget.onSignedIn != null && !_linking;
 
   @override
   void initState() {
@@ -362,11 +376,17 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
       if (mounted) {
         final loaded = _loadedSolution;
         final registeredProjectName = _projectNamesByDatabase[auth.database];
-        Navigator.of(context).pop(loaded != null && loaded.database == auth.database
+        final result = loaded != null && loaded.database == auth.database
             ? auth.copyWith(fileName: loaded.fileName, solutionName: loaded.solutionName)
             : (registeredProjectName != null && (auth.solutionName == null || auth.solutionName!.isEmpty)
                 ? auth.copyWith(solutionName: registeredProjectName)
-                : auth));
+                : auth);
+        if (_embedded) {
+          setState(() => _isLoggingIn = false);
+          widget.onSignedIn!(result);
+        } else {
+          Navigator.of(context).pop(result);
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -397,10 +417,23 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
 
   @override
   Widget build(BuildContext context) {
+    if (_embedded) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+          child: _buildCard(context),
+        ),
+      );
+    }
     return Dialog(
       backgroundColor: Colors.transparent,
       insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-      child: Container(
+      child: _buildCard(context),
+    );
+  }
+
+  Widget _buildCard(BuildContext context) {
+    return Container(
         width: 460,
         decoration: BoxDecoration(
           color: Theme.of(context).colorScheme.surface,
@@ -468,12 +501,14 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
                       style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: Color(0xFF1565C0)),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  IconButton(
-                    tooltip: 'Cancel',
-                    icon: const Icon(Icons.close, size: 20),
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
+                  if (!_embedded) ...[
+                    const SizedBox(width: 8),
+                    IconButton(
+                      tooltip: 'Cancel',
+                      icon: const Icon(Icons.close, size: 20),
+                      onPressed: () => Navigator.of(context).pop(),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -514,6 +549,7 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
                           ),
 
                         if (!_linking) ...[
+                        if (widget.askServer) ...[
                         // API Server Selector
                         const Text(
                           'API SERVER CONNECTION',
@@ -552,6 +588,7 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
                         ),
 
                         const SizedBox(height: 16),
+                        ],
 
                         // Database Selector
                         const Text(
@@ -739,14 +776,16 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 8),
-                            TextButton(
-                              onPressed: () => Navigator.of(context).pop(),
-                              style: TextButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                            if (!_embedded) ...[
+                              const SizedBox(width: 8),
+                              TextButton(
+                                onPressed: () => Navigator.of(context).pop(),
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                ),
+                                child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
                               ),
-                              child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
-                            ),
+                            ],
                           ],
                         ),
                       ],
@@ -757,7 +796,6 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
             ),
           ],
         ),
-      ),
-    );
+      );
   }
 }

@@ -3401,6 +3401,22 @@ class ApiClient {
     _checkResponse(response);
   }
 
+  /// Whether the server is set up: it has a server administrator
+  /// (`GET /api/v1/server/setup`, no session needed). Until then the client
+  /// shows no sign-in and sends the user to the console's first-run setup.
+  Future<bool> isServerSetUp() async {
+    final response = await _httpClient.get(
+      Uri.parse('$baseUrl/api/v1/server/setup'),
+      headers: _headers(),
+    );
+    _checkResponse(response, isSignIn: true);
+    final body = jsonDecode(response.body);
+    if (body is! Map<String, dynamic> || body['set_up'] is! bool) {
+      throw const FormatException('Unexpected answer from /api/v1/server/setup');
+    }
+    return body['set_up'] as bool;
+  }
+
   Future<Map<String, dynamic>> listDatabases() async {
     final response = await _httpClient.get(
       Uri.parse('$baseUrl/api/v1/databases'),

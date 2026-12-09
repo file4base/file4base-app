@@ -11,7 +11,6 @@ import 'package:file4base_client/core/providers/server_hosts_provider.dart';
 import 'package:file4base_client/core/providers/zoom_provider.dart';
 import 'package:file4base_client/core/services/auto_save_service.dart';
 import 'package:file4base_client/core/services/solution_storage.dart';
-import 'package:file4base_client/core/system/environment_checker.dart';
 import 'package:file4base_client/core/theme/theme_model.dart';
 import 'package:file4base_client/core/theme/theme_provider.dart';
 import 'package:file4base_client/core/widgets/file4base_menu_bar.dart';
@@ -20,6 +19,7 @@ import 'package:file4base_client/core/widgets/toolbar_row.dart';
 import 'package:file4base_client/features/about/about_dialog.dart';
 import 'package:file4base_client/features/auth/database_login_dialog.dart';
 import 'package:file4base_client/features/auth/linked_sign_in_notice.dart';
+import 'package:file4base_client/features/auth/sign_in_gate.dart';
 import 'package:file4base_client/features/connection/server_connection_dialog.dart';
 import 'package:file4base_client/features/data_browser/data_browser_widget.dart';
 import 'package:file4base_client/features/data_browser/export_records_dialog.dart';
@@ -35,7 +35,6 @@ import 'package:file4base_client/features/layout_engine/manage_layouts_dialog.da
 import 'package:file4base_client/features/layout_engine/models/layout_definition.dart';
 import 'package:file4base_client/features/layout_engine/new_layout_assistant.dart';
 import 'package:file4base_client/features/layout_engine/view_format_tools.dart';
-import 'package:file4base_client/features/preflight/preflight_dialog.dart';
 import 'package:file4base_client/features/preferences/preferences_dialog.dart';
 import 'package:file4base_client/features/schema_manager/manage_database_dialog.dart';
 import 'package:file4base_client/features/schema_manager/manage_file_references_dialog.dart';
@@ -153,14 +152,22 @@ class File4BaseApp extends ConsumerWidget {
       theme: activeTheme.toThemeData(),
       darkTheme: activeTheme.isDark ? activeTheme.toThemeData() : AppThemes.dark.toThemeData(),
       themeMode: activeTheme.isDark ? ThemeMode.dark : ThemeMode.light,
-      home: const WorkspaceShell(),
+      // Anonymous: the full-page sign-in, never the workspace (SignInGate).
+      home: const SignInGate(),
     );
   }
 }
 
 
+/// The workspace of a solution signed in to. It exists only for a session:
+/// [SignInGate] builds it with the sign-in's [initialAuth], and it hands
+/// back to the full-page sign-in with [onSignedOut] once the session ends
+/// (signed out, closed, expired), never leaving an empty workspace.
 class WorkspaceShell extends ConsumerStatefulWidget {
-  const WorkspaceShell({super.key});
+  const WorkspaceShell({required this.initialAuth, required this.onSignedOut, super.key});
+
+  final AuthResult initialAuth;
+  final VoidCallback onSignedOut;
 
   @override
   ConsumerState<WorkspaceShell> createState() => _WorkspaceShellState();
@@ -322,9 +329,10 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
       baseName: 'Untitled',
     );
     _realtimeSub = _realtime.events.listen(_onRealtimeEvent);
+    _currentUser = widget.initialAuth.user;
+    _activeDatabaseName = widget.initialAuth.database;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final serverUrl = ref.read(serverUrlProvider);
-      unawaited(PreflightDialog.showIfNeeded(context, serverUrl: serverUrl, onProceed: _startAuthSequence));
+      if (mounted) unawaited(_openSession(widget.initialAuth));
     });
   }
 
@@ -374,97 +382,86 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
     _desktopUpdates.close();
     unawaited(_realtimeSub?.cancel());
     _realtime.dispose();
-    AutoSaveService.instance.dispose();
+    // The workspace lives for one session; the service, for the app.
+    AutoSaveService.instance.endSession();
     super.dispose();
   }
 
+  /// Signs in again from the workspace: another account or database (the
+  /// user chip, Re-Login, Open Remote on the Web Client). Cancelled, the
+  /// workspace stays while its session does; a sign-in that ended it (a new
+  /// server address) returns to the full-page sign-in.
   Future<void> _startAuthSequence() async {
-    if (EnvironmentChecker.isTestMode) {
-      if (mounted) {
-        setState(() {
-          _currentUser = const UserModel(id: 'test-owner', username: 'admin', role: 'owner');
-          _activeDatabaseName = 'test_db';
-          _serverStatus = 'Online (Test)';
-        });
-      }
-      return;
-    }
-
     final client = ref.read(apiClientProvider);
-    Map<String, dynamic>? health;
-    try {
-      health = await client.checkHealth();
-      if (mounted) {
-        setState(() {
-          _serverStatus = 'Online (${health?['engine']})';
-        });
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _serverStatus = 'Offline';
-        });
-      }
-    }
-
-    if (!mounted) return;
-
     final auth = await DatabaseLoginDialog.show(
       context,
       client,
       onServerUrlChanged: (url) => ref.read(serverUrlProvider.notifier).setUrl(url),
-      savedServers: ref.read(serverHostsProvider),
+      savedServers: kIsWeb ? const [] : ref.read(serverHostsProvider),
       onForgetServer: (url) => unawaited(ref.read(serverHostsProvider.notifier).forget(url)),
     );
-    if (auth != null && mounted) {
-      unawaited(ref.read(serverHostsProvider.notifier).remember(client.baseUrl, database: auth.database));
-      setState(() {
-        _currentUser = auth.user;
-        _activeDatabaseName = auth.database;
-        _syncRealtimeAfterFrame();
-        if (auth.fileName != null) {
-          _activeSolutionFileName = auth.fileName!;
-        }
-        if (auth.solutionName != null) {
-          _activeSolutionName = auth.solutionName!;
-        }
-        if (auth.directoryRef != null && auth.directoryRef is StorageDirectoryRef) {
-          _activeSolutionDirectory = auth.directoryRef as StorageDirectoryRef;
-        }
-        final engineName = health?['engine']?.toString().toUpperCase() == 'SQLITE' ? 'SQLite' : 'PostgreSQL';
-        _serverStatus = 'Online ($engineName - ${auth.user.username})';
-      });
-      await _loadUserPermissions();
-      await _loadTables();
-      if (mounted) showLinkedSignInNotice(context, client, solutionName: _activeSolutionName);
-      _updatePromptedVersion = null;
-      _updateCheckForbidden = false;
-      unawaited(_checkContainerUpdatesInBackground());
-      // The client-update check runs from _loadSolutionMeta instead, once
-      // File Options (the Kiosk and policy keys it obeys) are known.
-      _startUpdateCheckTimer();
-      if (auth.fileName != null) {
-        AutoSaveService.instance.configure(
-          buildSolutionBytes: _exportCurrentSolutionBytes,
-          directory: _activeSolutionDirectory,
-          baseName: _activeSolutionFileName,
-        );
-      }
-      AutoSaveService.instance.markDirty();
-    } else {
-      // User cancelled login or was not authenticated:
-      // Keep application strictly locked, clear any tables/records, and do NOT load database data!
-      if (mounted) {
-        setState(() {
-          _currentUser = null;
-          _tables = [];
-          _selectedTable = null;
-          _activeLayout = null;
-          _serverLayouts = [];
-          _serverStatus = 'Online (Locked)';
-        });
-      }
+    if (!mounted) return;
+    if (auth != null) {
+      await _openSession(auth);
+    } else if (!client.isAuthenticated) {
+      _returnToSignIn();
     }
+  }
+
+  /// Opens the workspace on the session [auth] signed in to.
+  Future<void> _openSession(AuthResult auth) async {
+    final client = ref.read(apiClientProvider);
+    Map<String, dynamic>? health;
+    try {
+      health = await client.checkHealth();
+    } catch (_) {
+      health = null;
+    }
+    if (!mounted) return;
+    unawaited(ref.read(serverHostsProvider.notifier).remember(client.baseUrl, database: auth.database));
+    setState(() {
+      _currentUser = auth.user;
+      _activeDatabaseName = auth.database;
+      _syncRealtimeAfterFrame();
+      if (auth.fileName != null) {
+        _activeSolutionFileName = auth.fileName!;
+      }
+      if (auth.solutionName != null) {
+        _activeSolutionName = auth.solutionName!;
+      }
+      if (auth.directoryRef != null && auth.directoryRef is StorageDirectoryRef) {
+        _activeSolutionDirectory = auth.directoryRef as StorageDirectoryRef;
+      }
+      final engineName = health?['engine']?.toString().toUpperCase() == 'SQLITE' ? 'SQLite' : 'PostgreSQL';
+      _serverStatus = 'Online ($engineName - ${auth.user.username})';
+    });
+    await _loadUserPermissions();
+    await _loadTables();
+    if (mounted) showLinkedSignInNotice(context, client, solutionName: _activeSolutionName);
+    _updatePromptedVersion = null;
+    _updateCheckForbidden = false;
+    unawaited(_checkContainerUpdatesInBackground());
+    // The client-update check runs from _loadSolutionMeta instead, once
+    // File Options (the Kiosk and policy keys it obeys) are known.
+    _startUpdateCheckTimer();
+    if (auth.fileName != null) {
+      AutoSaveService.instance.configure(
+        buildSolutionBytes: _exportCurrentSolutionBytes,
+        directory: _activeSolutionDirectory,
+        baseName: _activeSolutionFileName,
+      );
+    }
+    AutoSaveService.instance.markDirty();
+  }
+
+  /// Ends the workspace: the app returns to the full-page sign-in.
+  void _returnToSignIn() {
+    // Whatever of this workspace still answers late (a dialog closing, a
+    // request coming back) finds no session and does nothing.
+    _currentUser = null;
+    _realtime.disconnect();
+    _stopUpdateCheckTimer();
+    widget.onSignedOut();
   }
 
   // The "Manage" menu, surfaced at the end of the Server Tools console.
@@ -660,53 +657,30 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
     ));
   }
 
-  /// Locks the workspace after the server rejected the session (expired,
-  /// revoked, or the server was restarted). Does nothing when already signed out.
+  /// Returns to the full-page sign-in after the server rejected the session
+  /// (expired, revoked, or the server was restarted).
   void _handleSessionExpired() {
     if (!mounted || _currentUser == null) return;
-    _realtime.disconnect();
-    _stopUpdateCheckTimer();
-    setState(() {
-      _currentUser = null;
-      _kioskSimulatedByAdmin = false;
-      _clientUpdate = null;
-      _tables = [];
-      _selectedTable = null;
-      _activeLayout = null;
-      _serverLayouts = [];
-      _userPermissions = {};
-      _serverStatus = 'Online (Locked)';
-    });
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text('Your session has expired. Please sign in again.'),
       ),
     );
+    _returnToSignIn();
   }
 
-  void _handleSignOutRealtime() => _realtime.disconnect();
-
+  /// Signs out (File > Sign Out, Close File): the server session is closed
+  /// and the app returns to the full-page sign-in.
   void _handleSignOut() {
-    _handleSignOutRealtime();
-    _stopUpdateCheckTimer();
     // Close the server session; the token is forgotten immediately
     unawaited(ref.read(apiClientProvider).logout());
-    setState(() {
-      _currentUser = null;
-      _kioskSimulatedByAdmin = false;
-      _clientUpdate = null;
-      _tables = [];
-      _selectedTable = null;
-      _activeLayout = null;
-      _serverLayouts = [];
-      _serverStatus = 'Online (Locked)';
-    });
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text('Signed out. Database access is protected.'),
         duration: Duration(seconds: 2),
       ),
     );
+    _returnToSignIn();
   }
 
   Future<void> _checkServer() async {
@@ -1989,6 +1963,12 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
   }
 
   void _openServerConnectionDialog() {
+    // The Web Client always calls the server it was loaded from: opening a
+    // solution there is a sign-in on that server, never an address to type.
+    if (kIsWeb) {
+      unawaited(_startAuthSequence());
+      return;
+    }
     final currentUrl = ref.read(serverUrlProvider);
     unawaited(ServerConnectionDialog.show(
       context,
@@ -3413,17 +3393,7 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
 
           // Server Connection Status
           InkWell(
-            onTap: () {
-              final currentUrl = ref.read(serverUrlProvider);
-              unawaited(ServerConnectionDialog.show(
-                context,
-                currentUrl: currentUrl,
-                onConnect: (newUrl) {
-                  ref.read(serverUrlProvider.notifier).setUrl(newUrl);
-                  unawaited(_checkServer());
-                },
-              ));
-            },
+            onTap: _openServerConnectionDialog,
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -3489,9 +3459,8 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
   }
 
   Widget _buildBody(BuildContext context, OperationalMode mode) {
-    if (_currentUser == null) {
-      return _buildProtectedWorkspace(context);
-    }
+    // Never reached: the workspace only exists signed in (SignInGate).
+    if (_currentUser == null) return const SizedBox.shrink();
 
     if (_isLoadingTables) {
       return const Center(child: CircularProgressIndicator());
@@ -3779,159 +3748,6 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
         const SizedBox(height: 4),
         Text(label, style: const TextStyle(fontSize: 11, color: Colors.grey)),
       ],
-    );
-  }
-
-  Widget _buildProtectedWorkspace(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-
-    return ColoredBox(
-      color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.2),
-      child: Center(
-        child: SingleChildScrollView(
-          child: Card(
-            elevation: 4,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-              side: BorderSide(
-                color: isDark ? Colors.grey.shade800 : Colors.grey.shade300,
-              ),
-            ),
-            child: Container(
-              width: 540,
-              padding: const EdgeInsets.symmetric(horizontal: 36.0, vertical: 32.0),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 72,
-                    height: 72,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1E88E5).withValues(alpha: 0.12),
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: const Color(0xFF1E88E5).withValues(alpha: 0.35),
-                        width: 2,
-                      ),
-                    ),
-                    child: const Icon(
-                      Icons.shield_outlined,
-                      size: 40,
-                      color: Color(0xFF1E88E5),
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  const Text(
-                    'Protected Solution / Sign In',
-                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'This database is protected against unauthorized access. Sign in with an authorized account to browse records, layouts, and schemas.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: theme.colorScheme.onSurfaceVariant,
-                      fontSize: 13,
-                      height: 1.4,
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: isDark ? const Color(0xFF161B22) : const Color(0xFFF3F4F6),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                        color: isDark ? const Color(0xFF30363D) : const Color(0xFFE5E7EB),
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.dns_outlined, size: 14, color: Colors.blueAccent),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Database: $_activeDatabaseName',
-                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  // The client version loaded in this browser, so a stale
-                  // cached build is easy to spot.
-                  Text(
-                    'File4Base client v${AboutFile4BaseDialog.version}',
-                    style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant),
-                  ),
-                  const SizedBox(height: 24),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      icon: const Icon(Icons.login, size: 18),
-                      label: const Text('Sign In to Database'),
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                      ),
-                      onPressed: _startAuthSequence,
-                    ),
-                  ),
-                  // File4Base Mobile opens solutions on a server only, as FileMaker Go.
-                  if (!isMobileApp) ...[
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            icon: const Icon(Icons.folder_open, size: 16),
-                            label: const Text('Open Solution (.f4p)'),
-                            style: OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                            ),
-                            onPressed: _handleOpenSolution,
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            icon: const Icon(Icons.add_box_outlined, size: 16),
-                            label: const Text('New Solution...'),
-                            style: OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                            ),
-                            onPressed: _handleNewDatabase,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                  const SizedBox(height: 14),
-                  TextButton.icon(
-                    icon: const Icon(Icons.cloud_outlined, size: 16),
-                    label: const Text('Connect to Remote Server...'),
-                    onPressed: () {
-                      final currentUrl = ref.read(serverUrlProvider);
-                      unawaited(ServerConnectionDialog.show(
-                        context,
-                        currentUrl: currentUrl,
-                        onConnect: (newUrl) {
-                          ref.read(serverUrlProvider.notifier).setUrl(newUrl);
-                          unawaited(_checkServer());
-                        },
-                      ));
-                    },
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

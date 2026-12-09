@@ -269,5 +269,14 @@
   "languageNameDe": "Tedesco",
   "languageNameIt": "Italiano",
   "languageNameNl": "Olandese",
-  "languageNamePt": "Portoghese"
+  "languageNamePt": "Portoghese",
+
+  "gateConnecting": "Connessione al server...",
+  "setupRequiredTitle": "Questo server non è ancora configurato",
+  "setupRequiredBody": "Nessuno può accedere finché il server non ha un amministratore. Apri la console del server, inserisci il codice di configurazione stampato nel log del server e crea il primo amministratore. La configurazione prosegue nella console.",
+  "setupConsoleLabel": "Console del server",
+  "setupOpenConsole": "Apri la console del server",
+  "setupCheckAgain": "Verifica di nuovo",
+  "setupServerAddress": "Indirizzo del server",
+  "setupRedirecting": "Questo server non è ancora configurato. Apertura della console del server..."
 }
