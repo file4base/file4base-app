@@ -186,13 +186,23 @@ func TestNewStore_ControlFileIsPrivateWhateverItsSpelling(t *testing.T) {
 		assert.Equal(t, c.file, file, c.dsn)
 		assert.Equal(t, c.create, create, c.dsn)
 	}
-	for _, refused := range []string{"file://elsewhere/data/control.db", "file:/data/control.db?vfs=memdb", "control.db?vfs=memdb"} {
+	for _, refused := range []string{
+		"file://elsewhere/data/control.db",
+		"file:/data/control.db?vfs=memdb",
+		"control.db?vfs=memdb",
+		"file:/data/control.db#part",
+		"file:/data/control.db?cache=shared#anchor&vfs=memdb",
+		"file:/data/control.db?mode=rwc&mode=memory",
+		"file:/data/control.db?nolock=1",
+		"file:/data/control.db?immutable=1",
+		"control.db?_txlock=deferred",
+		"file:/data/control.db?mode=readonly",
+	} {
 		_, _, err := FilePath(refused)
 		assert.Error(t, err, refused)
 	}
-	file, _, err := FilePath("file:/data/control.db#part")
-	require.NoError(t, err)
-	assert.Equal(t, "/data/control.db", file)
+	_, err := NewStore("file:" + filepath.Join(dir, "nolock.db") + "?nolock=1")
+	assert.Error(t, err, "a store refused by FilePath is not opened")
 
 	// A URI that does not create the file does not make one.
 	missing := filepath.Join(dir, "missing.db")

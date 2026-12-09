@@ -82,10 +82,10 @@ func formatFieldValue(
 	}
 
 	// A calculation whose column holds a rounding of its number (SQLite's
-	// double, MariaDB's 10 decimals) is written as PostgreSQL's exact
+	// double) is written as PostgreSQL's exact
 	// column gives it, through the same formatting. PostgreSQL's column is
 	// exact: what it keeps beside it is a display text, written as it is.
-	if roundsNumbers && hasSrc && kind == "calculation" && result == "number" && dbal.RoundingOf(srcText, rawVal) {
+	if roundsNumbers && hasSrc && kind == "calculation" && result == "number" && dbal.RoundingOf(dbal.EngineSQLite, srcText, rawVal) {
 		rawVal, hasSrc = strings.TrimSpace(srcText), false
 	}
 

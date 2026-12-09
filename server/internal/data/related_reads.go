@@ -170,7 +170,7 @@ func (r *relatedReader) readAlong(ctx context.Context, rt *route, row map[string
 	describe := end.reader.s.describeContainer(ctx)
 	out := make([]any, len(rows))
 	for i, rel := range rows {
-		out[i] = inSolution(typedValue(end.table, end.fields, rel, end.field, describe), end.database)
+		out[i] = inSolution(typedValue(end.reader.s.driver.Dialect().Engine(), end.table, end.fields, rel, end.field, describe), end.database)
 	}
 	return out, nil
 }
@@ -1179,7 +1179,7 @@ func (r *relatedReader) adjustExactTotals(
 				if !ok {
 					continue
 				}
-				if txt, onSQLite := exactText[recID]; onSQLite && !dbal.RoundingOf(txt, row[field]) {
+				if txt, onSQLite := exactText[recID]; onSQLite && !dbal.RoundingOf(dbal.EngineSQLite, txt, row[field]) {
 					continue
 				}
 				var stored decimal.Decimal

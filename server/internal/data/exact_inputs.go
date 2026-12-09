@@ -44,7 +44,7 @@ func attachExactInputs(
 // it when the column holds a rounding of it (dbal.RoundingOf).
 func exactValue(record map[string]interface{}, key string) interface{} {
 	if texts, ok := record[sourcetext.Key].(map[string]string); ok {
-		if text, kept := texts[key]; kept && dbal.RoundingOf(text, record[key]) {
+		if text, kept := texts[key]; kept && dbal.RoundingOf(dbal.EngineSQLite, text, record[key]) {
 			return strings.TrimSpace(text)
 		}
 	}

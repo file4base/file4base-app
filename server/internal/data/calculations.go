@@ -36,6 +36,9 @@ type calculation struct {
 	// formula reads the name or type of.
 	table    string
 	describe func(*calc.Container)
+	// engine is the engine the record was read from: its number columns
+	// may round the number written.
+	engine dbal.EngineType
 	// identify is the identity of the record the formula is computed for,
 	// read when the formula asks for it (Get ( RecordID )).
 	identify func(record map[string]interface{}) (*Identity, error)
@@ -48,7 +51,7 @@ func (c calculation) typedRecord(record map[string]interface{}) calc.Record {
 		if !formulaKey(name) {
 			continue
 		}
-		typed[name] = typedValue(c.table, c.types, record, name, c.describe)
+		typed[name] = typedValue(c.engine, c.table, c.types, record, name, c.describe)
 	}
 	return typed
 }
@@ -198,7 +201,7 @@ func (s *Service) tableCalculations(ctx context.Context, tableName string) ([]ca
 		}
 		c := calculation{field: name, expr: expr, result: calc.ParseResultType(stored.ResultType),
 			types: types, unstored: !stored.IsStored(), occurrence: stored.Context, skipIfEmpty: stored.SkipIfEmpty, reps: types.maxRepetitions(name),
-			table: tableName, describe: s.describeContainer(ctx)}
+			table: tableName, describe: s.describeContainer(ctx), engine: s.driver.Dialect().Engine()}
 		// Read when asked, so Evaluate can ask too.
 		c.identify = func(record map[string]interface{}) (*Identity, error) { return s.identityOf(ctx, tableName, record) }
 		parsed[name] = c

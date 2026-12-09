@@ -77,7 +77,7 @@ func (s *Service) validationCalculator(tableName string) validation.Calculator {
 			if !formulaKey(name) {
 				continue
 			}
-			record[name] = typedValue(tableName, fields, row, name, describe)
+			record[name] = typedValue(s.driver.Dialect().Engine(), tableName, fields, row, name, describe)
 		}
 		env := &selfContext{
 			unstoredContext: unstoredContext{RecordContext: calc.RecordContext{Record: record, Repeats: fields.repeating()},

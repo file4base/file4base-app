@@ -919,9 +919,9 @@ func (rc *recordCtx) evaluateLayoutCalc(ctx context.Context, f schema.LayoutFiel
 					continue
 				}
 			}
-			if c.FieldType == dbal.FieldTypeNumber && rc.roundsNumbers() && dbal.RoundingOf(s, v) {
+			if c.FieldType == dbal.FieldTypeNumber && rc.roundsNumbers() && dbal.RoundingOf(dbal.EngineSQLite, s, v) {
 				// The column holds a less precise number than the one
-				// written (SQLite's double, MariaDB's 10 decimals): the
+				// written (SQLite's double): the
 				// calculation gets the number as written, as on PostgreSQL,
 				// whose column is exact and which this leaves as it was.
 				rec[k] = calc.Typed(calc.ResultNumber, strings.TrimSpace(s))
@@ -1684,8 +1684,8 @@ func compareFMText(a, b string) int {
 
 // plainDecimal is a number written without exponent, grouping or spaces.
 
-// roundsNumbers reports whether the engine's number column can hold a
-// rounding of the number written (SQLite's double, MariaDB's 10 decimals).
+// roundsNumbers reports whether the engine's number column holds a double,
+// a rounding of the number written (SQLite).
 func (rc *recordCtx) roundsNumbers() bool {
-	return rc.driver.Dialect().Engine() != dbal.EnginePostgres
+	return rc.driver.Dialect().Engine() == dbal.EngineSQLite
 }

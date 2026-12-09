@@ -84,7 +84,7 @@ func TestSQLiteExactTextAsSQLiteStores(t *testing.T) {
 		if lost != !stored.Equal(written) {
 			t.Errorf("SQLiteExactText(%q) lost = %v; SQLite gives back %s (%T)", text, lost, back, held)
 		}
-		if lost && !RoundingOf(mustExact(t, text), []byte(back)) {
+		if lost && !RoundingOf(EngineSQLite, mustExact(t, text), []byte(back)) {
 			t.Errorf("RoundingOf(%q, %s) = false; it is SQLite's rounding", text, back)
 		}
 	}
@@ -116,7 +116,8 @@ func TestRoundingOf(t *testing.T) {
 		{"9007199254740993.0001", []byte("9007199254740994"), true},    // the nearest double
 		{"1.00000000000000033307", []byte("1.0000000000000002"), true}, // as SQLite reads it
 		{"-1" + strings.Repeat("0", 399), []byte("-Inf"), true},
-		{"0.123456789012345", "0.1234567890", true}, // MariaDB's 10 decimals
+		{"0.123456789012345", "0.1234567890", false}, // not a double's rounding
+		{"1.20000000001", "1.2", false},              // a display text
 		{"1" + strings.Repeat("0", 399), []byte("+Inf"), true},
 		{"-1" + strings.Repeat("0", 399), []byte("+Inf"), false},
 		{"7.125", []byte("7125"), false},                // a text in another locale
@@ -128,8 +129,24 @@ func TestRoundingOf(t *testing.T) {
 		{"5", "6", false},
 	}
 	for _, c := range cases {
-		if got := RoundingOf(c.text, c.held); got != c.want {
+		if got := RoundingOf(EngineSQLite, c.text, c.held); got != c.want {
 			t.Errorf("RoundingOf(%q, %v) = %v, want %v", c.text, c.held, got, c.want)
+		}
+	}
+	// MariaDB's DECIMAL(65,10) keeps 10 decimals; PostgreSQL's column is
+	// exact.
+	for _, c := range []struct {
+		engine     EngineType
+		text, held string
+		want       bool
+	}{
+		{EngineMariaDB, "0.123456789012345", "0.1234567890", true},
+		{EngineMariaDB, "123456789012345678901234567890", "123456789012345680000000000000", false},
+		{EnginePostgres, "1.20000000001", "1.2000000000", false},
+		{EnginePostgres, "123456789012345678901234567890", "123456789012345680000000000000", false},
+	} {
+		if got := RoundingOf(c.engine, c.text, c.held); got != c.want {
+			t.Errorf("RoundingOf(%s, %q, %v) = %v, want %v", c.engine, c.text, c.held, got, c.want)
 		}
 	}
 }

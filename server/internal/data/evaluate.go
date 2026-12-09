@@ -363,7 +363,7 @@ func (e *evaluator) evaluate(ctx context.Context, recordID string) ([]Expression
 		if !formulaKey(name) {
 			continue
 		}
-		record[name] = inSolution(typedValue(at.table, fields, row, name, at.describe), at.database)
+		record[name] = inSolution(typedValue(e.s.driver.Dialect().Engine(), at.table, fields, row, name, at.describe), at.database)
 	}
 
 	out := make([]ExpressionResult, len(e.expressions))

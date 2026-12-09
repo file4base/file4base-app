@@ -420,13 +420,22 @@ func (a *autoEnter) newChange(mode autoMode, record, current map[string]interfac
 		switch {
 		case current == nil && isEmptyValue(value):
 			continue // an empty value given to a new record is no value
-		case current != nil && a.same(a.baseOf(key), value, exactValue(current, key)):
+		case current != nil && a.same(a.baseOf(key), value, a.currentValue(current, key)):
 			continue // a value sent back as it is changes nothing
 		}
 		c.given[a.baseOf(key)] = true
 		c.changed[a.baseOf(key)] = true
 	}
 	return c
+}
+
+// currentValue is a stored record's value under a key: for a Number field,
+// the exact number SQLite rounded (exactValue).
+func (a *autoEnter) currentValue(current map[string]interface{}, key string) interface{} {
+	if a.types.typeOf(a.baseOf(key)) == dbal.FieldTypeNumber {
+		return exactValue(current, key)
+	}
+	return current[key]
 }
 
 // baseOf is the field a record key is a repetition of.
@@ -456,7 +465,7 @@ func (a *autoEnter) checkProhibited(ctx context.Context, c *change) error {
 			if isEmptyValue(value) {
 				continue
 			}
-		} else if a.same(field, value, exactValue(c.current, key)) {
+		} else if a.same(field, value, a.currentValue(c.current, key)) {
 			continue
 		}
 		return fmt.Errorf("%w: the options of %s.%s prohibit modifying its value during data entry",
@@ -626,7 +635,7 @@ func (a *autoEnter) evaluate(ctx context.Context, f *autoField, c *change, isNew
 		if !formulaKey(name) {
 			continue
 		}
-		typed[name] = typedValue(a.table, a.types, view, name, a.s.describeContainer(ctx))
+		typed[name] = typedValue(a.s.driver.Dialect().Engine(), a.table, a.types, view, name, a.s.describeContainer(ctx))
 	}
 	// Self is the field's value: what the record holds or what is typed in
 	// it, and nothing on a new record nobody typed into.
@@ -765,7 +774,7 @@ func (a *autoEnter) nearest(ctx context.Context, f *autoField, row map[string]in
 	if _, err := attachExactInputs(ctx, a.s.driver.DB(), dialect, target, found[:1]); err != nil {
 		return nil, false, err
 	}
-	return typedValue(target, types, found[0], o.LookedUpField, nil), true, nil
+	return typedValue(dialect.Engine(), target, types, found[0], o.LookedUpField, nil), true, nil
 }
 
 // identity is a formula that reads one value, through which a value is
@@ -1104,7 +1113,7 @@ func (s *Service) DuplicateRow(ctx context.Context, tableName, id string) (map[s
 		if skip[ae.baseOf(key)] || fields.typeOf(key) == "" || fields.typeOf(key) == dbal.FieldTypeSummary {
 			continue
 		}
-		if text, kept := texts[key]; kept && fields.typeOf(key) == dbal.FieldTypeNumber && dbal.RoundingOf(text, value) {
+		if text, kept := texts[key]; kept && fields.typeOf(key) == dbal.FieldTypeNumber && dbal.RoundingOf(s.driver.Dialect().Engine(), text, value) {
 			value = text
 		}
 		record[key] = value
@@ -1170,6 +1179,11 @@ func (s *Service) Relookup(ctx context.Context, tableName, matchField string, id
 		if err != nil {
 			return changed, err
 		}
+		// A number SQLite holds as a double is compared as the exact number
+		// kept for it.
+		if _, err := attachExactInputs(ctx, s.driver.DB(), s.driver.Dialect(), tableName, []map[string]interface{}{row}); err != nil {
+			return changed, err
+		}
 		view := ae.withCalculated(row)
 		updates := map[string]interface{}{}
 		for _, f := range lookups {
@@ -1177,7 +1191,7 @@ func (s *Service) Relookup(ctx context.Context, tableName, matchField string, id
 			if err != nil {
 				return changed, err
 			}
-			if ok && !ae.same(f.name, value, row[f.name]) {
+			if ok && !ae.same(f.name, value, ae.currentValue(row, f.name)) {
 				updates[f.name] = value
 			}
 		}

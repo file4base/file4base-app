@@ -274,10 +274,11 @@ between them (unverified against FileMaker in this work).
   calculation, written as PostgreSQL gives it back (`+0012.50` keeps
   `12.50`). The Data API returns that text; calculations, Data API summaries
   and related totals (`f4b_decimal_sum`) compute with it, as on PostgreSQL.
-  Finds, sorts, relationship matches, related `Min`/`Max`/`Average` and
-  report summaries use the double: two numbers past 15 significant digits
-  that round to the same double match each other, so such a number is no
-  relationship key on SQLite. A number past 400 digits keeps no text, and a
+  Finds, sorts, relationship matches, unique and existing-value validation,
+  value lists, related `Min`/`Max`/`Average` and report summaries use the
+  double: two numbers past 15 significant digits that round to the same
+  double match each other, so such a number is no relationship or unique key
+  on SQLite. A number past 400 digits keeps no text, and a
   total that reaches one (past the largest double) is infinite. A field keeps
   one text: a migrated number that already keeps its original display text
   (`9007199254740993.125 USD`) keeps that one, and computes with the double.

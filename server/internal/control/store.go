@@ -759,6 +759,12 @@ func (s *Store) ListServerMailGrants(ctx context.Context) ([]string, error) {
 	return out, rows.Err()
 }
 
+// The options a control store path may have.
+var (
+	controlOptions = map[string]struct{}{"mode": {}, "cache": {}, "_pragma": {}}
+	controlModes   = map[string]struct{}{"": {}, "ro": {}, "rw": {}, "rwc": {}, "memory": {}}
+)
+
 // FilePath returns the file a control store path names, as SQLite opens
 // it: a path, whose options after "?" do not change the file, or a "file:"
 // URI. It returns "" for a store held in memory (":memory:", or a URI with
@@ -768,15 +774,27 @@ func (s *Store) ListServerMailGrants(ctx context.Context) ([]string, error) {
 func FilePath(dsn string) (path string, create bool, err error) {
 	dsn = strings.TrimSpace(dsn)
 	file, query, _ := strings.Cut(dsn, "?")
-	if strings.HasPrefix(file, "file:") {
-		// SQLite ignores the fragment of a URI.
-		file, _, _ = strings.Cut(file, "#")
-		query, _, _ = strings.Cut(query, "#")
+	if strings.HasPrefix(file, "file:") && strings.Contains(dsn, "#") {
+		// SQLite and the driver do not read a fragment the same way.
+		return "", false, fmt.Errorf("CONTROL_DB_PATH %q: a URI fragment is not supported for the control store", dsn)
 	}
-	if values, err := url.ParseQuery(query); err == nil && values.Has("vfs") {
-		// memdb and other file systems keep the store elsewhere than the
-		// file named.
-		return "", false, fmt.Errorf("CONTROL_DB_PATH %q: vfs is not supported for the control store", dsn)
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return "", false, fmt.Errorf("CONTROL_DB_PATH %q: %w", dsn, err)
+	}
+	// Other options can keep the store elsewhere than the file named (vfs),
+	// or let two servers write it at once (nolock, immutable, _txlock).
+	for key, given := range values {
+		if _, ok := controlOptions[key]; !ok {
+			return "", false, fmt.Errorf("CONTROL_DB_PATH %q: option %q is not supported for the control store", dsn, key)
+		}
+		if len(given) > 1 && key != "_pragma" {
+			return "", false, fmt.Errorf("CONTROL_DB_PATH %q: option %q is given twice", dsn, key)
+		}
+	}
+	mode := values.Get("mode")
+	if _, ok := controlModes[mode]; !ok {
+		return "", false, fmt.Errorf("CONTROL_DB_PATH %q: mode %q is not supported for the control store", dsn, mode)
 	}
 	rest, isURI := strings.CutPrefix(file, "file:")
 	if !isURI {
@@ -795,11 +813,6 @@ func FilePath(dsn string) (path string, create bool, err error) {
 	if rest, err = url.PathUnescape(rest); err != nil {
 		return "", false, fmt.Errorf("CONTROL_DB_PATH %q: %w", dsn, err)
 	}
-	values, err := url.ParseQuery(query)
-	if err != nil {
-		return "", false, fmt.Errorf("CONTROL_DB_PATH %q: %w", dsn, err)
-	}
-	mode := values.Get("mode")
 	if rest == "" || rest == ":memory:" || mode == "memory" {
 		return "", false, nil
 	}

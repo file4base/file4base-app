@@ -41,3 +41,17 @@ func TestFormatCalculationDisplayTextOnPostgres(t *testing.T) {
 		t.Fatalf("got %#v, want the display text as a string", got)
 	}
 }
+
+// On SQLite too, a display text that is not the double's number stays a
+// display text.
+func TestFormatCalculationDisplayTextOnSQLite(t *testing.T) {
+	formula := `{"expression":"x","result_type":"Number"}`
+	var f schema.LayoutField
+	f.Column = schema.ColumnMetadata{Name: "total", FieldType: dbal.FieldTypeCalculation, CalculationFormula: &formula}
+	got := formatFieldValue(nil, nil, "db", "1", f, 1, map[string]interface{}{
+		"total": 1.2, sourcetext.Key: map[string]string{"total": " 1.20000000001 "},
+	}, 0, true, nil, nil)
+	if _, isString := got.(string); !isString {
+		t.Fatalf("got %#v, want the display text as a string", got)
+	}
+}

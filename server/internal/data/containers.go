@@ -84,7 +84,7 @@ func containerSize(v any) (int64, bool) {
 // typedValue is the value under a record key of a table as a formula sees it.
 // A container is a calc.Container, described by describe only if the formula
 // reads its name or type; an empty one is nil.
-func typedValue(table string, fields fieldSet, record map[string]interface{}, key string, describe func(*calc.Container)) any {
+func typedValue(engine dbal.EngineType, table string, fields fieldSet, record map[string]interface{}, key string, describe func(*calc.Container)) any {
 	if !formulaKey(key) {
 		return nil
 	}
@@ -116,7 +116,7 @@ func typedValue(table string, fields fieldSet, record map[string]interface{}, ke
 			// A container of this very record is read from the record, which
 			// holds what this request writes, not from the database, which
 			// does not have it yet.
-			return typedValue(table, fields, record, ref.Field, describe)
+			return typedValue(engine, table, fields, record, ref.Field, describe)
 		}
 		return calc.Container{Table: ref.Table, Record: ref.Record, Field: ref.Field, Database: ref.Database, Describe: describe}
 	case dbal.FieldTypeNumber:
@@ -124,7 +124,7 @@ func typedValue(table string, fields fieldSet, record map[string]interface{}, ke
 		// double, MariaDB's 10 decimals); not a text that reads as another
 		// number, such as one in another locale.
 		if texts, ok := record[sourcetext.Key].(map[string]string); ok {
-			if raw := strings.TrimSpace(texts[key]); raw != "" && dbal.RoundingOf(raw, record[key]) {
+			if raw := strings.TrimSpace(texts[key]); raw != "" && dbal.RoundingOf(engine, raw, record[key]) {
 				return calc.Typed(calc.ResultNumber, raw)
 			}
 		}
