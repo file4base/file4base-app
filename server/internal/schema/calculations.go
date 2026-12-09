@@ -252,13 +252,7 @@ func (s *Service) checkUnstorable(ctx context.Context, col ColumnMetadata, formu
 	}
 	// A Cartesian criterion (×) reads no field, so it does not count.
 	q := `SELECT name FROM sys_relationships WHERE (left_column_id = $1 OR right_column_id = $1) AND COALESCE(operator, '=') <> '×'`
-	if s.driver.Dialect().Engine() == dbal.EngineMariaDB {
-		q = `SELECT name FROM sys_relationships WHERE (left_column_id = ? OR right_column_id = ?) AND COALESCE(operator, '=') <> '×'`
-	}
 	args := []interface{}{col.ID}
-	if s.driver.Dialect().Engine() == dbal.EngineMariaDB {
-		args = append(args, col.ID)
-	}
 	var relationship string
 	err = s.driver.DB().QueryRowContext(ctx, q, args...).Scan(&relationship)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -359,9 +353,6 @@ func (g *occurrenceGraph) reachableFrom(id string) map[string]bool {
 // listColumns reads a table's registered columns.
 func (s *Service) listColumns(ctx context.Context, tableID string) ([]ColumnMetadata, error) {
 	q := `SELECT id, table_id, name, display_name, field_type, is_nullable, is_primary_key, default_value, calculation_formula, validation_rules, created_at, max_repetitions FROM sys_columns WHERE table_id = $1 ORDER BY created_at ASC`
-	if s.driver.Dialect().Engine() == dbal.EngineMariaDB {
-		q = `SELECT id, table_id, name, display_name, field_type, is_nullable, is_primary_key, default_value, calculation_formula, validation_rules, created_at, max_repetitions FROM sys_columns WHERE table_id = ? ORDER BY created_at ASC`
-	}
 	rows, err := s.driver.DB().QueryContext(ctx, q, tableID)
 	if err != nil {
 		return nil, fmt.Errorf("failed reading the columns of %s: %w", tableID, err)
@@ -438,9 +429,6 @@ func (s *Service) prepareCalculationChange(ctx context.Context, tableID, columnI
 
 func (s *Service) tableNameOf(ctx context.Context, tableID string) (string, error) {
 	q := `SELECT name FROM sys_tables WHERE id = $1`
-	if s.driver.Dialect().Engine() == dbal.EngineMariaDB {
-		q = `SELECT name FROM sys_tables WHERE id = ?`
-	}
 	var name string
 	if err := s.driver.DB().QueryRowContext(ctx, q, tableID).Scan(&name); err != nil {
 		return "", fmt.Errorf("table not found: %s", tableID)

@@ -72,9 +72,7 @@ type restoreReport struct {
 }
 
 // lockRestore lets one restore of a database run at a time, and none
-// while a backup of it is being taken: on MariaDB, which cannot restore in
-// one transaction, a backup taken meanwhile could hold a database half
-// restored, and displace a good backup. A scheduled maintenance holds it
+// while a backup of it is being taken. A scheduled maintenance holds it
 // off as a backup does. The marks are this process's own.
 func (h *ServerAdminHandler) lockRestore(database string) (func(), bool) {
 	key := strings.ToLower(database)
@@ -128,11 +126,9 @@ func (h *ServerAdminHandler) isRestoring(database string) bool {
 //
 // A restore either completes or leaves the database as it was (#203). The
 // first step that fails stops it, and the error says which. A pre-restore
-// backup is taken first; on PostgreSQL the restore then runs in one
-// transaction, which a failure rolls back, while on MariaDB, which commits
-// before every change of a table's structure, a failure is undone by
-// restoring the pre-restore backup. A restore that completes keeps that
-// backup, so it can be undone too.
+// backup is taken first; the restore then runs in one transaction, which a
+// failure rolls back. A restore that completes keeps that backup, so it can
+// be undone too.
 func (h *ServerAdminHandler) RestoreBackup(w http.ResponseWriter, r *http.Request) {
 	id := filepath.Base(chi.URLParam(r, "id"))
 	sess := currentSession(r)
@@ -187,29 +183,12 @@ func (h *ServerAdminHandler) RestoreBackup(w http.ResponseWriter, r *http.Reques
 			h.failRestore(w, r, sess.Username, targetDB, id, fmt.Errorf(
 				"%w; whether the restore was applied is not known: check the database, and restore the pre-restore backup %s to undo it if it was",
 				err, pre.ID))
-		case h.dbMgr.Engine() != dbal.EngineMariaDB:
+		default:
 			// PostgreSQL and SQLite restore in one transaction: a failure
 			// rolls it back, and the database is unchanged.
 			_ = os.Remove(prePath)
 			h.failRestore(w, r, sess.Username, targetDB, id,
 				fmt.Errorf("%w; the restore was rolled back, the database is unchanged", err))
-		default:
-			// MariaDB commits before each change of a table's structure, so
-			// the database is put back by restoring the pre-restore backup,
-			// which is kept: records can come back with new record IDs.
-			undo, rbErr := readBackupContent(prePath)
-			if rbErr == nil {
-				_, _, rbErr = h.restoreInto(ctx, targetDB, undo)
-			}
-			if rbErr != nil {
-				h.failRestore(w, r, sess.Username, targetDB, id, fmt.Errorf(
-					"%w; putting the database back as it was also failed (%v): restore the pre-restore backup %s",
-					err, rbErr, pre.ID))
-				return
-			}
-			h.failRestore(w, r, sess.Username, targetDB, id, fmt.Errorf(
-				"%w; the database was put back as it was before the restore from the pre-restore backup %s, which is kept",
-				err, pre.ID))
 		}
 		return
 	}
@@ -238,8 +217,7 @@ func (h *ServerAdminHandler) RestoreBackup(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-// restoreInto restores content into database: in one transaction on
-// PostgreSQL and SQLite, directly on MariaDB, whose DDL commits as it runs.
+// restoreInto restores content into database in one transaction.
 // commitUnknown says that the transaction failed at its commit, which may or
 // may not have been applied.
 func (h *ServerAdminHandler) restoreInto(ctx context.Context, database string, content *backupContent) (rep restoreReport, commitUnknown bool, err error) {
@@ -251,14 +229,6 @@ func (h *ServerAdminHandler) restoreInto(ctx context.Context, database string, c
 			err = fmt.Errorf("the restore stopped on an internal error: %v", p)
 		}
 	}()
-	if h.dbMgr.Engine() == dbal.EngineMariaDB {
-		driver, err := h.dbMgr.DriverFor(ctx, database)
-		if err != nil {
-			return restoreReport{}, false, err
-		}
-		rep, err = restoreContent(ctx, schema.NewService(driver), content)
-		return rep, false, err
-	}
 	tx, err := h.dbMgr.OpenTransaction(ctx, database)
 	if err != nil {
 		return restoreReport{}, false, err

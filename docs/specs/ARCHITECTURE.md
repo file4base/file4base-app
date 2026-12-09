@@ -2,14 +2,14 @@
 
 ## 1. System Overview
 File4Base replicates the integrated database application paradigm using a modern decoupled architecture:
-- **Server**: Go (1.26+) application running in Docker or standalone. Features a database abstraction layer (DBAL) supporting SQLite (the default; each solution is one file, see `sqlite_engine.md`), PostgreSQL and MariaDB, dynamic DDL/metadata management, a dynamic CRUD API, and session-based authentication with role and layout-permission enforcement. WebSocket event streaming (Roadmap Phase 6) and server-side calculation execution (Phase 7) are planned and not implemented yet.
+- **Server**: Go (1.26+) application running in Docker or standalone. Features a database abstraction layer (DBAL) supporting SQLite (the default; each solution is one file, see `sqlite_engine.md`) and PostgreSQL, dynamic DDL/metadata management, a dynamic CRUD API, and session-based authentication with role and layout-permission enforcement. WebSocket event streaming (Roadmap Phase 6) and server-side calculation execution (Phase 7) are planned and not implemented yet.
 - **Client**: Cross-platform Flutter desktop application (macOS, Windows, Linux) that fetches schema metadata and JSON layout definitions to dynamically render forms, interactive relationship graphs, grids, and block-based scripts.
 
 ## 2. Core Pillars (File4Base Equivalences)
 
 | File4Base Concept | File4Base Architectural Solution | Tech Implementation |
 |---|---|---|
-| **Integrated Database Engine** | Multi-engine DBAL with dynamic DDL execution | Go (`dbal` package) + PostgreSQL / MariaDB / SQLite |
+| **Integrated Database Engine** | Multi-engine DBAL with dynamic DDL execution | Go (`dbal` package) + SQLite / PostgreSQL |
 | **Manage Database (Tables & Fields)** | Metadata Catalog (`sys_tables`, `sys_columns`) + REST API | Dynamic SQL generator (`CREATE/ALTER TABLE`) |
 | **Relationship Graph** | Occurrence & Relationship Catalog (`sys_relationships`) | Flutter Visual Node Canvas (`flutter_graphview` / Custom Painter) |
 | **Layouts & Visual Form Designer** | JSON Layout Engine + Drag-and-Drop Canvas | Flutter `InteractiveViewer` + JSON Schema Renderer |
@@ -49,7 +49,7 @@ File4Base replicates the integrated database application paradigm using a modern
 │  ┌─────────────────────────────▼────────────────────────────────────┐  │
 │  │ DBAL (Database Abstraction Layer & Dialect Gateway)             │  │
 │  │ - Agnostic Models & Query AST                                   │  │
-│  │ - Dialect Translator (PostgreSQL, MariaDB/MySQL, SQLite)        │  │
+│  │ - Dialect Translator (PostgreSQL, SQLite)                       │  │
 │  │ - Connection Pool & Transaction Manager                          │  │
 │  └─────────────────────────────┬────────────────────────────────────┘  │
 └────────────────────────────────┼───────────────────────────────────────┘
@@ -57,8 +57,8 @@ File4Base replicates the integrated database application paradigm using a modern
              ┌───────────────────┴───────────────────┐
              │                                       │
       ┌──────▼──────┐                         ┌──────▼──────┐
-      │ PostgreSQL  │                         │   MariaDB   │
-      │ (Primary)   │                         │(Alternative)│
+      │   SQLite    │                         │ PostgreSQL  │
+      │  (Default)  │                         │  (Server)   │
       └─────────────┘                         └─────────────┘
 ```
 
@@ -77,11 +77,10 @@ file4base-app/
 ├── AGENTS.md                         # Root agent guidelines
 ├── CHANGELOG.md
 ├── VERSION                           # Single source of truth for the version
-├── docker-compose.yml                # Unified Compose stack (includes deploy/${DB_ENGINE:-postgres}/compose.yml)
+├── docker-compose.yml                # Unified Compose stack (includes deploy/${DB_ENGINE:-sqlite}/compose.yml)
 ├── deploy/
 │   ├── compose.base.yml              # Shared API and Web Client services
 │   ├── postgres/compose.yml          # PostgreSQL 16 engine overlay
-│   ├── mariadb/compose.yml           # MariaDB 11 engine overlay
 │   └── sqlite/compose.yml            # Embedded SQLite engine overlay
 ├── .env.example                      # Template for docker-compose configuration
 ├── docs/
@@ -115,7 +114,7 @@ file4base-app/
 │   │   │   ├── multi_db.go           # Per-database connection pools, create/drop/list
 │   │   │   ├── context.go            # Request-scoped database driver
 │   │   │   ├── postgres/             # PostgreSQL dialect implementation
-│   │   │   └── mariadb/              # MariaDB dialect implementation
+│   │   │   └── sqlite/               # SQLite dialect implementation
 │   │   ├── schema/                   # sys_* catalog: tables, relationships, layouts, scripts, users, solutions
 │   │   ├── data/                     # Generic dynamic CRUD and Find Mode translator
 │   │   └── telemetry/                # Trace context, structured logs, RFC 9457 errors
@@ -154,15 +153,13 @@ To guarantee predictable container orchestration, monitoring, and avoid namespac
 | **Container & Image** | Go API Server | `file4base-api` | `8080:8080` | Core Go REST engine |
 | **Container & Image** | File4Base Web Client | `file4base-web` | `3000:80` | Nginx reverse proxy & Flutter Web |
 | **Container & Image** | PostgreSQL DB | `file4base-postgres` | `5432:5432` | Primary relational database engine |
-| **Container & Image** | MariaDB DB | `file4base-mariadb` | `3306:3306` | Alternative engine (`DB_ENGINE=mariadb`) |
 | **Bridge Network** | System Network | `file4base-net` | N/A | Isolated inter-container communications |
 | **Named Volume** | PostgreSQL Storage | `file4base-postgres-data` | N/A | Persistent PostgreSQL data catalog |
-| **Named Volume** | MariaDB Storage | `file4base-mariadb-data` | N/A | Persistent MariaDB data catalog |
 
 ### Strict Enforcement Rules
 1. **Explicit Container Names**: Never omit `container_name:` in `docker-compose.yml`. Relying on Docker Compose default naming generates irregular names like `<dir>-api-1` or `api`. The API container must always be explicitly named `file4base-api`.
 2. **Versioned Images**: Images are tagged with the application version (`cloudresources/file4base-api:X.Y.Z`, `cloudresources/file4base-web:X.Y.Z`), never left untagged. The default tag in `docker-compose.yml` follows the root `VERSION` file and can be overridden with `FILE4BASE_VERSION` (namespace: `FILE4BASE_REGISTRY`). `scripts/publish_images.sh` publishes multi-arch (`linux/amd64`, `linux/arm64`, `linux/arm/v7`) images (macOS, Windows, Linux, Intel and Raspberry Pi) to Docker Hub with the version tag and `latest`.
-3. **Persistent Volumes**: Database data lives only in the named volumes above, which survive `docker compose down` (only `down -v` removes them). Whole-server dumps are taken with `engine-backup` (`docker exec file4base-api /app/server engine-backup /app/data/backups/<name>.sql.gz` for PostgreSQL and MariaDB, or `sqlite-backup` for SQLite; see the README, "Backups and restore"). The control store is not in these dumps yet; its planned encryption key is `FILE4BASE_BACKUP_KEY`.
+3. **Persistent Volumes**: Database data lives only in the named volumes above, which survive `docker compose down` (only `down -v` removes them). Whole-server dumps are taken with `engine-backup` (`docker exec file4base-api /app/server engine-backup /app/data/backups/<name>.sql.gz` for PostgreSQL, or `sqlite-backup` for SQLite; see the README, "Backups and restore"). The control store is not in these dumps yet; its planned encryption key is `FILE4BASE_BACKUP_KEY`.
 4. **Network Aliases**: The `file4base-api` container must declare network aliases `api`, `server`, and `file4base-api` within `file4base-net` so internal reverse proxies and services can resolve it deterministically.
 
 ## 6. Security Architecture

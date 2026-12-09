@@ -97,8 +97,8 @@ func TestSchedules_MaintenanceDoesNotWaitForALockForEver(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
 	runs := h.waitRuns(t, sc.ID, 1)
 	assert.Equal(t, control.RunFailed, runs[0].Status)
-	// PostgreSQL: "canceling statement due to lock timeout"; MariaDB and
-	// SQLite: "Lock wait timeout exceeded".
+	// PostgreSQL: "canceling statement due to lock timeout"; SQLite:
+	// "lock wait timeout exceeded".
 	assert.Contains(t, strings.ToLower(runs[0].Error), "lock", runs[0].Error)
 	assert.Contains(t, strings.ToLower(runs[0].Error), "timeout", runs[0].Error)
 	assert.Less(t, time.Since(started), 30*time.Second, "it gave up at its lock wait limit")

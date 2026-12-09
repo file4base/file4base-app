@@ -1,4 +1,4 @@
--- File4Base System Catalog Migration 004 (PostgreSQL & MariaDB)
+-- File4Base System Catalog Migration 004 (PostgreSQL)
 --
 -- Options of a value list taken from a field, as FileMaker's Specify Fields
 -- for Value List gives them. Every column is nullable; a list without them
@@ -31,16 +31,3 @@ ALTER TABLE sys_value_lists ADD COLUMN IF NOT EXISTS source_occurrence_id VARCHA
     CONSTRAINT fk_value_list_source_occurrence_id REFERENCES sys_table_occurrences(id) ON DELETE CASCADE;
 ALTER TABLE sys_value_lists ADD COLUMN IF NOT EXISTS related_occurrence_id VARCHAR(36)
     CONSTRAINT fk_value_list_related_occurrence_id REFERENCES sys_table_occurrences(id) ON DELETE CASCADE;
-
--- MariaDB, in place of the three statements above: a REFERENCES in the column
--- definition would be added again on every run, so the key is added apart.
---
--- ALTER TABLE sys_value_lists ADD COLUMN IF NOT EXISTS second_column_id VARCHAR(36),
---     ADD CONSTRAINT fk_value_list_second_column_id FOREIGN KEY IF NOT EXISTS (second_column_id)
---     REFERENCES sys_columns(id) ON DELETE SET NULL;
--- ALTER TABLE sys_value_lists ADD COLUMN IF NOT EXISTS source_occurrence_id VARCHAR(36),
---     ADD CONSTRAINT fk_value_list_source_occurrence_id FOREIGN KEY IF NOT EXISTS (source_occurrence_id)
---     REFERENCES sys_table_occurrences(id) ON DELETE CASCADE;
--- ALTER TABLE sys_value_lists ADD COLUMN IF NOT EXISTS related_occurrence_id VARCHAR(36),
---     ADD CONSTRAINT fk_value_list_related_occurrence_id FOREIGN KEY IF NOT EXISTS (related_occurrence_id)
---     REFERENCES sys_table_occurrences(id) ON DELETE CASCADE;

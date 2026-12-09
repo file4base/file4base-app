@@ -6,7 +6,7 @@
 
 ## 1. Overview & Migration Architecture
 
-File4Base provides an **Assisted FileMaker Migration Engine** (`server/internal/migration`) that converts FileMaker design reports (XML or HTML DDR) and record exports (`FMPXMLRESULT` or binary `.fmp12` containers) into a native, relational PostgreSQL/MariaDB database and interactive JSON layouts rendered by the File4Base Desktop and Web Client.
+File4Base provides an **Assisted FileMaker Migration Engine** (`server/internal/migration`) that converts FileMaker design reports (XML or HTML DDR) and record exports (`FMPXMLRESULT` or binary `.fmp12` containers) into a native, relational SQLite or PostgreSQL database and interactive JSON layouts rendered by the File4Base Desktop and Web Client.
 
 ![File4Base Migration Pipeline](../../assets/mockups/filemaker_migration_pipeline.svg)
 

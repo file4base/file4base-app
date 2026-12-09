@@ -9,7 +9,6 @@ import (
 	"github.com/file4base/file4base-app/server/internal/data"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/schema"
-	"github.com/file4base/file4base-app/server/internal/testdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -40,9 +39,6 @@ func TestRelationshipOnADateMatchField(t *testing.T) {
 	} {
 		op := tc.op
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.parentType == dbal.FieldTypeTimestamp && op == "=" && testdb.Engine() == dbal.EngineMariaDB {
-				t.Skip("MariaDB compares the date as a DATETIME at midnight, which a timestamp past midnight does not equal")
-			}
 			schemaSvc := schema.NewService(driver)
 			require.NoError(t, schemaSvc.EnsureSystemTables(ctx))
 			dataSvc := data.NewService(driver)

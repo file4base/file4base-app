@@ -322,15 +322,7 @@ func (b *bench) storage(ctx context.Context) (map[string]any, error) {
 		}
 		return map[string]any{"bytes": n, "mb": mb(n)}, nil
 	default:
-		out, err := b.dockerExec(ctx, "du", "-sb", "/var/lib/mysql/"+b.dbName)
-		if err != nil {
-			return nil, err
-		}
-		n, err := strconv.ParseInt(strings.Fields(string(out))[0], 10, 64)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"bytes": n, "mb": mb(n), "note": "du of the database directory (file-per-table)"}, nil
+		return nil, fmt.Errorf("no storage measure for %s", b.engine)
 	}
 }
 
@@ -398,24 +390,7 @@ func (b *bench) backupRestore(ctx context.Context) (map[string]any, error) {
 		out["restore_seconds"] = round(time.Since(start).Seconds(), 2)
 		_, _ = b.dockerExec(ctx, "rm", "-f", "/tmp/bench.dump")
 	default:
-		user, pass := mariaCredentials(b.adminDSN)
-		login := fmt.Sprintf("-u%s -p%s", user, pass)
-		start := time.Now()
-		if _, err := b.dockerExec(ctx, "sh", "-c", fmt.Sprintf("mariadb-dump %s --single-transaction %s > /tmp/bench.sql", login, b.dbName)); err != nil {
-			return nil, err
-		}
-		out["backup_seconds"] = round(time.Since(start).Seconds(), 2)
-		if size, err := b.dockerExec(ctx, "stat", "-c", "%s", "/tmp/bench.sql"); err == nil {
-			n, _ := strconv.ParseInt(strings.TrimSpace(string(size)), 10, 64)
-			out["backup_mb"] = mb(n)
-		}
-		_ = b.mgr.DropDatabase(ctx, restored)
-		start = time.Now()
-		if _, err := b.dockerExec(ctx, "sh", "-c", fmt.Sprintf("mariadb %s -e 'CREATE DATABASE %s' && mariadb %s %s < /tmp/bench.sql", login, restored, login, restored)); err != nil {
-			return nil, err
-		}
-		out["restore_seconds"] = round(time.Since(start).Seconds(), 2)
-		_, _ = b.dockerExec(ctx, "rm", "-f", "/tmp/bench.sql")
+		return nil, fmt.Errorf("no backup for %s", b.engine)
 	}
 	drv, err := b.mgr.GetDriver(ctx, restored)
 	if err != nil {

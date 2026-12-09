@@ -461,8 +461,8 @@ func TestUnstoredFindTiming(t *testing.T) {
 			measure("match field not indexed, default limits", "find total_fees > 2000", find("2000"))
 			data.SetUnstoredFindLimits(data.UnstoredFindLimits{Records: 1_000_000, Duration: time.Hour, Bytes: 1 << 30})
 		}
-		// MariaDB has no index on lines (multikey.go), so the rest, quadratic
-		// there, is measured on PostgreSQL only.
+		// The rest needs the index on lines multikey.go documents for
+		// PostgreSQL, so it is measured on PostgreSQL only.
 		if engine != dbal.EnginePostgres {
 			continue
 		}
@@ -556,7 +556,7 @@ func TestUnstoredFind_ExportComputesOnce(t *testing.T) {
 }
 
 // Text an unstored calculation computes is bound as JSON and read back by
-// the engine (json_array_elements on PostgreSQL, JSON_TABLE on MariaDB):
+// the engine (json_array_elements on PostgreSQL, json_each on SQLite):
 // quotes, backslashes, line breaks and the separators JSON escapes as
 // U+2028 and U+2029 read back as they were, so a find and a sort give what
 // they give on the stored field holding the same text, and a long text is

@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"database/sql"
 	sqldriver "database/sql/driver"
 	"encoding/json"
 	"errors"
@@ -58,8 +57,8 @@ type ScheduleOptions struct {
 	// still going then is stopped and recorded as failed.
 	RunTimeout time.Duration
 	// LockTimeout bounds how long a maintenance waits for a lock on a table
-	// (default DefaultScheduleLockTimeout): PostgreSQL's lock_timeout,
-	// MariaDB's lock_wait_timeout; on SQLite, the time PRAGMA optimize
+	// (default DefaultScheduleLockTimeout): PostgreSQL's lock_timeout;
+	// on SQLite, the time PRAGMA optimize
 	// may take, which it spends waiting for the writer lock.
 	LockTimeout time.Duration
 	// LeaseTTL is how long the scheduler lease lasts unless renewed
@@ -604,8 +603,6 @@ func (h *ServerAdminHandler) isSolution(ctx context.Context, db string) (bool, e
 	}
 	q := `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'sys_users'`
 	switch h.dbMgr.Engine() {
-	case dbal.EngineMariaDB:
-		q = `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'sys_users'`
 	case dbal.EngineSQLite:
 		q = `SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'sys_users'`
 	}
@@ -716,9 +713,7 @@ func (h *ServerAdminHandler) pruneScheduledBackups(sc control.ServerSchedule, db
 }
 
 // optimizeDatabase refreshes the planner statistics of db: VACUUM ANALYZE
-// or ANALYZE on PostgreSQL, ANALYZE TABLE of every table on MariaDB (which
-// has no VACUUM; OPTIMIZE TABLE rebuilds tables and is not run), PRAGMA
-// optimize on SQLite. With
+// or ANALYZE on PostgreSQL, PRAGMA optimize on SQLite. With
 // lockWait, a table whose lock it waits for longer than that fails it
 // rather than holding it for as long as the lock is held.
 func (h *ServerAdminHandler) optimizeDatabase(ctx context.Context, db, op string, lockWait time.Duration) error {
@@ -726,7 +721,6 @@ func (h *ServerAdminHandler) optimizeDatabase(ctx context.Context, db, op string
 	if err != nil {
 		return fmt.Errorf("the database is not reachable: %w", err)
 	}
-	postgres := h.dbMgr.Engine() == dbal.EnginePostgres
 	if h.dbMgr.Engine() == dbal.EngineSQLite {
 		// VACUUM would rewrite the whole file holding the writer lock;
 		// optimize refreshes the statistics the planner needs, bounded by
@@ -756,10 +750,6 @@ func (h *ServerAdminHandler) optimizeDatabase(ctx context.Context, db, op string
 	if lockWait > 0 {
 		set := fmt.Sprintf("SET lock_timeout = %d", max(lockWait.Milliseconds(), 1))
 		reset := "RESET lock_timeout"
-		if !postgres {
-			set = fmt.Sprintf("SET SESSION lock_wait_timeout = %d", max(int64(lockWait/time.Second), 1))
-			reset = "SET SESSION lock_wait_timeout = DEFAULT"
-		}
 		if _, err := conn.ExecContext(ctx, set); err != nil {
 			return fmt.Errorf("the lock wait limit could not be set: %w", err)
 		}
@@ -772,91 +762,12 @@ func (h *ServerAdminHandler) optimizeDatabase(ctx context.Context, db, op string
 			}
 		}()
 	}
-	if postgres {
-		stmt := "ANALYZE"
-		if op != maintenanceAnalyze {
-			stmt = "VACUUM ANALYZE"
-		}
-		if _, err := conn.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("%s failed: %w", stmt, err)
-		}
-		return nil
+	stmt := "ANALYZE"
+	if op != maintenanceAnalyze {
+		stmt = "VACUUM ANALYZE"
 	}
-	rows, err := conn.QueryContext(ctx, `SELECT table_name FROM information_schema.tables
-		WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' ORDER BY table_name`)
-	if err != nil {
-		return fmt.Errorf("the tables could not be listed: %w", err)
-	}
-	var tables []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			return err
-		}
-		tables = append(tables, "`"+strings.ReplaceAll(name, "`", "``")+"`")
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for start := 0; start < len(tables); start += 50 {
-		end := start + 50
-		if end > len(tables) {
-			end = len(tables)
-		}
-		if err := analyzeTables(ctx, conn, tables[start:end]); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// analyzeTables runs ANALYZE TABLE, which reports a table it could not
-// analyze as a row of its result rather than as an error.
-func analyzeTables(ctx context.Context, conn *sql.Conn, tables []string) error {
-	rows, err := conn.QueryContext(ctx, "ANALYZE TABLE "+strings.Join(tables, ", "))
-	if err != nil {
-		return fmt.Errorf("ANALYZE TABLE failed: %w", err)
-	}
-	defer rows.Close()
-	cols, _ := rows.Columns()
-	for rows.Next() {
-		vals := make([]interface{}, len(cols))
-		texts := make([]*string, len(cols))
-		for i := range vals {
-			texts[i] = new(string)
-			vals[i] = &nullableText{dst: texts[i]}
-		}
-		if err := rows.Scan(vals...); err != nil {
-			return err
-		}
-		// Table, Op, Msg_type, Msg_text. A table that could not be
-		// analyzed has an error row, or a status other than OK and
-		// "Table is already up to date" ("Operation failed").
-		if len(cols) >= 4 {
-			kind, text := strings.ToLower(*texts[2]), *texts[3]
-			failed := kind == "error" ||
-				(kind == "status" && !strings.EqualFold(text, "OK") && !strings.Contains(strings.ToLower(text), "up to date"))
-			if failed {
-				return fmt.Errorf("ANALYZE TABLE %s: %s", *texts[0], text)
-			}
-		}
-	}
-	return rows.Err()
-}
-
-// nullableText scans any value as text, NULL as "".
-type nullableText struct{ dst *string }
-
-func (n *nullableText) Scan(v interface{}) error {
-	switch t := v.(type) {
-	case nil:
-		*n.dst = ""
-	case []byte:
-		*n.dst = string(t)
-	default:
-		*n.dst = fmt.Sprint(t)
+	if _, err := conn.ExecContext(ctx, stmt); err != nil {
+		return fmt.Errorf("%s failed: %w", stmt, err)
 	}
 	return nil
 }

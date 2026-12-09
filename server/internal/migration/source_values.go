@@ -227,7 +227,7 @@ func timeOfDay(at time.Time) string {
 }
 
 // canonicalStoredDecimal returns the spelling that survives PostgreSQL NUMERIC
-// and MariaDB DECIMAL(65, 10) + TrimNumericText unchanged. If false, the
+// + TrimNumericText unchanged, with at most 10 fractional digits. If false, the
 // literal has more than 10 fractional digits or formatting differences that
 // must be preserved in sourcetext.
 func canonicalStoredDecimal(literal string) (string, bool) {

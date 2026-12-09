@@ -14,7 +14,6 @@ import (
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/schema"
 	"github.com/file4base/file4base-app/server/internal/testdb"
-	"github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -27,16 +26,6 @@ func externalSourceSettings(t *testing.T) (map[string]interface{}, string) {
 		t.Skip("an external SQL source is a server; the SQLite suite has none to read (docs/specs/sqlite_engine.md, \"Test exceptions\")")
 	}
 	dsn := testdb.DevDSN()
-	if testdb.Engine() == dbal.EngineMariaDB {
-		cfg, err := mysql.ParseDSN(dsn)
-		require.NoError(t, err)
-		host, portText, _ := strings.Cut(cfg.Addr, ":")
-		port, _ := strconv.Atoi(portText)
-		return map[string]interface{}{
-			"engine": "mysql", "host": host, "port": port,
-			"database": cfg.DBName, "username": cfg.User,
-		}, cfg.Passwd
-	}
 	u, err := url.Parse(dsn)
 	require.NoError(t, err)
 	port, _ := strconv.Atoi(u.Port())
@@ -75,9 +64,6 @@ func TestAPI_ImportFromAnExternalSource(t *testing.T) {
 	t.Cleanup(func() { _, _ = driver.DB().ExecContext(context.Background(), "DROP TABLE "+external) })
 	for _, row := range [][2]string{{"Sophie Tang", "Hong Kong"}, {"Gerard LeFranc", "Paris"}} {
 		placeholders := "($1, $2)"
-		if testdb.Engine() == dbal.EngineMariaDB {
-			placeholders = "(?, ?)"
-		}
 		_, err = driver.DB().ExecContext(ctx,
 			fmt.Sprintf("INSERT INTO %s (full_name, city) VALUES %s", external, placeholders), row[0], row[1])
 		require.NoError(t, err)

@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-
-	"github.com/file4base/file4base-app/server/internal/dbal"
 )
 
 // ErrDesignLocked is returned when a caller tries to alter the schema, layouts,
@@ -21,8 +19,8 @@ var ErrDesignLocked = errors.New("the design of this solution has been locked an
 var ErrInvalidSolutionName = errors.New("invalid solution name")
 
 const (
-	solutionMetaRowID   = "default"
-	maxSolutionNameLen  = 128
+	solutionMetaRowID  = "default"
+	maxSolutionNameLen = 128
 )
 
 // SolutionMeta holds the solution's name and whether its design is locked (#53).
@@ -33,9 +31,6 @@ type SolutionMeta struct {
 }
 
 func (s *Service) metaPlaceholder(n int) string {
-	if s.driver.Dialect().Engine() == dbal.EngineMariaDB {
-		return "?"
-	}
 	return fmt.Sprintf("$%d", n)
 }
 

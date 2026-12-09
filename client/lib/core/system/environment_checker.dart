@@ -162,7 +162,7 @@ class EnvironmentChecker {
       }
       return SystemRequirement(
         title: 'Docker Engine & CLI',
-        description: 'Docker is required to run the local PostgreSQL/MariaDB databases and services.',
+        description: 'Docker is required to run the local File4Base server and its database.',
         status: RequirementStatus.missing,
         detail: 'Docker executable not found in PATH or standard install locations.',
         actionLabel: 'Download Docker Desktop',
@@ -216,8 +216,8 @@ class EnvironmentChecker {
     }
   }
 
-  /// Checks if the File4Base api (with its database container, on PostgreSQL
-  /// or MariaDB) and web containers are running.
+  /// Checks if the File4Base api (with its database container, on
+  /// PostgreSQL) and web containers are running.
   static Future<({bool isRunning, String description})> checkProjectContainers({String? dockerExe}) async {
     if (kIsWeb) return (isRunning: true, description: 'Web client');
     try {
@@ -229,14 +229,12 @@ class EnvironmentChecker {
 
       final names = res.stdout.toString().split('\n').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
       final hasPostgres = names.contains('file4base-postgres');
-      final hasMariaDb = names.contains('file4base-mariadb');
       final hasApi = names.contains('file4base-api');
       final hasWeb = names.contains('file4base-web');
 
-      // PostgreSQL or MariaDB runs in its own container; SQLite runs inside
-      // the api, so the api alone is a running server.
-      final hasDb = hasPostgres || hasMariaDb;
-      final activeDbName = hasPostgres ? 'PostgreSQL' : (hasMariaDb ? 'MariaDB' : 'SQLite');
+      // PostgreSQL runs in its own container; SQLite runs inside the api, so
+      // the api alone is a running server.
+      final activeDbName = hasPostgres ? 'PostgreSQL' : 'SQLite';
 
       if (hasApi) {
         final webNote = hasWeb ? ', Web' : '';
@@ -244,7 +242,7 @@ class EnvironmentChecker {
           isRunning: true,
           description: 'Containers running ($activeDbName, API$webNote)',
         );
-      } else if (hasDb) {
+      } else if (hasPostgres) {
         return (
           isRunning: true,
           description: 'Database container running ($activeDbName)',
@@ -353,7 +351,7 @@ class EnvironmentChecker {
   }
 
   /// Launches the project's docker compose services (api, and web). Compose
-  /// starts the database server the engine needs (PostgreSQL or MariaDB) as
+  /// starts the database server the engine needs (PostgreSQL) as
   /// a dependency of the api; SQLite needs none.
   static Future<bool> startProjectContainers({String? projectDir, bool withWeb = true}) async {
     if (kIsWeb) return false;

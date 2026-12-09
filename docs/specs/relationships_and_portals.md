@@ -101,8 +101,7 @@ opened.
   serves; File4Base creates none, and a large table matched that way can be
   given one:
   `CREATE INDEX ON "table" USING gin (array_remove(string_to_array(replace("field", E'\r', E'\n'), E'\n'), ''));`.
-  Other operators, and MariaDB, split each record's field as it is read
-  (on MariaDB a one-line field is compared whole, as before).
+  Other operators, and SQLite, split each record's field as it is read.
 - **Empty fields.** A record with an empty field in any criterion other than
   `×` relates to nothing, on either side: an account with no region has no
   visits, and a visit with no region is no account's, even through `≠`, where
@@ -373,7 +372,8 @@ records of each record on the way one after the other; that sort is done in
 the server, its text comparison ignoring case and accents first.
 
 Each user table numbers its records in a column the engine fills,
-`f4b$creation_order` (an identity on PostgreSQL, `AUTO_INCREMENT` on MariaDB).
+`f4b$creation_order` (an identity on PostgreSQL, an `INTEGER PRIMARY KEY
+AUTOINCREMENT` on SQLite).
 It is not a field: it is in no field list, no client reads or writes it, and
 no field name can hold `$`. A solution export lists each table's records in
 that order, and an import, like a migration from FileMaker, inserts them in
@@ -383,12 +383,12 @@ A table created before the column existed is given it when its catalog is
 brought up to date, at sign-in or on restore (`server/migrations/007` does
 the same by hand). The records it holds are numbered in the order the engine
 reads them: their physical order on PostgreSQL, close to the order they were
-inserted in (a migrated FileMaker file's record order), and their id order on
-MariaDB. Until then, or while another session holds the table (the upgrade
-waits 5 seconds for it, then tries again at a later sign-in), its records are
-ordered by id, as before, and an export lists them by id too. A server finds
-out a table has the column again at most 30 seconds after it was found
-without it, so one that did not run the upgrade itself picks the column up.
+inserted in (a migrated FileMaker file's record order). Until then, or while
+another session holds the table (the upgrade waits 5 seconds for it, then
+tries again at a later sign-in), its records are ordered by id, as before,
+and an export lists them by id too. A server finds out a table has the
+column again at most 30 seconds after it was found without it, so one that
+did not run the upgrade itself picks the column up.
 
 ### Record ID and modification count
 
@@ -396,7 +396,7 @@ That number is also the record's **record ID**, FileMaker's `Get ( RecordID )`
 and the Data API's `recordId` (#208): unique in its table, ascending and never
 given twice, not even after the record holding it is deleted. The server
 takes it from the table's allocator before writing any new record (on
-PostgreSQL the column's identity sequence, on MariaDB a row of
+PostgreSQL the column's identity sequence, on SQLite a row of
 `sys_record_ids`), whatever creates it: data entry, a script, a portal row, a
 duplicate, an import, a related record, a restore. A create that fails, being
 refused by validation for instance, spends its ID, as in FileMaker.

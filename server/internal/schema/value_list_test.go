@@ -520,9 +520,6 @@ func TestValueListFieldOptions(t *testing.T) {
 			return
 		}
 		schemaOf := "current_schema()"
-		if driver.Dialect().Engine() == dbal.EngineMariaDB {
-			schemaOf = "DATABASE()"
-		}
 		var keys int
 		require.NoError(t, driver.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.table_constraints
 			WHERE table_schema = `+schemaOf+` AND table_name = 'sys_value_lists' AND constraint_type = 'FOREIGN KEY'`).Scan(&keys))

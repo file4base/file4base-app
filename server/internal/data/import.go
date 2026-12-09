@@ -958,8 +958,7 @@ func (p importProblems) enter(
 //
 // The record is validated before it is written, so a skipped record leaves
 // nothing to undo. Writing each row in a savepoint and rolling back to it
-// instead made a 10,000-row import 2.2 times slower on PostgreSQL and 1.3
-// times on MariaDB.
+// instead made a 10,000-row import 2.2 times slower on PostgreSQL.
 func (p importProblems) admit(
 	ctx context.Context, checker *validation.Checker, row *rowProblems, id string,
 	record map[string]interface{}, changed map[string]bool, entered map[string]interface{},
@@ -1149,8 +1148,8 @@ func allEmpty(record map[string]interface{}, fields []string) bool {
 // hold the row's values, or false when a key is empty. Text is compared
 // whatever its case; a date or a timestamp as the day or the instant it is,
 // a number as the number and a boolean as the boolean the column holds,
-// since none of their texts is the same on two engines (MariaDB writes a
-// number with all its decimals and a boolean as 1).
+// since none of their texts is the same on two engines (SQLite writes a
+// boolean as 1).
 func matchClauses(
 	dialect dbal.Dialect, fields fieldSet, matchFields []string, record map[string]interface{},
 ) ([]string, []interface{}, bool) {
@@ -1165,12 +1164,12 @@ func matchClauses(
 		switch fields[field] {
 		case dbal.FieldTypeDate, dbal.FieldTypeTimestamp:
 			clauses = append(clauses, fmt.Sprintf("%s = %s", column, dialect.Placeholder(i+1)))
-			values = append(values, dbal.TemporalValue(dialect.Engine(), fields[field], value))
+			values = append(values, dbal.NormalizeTemporal(fields[field], value))
 		case dbal.FieldTypeNumber:
 			clauses = append(clauses, fmt.Sprintf("%s = %s", column, dialect.Placeholder(i+1)))
 			values = append(values, value)
 		case dbal.FieldTypeBoolean:
-			// Compared as a Boolean: as text, MariaDB's and SQLite's read "1",
+			// Compared as a Boolean: as text, SQLite's reads "1",
 			// never the "true" the value prints as.
 			b, ok := dbal.NormalizeBool(value).(bool)
 			if !ok {
@@ -1500,9 +1499,9 @@ func (s *Service) exportRows(
 
 // exportText writes a stored value the way its field reads.
 //
-// A date and a timestamp arrive from the driver as a time.Time on PostgreSQL
-// and as text on MariaDB, so both are written out the same way rather than one
-// of them coming out as Go's default time format.
+// A date and a timestamp may arrive from the driver as a time.Time or as
+// text, so both are written out the same way rather than one of them coming
+// out as Go's default time format.
 func exportText(fieldType dbal.AgnosticFieldType, value interface{}) string {
 	if value == nil {
 		return ""

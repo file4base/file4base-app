@@ -1,7 +1,7 @@
 // Package calc parses and evaluates FileMaker calculation formulas.
 //
 // Formulas are evaluated here, in Go, rather than translated to SQL, so a
-// calculation gives the same answer on PostgreSQL and on MariaDB. The grammar
+// calculation gives the same answer on SQLite and on PostgreSQL. The grammar
 // and the value rules are FileMaker's, so a formula migrated from a FileMaker
 // solution means what it meant there. They are described in
 // docs/specs/calculation_formulas.md.

@@ -174,7 +174,7 @@ func normalizeTemporalValues(fields fieldSet, record map[string]interface{}) {
 // packRepetitions is the record as its statement writes it: the "field[n]"
 // keys of each repeating field are gathered into its companion column, under
 // repetitionsKey, and a date or timestamp is bound as the value its engine
-// stores (dbal.TemporalValue), in every repetition. The record itself is not
+// stores (dbal.NormalizeTemporal), in every repetition. The record itself is not
 // changed.
 //
 // An update changes only the repetitions it names, so for a record that
@@ -188,7 +188,7 @@ func packRepetitions(
 	for key, value := range record {
 		base, n, ok := repetition.Split(key)
 		if !ok || fields.isInternal(base) {
-			out[key] = dbal.TemporalValue(dialect.Engine(), fields[key], value)
+			out[key] = dbal.NormalizeTemporal(fields[key], value)
 			continue
 		}
 		if written[base] == nil {

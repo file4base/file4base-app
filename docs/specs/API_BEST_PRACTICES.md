@@ -224,7 +224,7 @@ Incoming Request (W3C traceparent)
 | **HTTP** | `url.scheme` | `"https"` | Protocol scheme |
 | **HTTP** | `network.peer.address` | `"192.168.1.45"` | Client IP address |
 | **HTTP** | `user_agent.original` | `"File4Base-Desktop/0.4.6"` | Full user agent string |
-| **Database** | `db.system` | `"postgresql"` or `"mariadb"` | Dialect/engine identifier |
+| **Database** | `db.system` | `"postgresql"` or `"sqlite"` | Dialect/engine identifier |
 | **Database** | `db.name` | `"file4base_dev"` | Active catalog database |
 | **Database** | `db.operation` | `"SELECT"`, `"UPDATE"` | SQL operation verb |
 | **Database** | `db.statement` | `"SELECT * FROM sys_tables WHERE id = $1"` | Sanitized parameterized SQL (no literals) |

@@ -6,7 +6,7 @@ type; when a record is written, the formula is evaluated and the answer is
 stored in the field's column.
 
 Formulas are evaluated by the server, in Go, not translated to SQL, so a
-calculation gives the same answer on PostgreSQL and on MariaDB.
+calculation gives the same answer on SQLite and on PostgreSQL.
 
 - Implementation: [`server/internal/calc`](../../server/internal/calc)
 - Issue: [#30](https://github.com/file4base/file4base-app/issues/30)
@@ -131,7 +131,7 @@ is not in the database, so a find, sort or summary naming one:
    date comparisons, empty values and paging.
 
 It is bounded: at most 50,000 candidates, 30 seconds of computing and 16 MiB
-of values (on MariaDB, under the server's `max_allowed_packet`), set by
+of values, set by
 `FILE4BASE_UNSTORED_FIND_MAX_RECORDS`, `FILE4BASE_UNSTORED_FIND_TIMEOUT` and
 `FILE4BASE_UNSTORED_FIND_MAX_BYTES`; the time is also cut to three quarters
 of what is left of the request's own, leaving the rest to read the values. Past one, or
@@ -144,16 +144,11 @@ match field. On PostgreSQL that wants the GIN index of
 `server/internal/data/multikey.go` on the related match field: 10,000
 companies of three customers each take about 3 seconds to find, sort or total
 by `Sum ( Customers::Fee )` with it, 50,000 about 11 seconds, and 10,000 about
-70 seconds without it. MariaDB has no index on lines, so it takes about 100
-seconds for 10,000 such companies, past the default time limit: narrow such a
-find by a stored field first. An export computes the calculation once for
+70 seconds without it. An export computes the calculation once for
 the whole found set it writes and finds and sorts every page of it by those
 values (each cell shows the calculation as evaluated when its page is read);
 a client reading a found set a page at a time computes it for each page.
-On MariaDB, text values are read back with `JSON_VALUE`, which unescapes
-them on every version (`JSON_TABLE` does not before 11.4), so quotes, backslashes and line breaks find,
-sort and group as stored. A criterion
-on a related table's unstored calculation (`Lines::Total` where `Total` is
+A criterion on a related table's unstored calculation (`Lines::Total` where `Total` is
 unstored) is still refused with `422 Unstored Calculation`.
 
 A portal, or any read of one record's related records, sorted by an unstored

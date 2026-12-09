@@ -58,12 +58,8 @@ func customFunctionsSQL(ts string) string {
 }
 
 // customFunctionNameIndexSQL makes a name unique whatever its case, so two
-// imports at once cannot add two spellings of one function. MariaDB's
-// case-insensitive collation already makes the UNIQUE name so.
+// imports at once cannot add two spellings of one function.
 func customFunctionNameIndexSQL(engine dbal.EngineType) []string {
-	if engine == dbal.EngineMariaDB {
-		return nil
-	}
 	return []string{`CREATE UNIQUE INDEX IF NOT EXISTS sys_custom_functions_name_ci ON ` + data.CustomFunctionsTable + ` (LOWER(name));`}
 }
 

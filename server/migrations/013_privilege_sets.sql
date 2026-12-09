@@ -1,4 +1,4 @@
--- File4Base System Catalog Migration 013 (PostgreSQL and MariaDB)
+-- File4Base System Catalog Migration 013 (PostgreSQL)
 --
 -- Privilege sets, phase P1 part A (docs/specs/privilege_sets.md, 2 and 5.1).
 -- The statements are in internal/schema/privilege_sets.go, run at every

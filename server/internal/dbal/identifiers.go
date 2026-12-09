@@ -8,7 +8,7 @@ import (
 )
 
 // MaxIdentifierLength is the longest table or column name accepted. PostgreSQL
-// silently truncates identifiers to 63 bytes (MariaDB allows 64), so two longer
+// silently truncates identifiers to 63 bytes, so two longer
 // names could otherwise map to the same physical object.
 const MaxIdentifierLength = 63
 
@@ -23,7 +23,7 @@ var identifierPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 var (
 	reservedTablePrefixes = []string{"sys_", "pg_"}
 	reservedTableNames    = map[string]bool{
-		"information_schema": true, "mysql": true, "performance_schema": true, "sys": true,
+		"information_schema": true,
 	}
 )
 

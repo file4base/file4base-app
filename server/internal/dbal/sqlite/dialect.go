@@ -37,7 +37,7 @@ func (d *SQLiteDialect) Placeholder(index int) string {
 // best; a CHECK keeps each column to values of its type
 // (dbal.SQLiteTypeCheck). DATE and TIMESTAMP are declared as such so the driver reads them
 // back as time.Time, as the other engines' drivers do; both hold text that
-// sorts in time order (see dbal.TemporalValue). NUMERIC holds an integer or
+// sorts in time order (see dbal.NormalizeTemporal). NUMERIC holds an integer or
 // an IEEE double: 15 significant digits, where PostgreSQL's NUMERIC is
 // exact (docs/specs/sqlite_engine.md, "Numbers").
 func (d *SQLiteDialect) MapType(field dbal.AgnosticFieldType) string {
@@ -137,7 +137,7 @@ func (d *SQLiteDialect) CastToText(expr string) string {
 
 // CaseInsensitiveLike lower-cases both sides with the Unicode lower()
 // File4Base registers (SQLite's own folds ASCII only), and reads a backslash
-// as the escape character, as PostgreSQL and MariaDB do by default.
+// as the escape character, as PostgreSQL does by default.
 func (d *SQLiteDialect) CaseInsensitiveLike(expr, placeholder string) string {
 	return fmt.Sprintf("LOWER(%s) LIKE LOWER(%s) ESCAPE '\\'", d.CastToText(expr), placeholder)
 }

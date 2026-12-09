@@ -2,7 +2,7 @@
 // tests run against every supported engine: the engine and its connection
 // strings come from the environment, so CI can run the suite once per engine.
 //
-//	F4B_TEST_ENGINE     postgres (default), mariadb or sqlite
+//	F4B_TEST_ENGINE     sqlite (default) or postgres
 //	F4B_TEST_ADMIN_DSN  server-level DSN (listing/creating databases); on
 //	                    SQLite, the data directory
 //	F4B_TEST_DEV_DSN    DSN of the scratch database the package tests use;
@@ -26,14 +26,12 @@ import (
 	"time"
 
 	"github.com/file4base/file4base-app/server/internal/dbal"
-	"github.com/file4base/file4base-app/server/internal/dbal/mariadb"
 	"github.com/file4base/file4base-app/server/internal/dbal/postgres"
 	"github.com/file4base/file4base-app/server/internal/dbal/sqlite"
 )
 
 func init() {
 	dbal.RegisterDialect(dbal.EnginePostgres, func() dbal.Dialect { return postgres.New() })
-	dbal.RegisterDialect(dbal.EngineMariaDB, func() dbal.Dialect { return mariadb.New() })
 	dbal.RegisterDialect(dbal.EngineSQLite, func() dbal.Dialect { return sqlite.New() })
 }
 
@@ -56,10 +54,7 @@ func AdminDSN() string {
 	if dsn := os.Getenv("F4B_TEST_ADMIN_DSN"); dsn != "" {
 		return dsn
 	}
-	switch Engine() {
-	case dbal.EngineMariaDB:
-		return "file4base:dev_password@tcp(127.0.0.1:3306)/mysql"
-	case dbal.EngineSQLite:
+	if Engine() == dbal.EngineSQLite {
 		return sqliteDir()
 	}
 	return "postgres://file4base:dev_password@localhost:5432/postgres?sslmode=disable"
@@ -70,10 +65,7 @@ func DevDSN() string {
 	if dsn := os.Getenv("F4B_TEST_DEV_DSN"); dsn != "" {
 		return dsn
 	}
-	switch Engine() {
-	case dbal.EngineMariaDB:
-		return "file4base:dev_password@tcp(127.0.0.1:3306)/file4base_dev"
-	case dbal.EngineSQLite:
+	if Engine() == dbal.EngineSQLite {
 		return sqliteDevFile()
 	}
 	return "postgres://file4base:dev_password@localhost:5432/file4base_dev?sslmode=disable"

@@ -699,7 +699,7 @@ class _ScheduleDialogState extends State<_ScheduleDialog> {
                   initialValue: _operation,
                   decoration: const InputDecoration(labelText: 'Operation', border: OutlineInputBorder(), isDense: true),
                   items: const [
-                    DropdownMenuItem(value: 'vacuum_analyze', child: Text('Vacuum & analyze (ANALYZE TABLE on MariaDB)')),
+                    DropdownMenuItem(value: 'vacuum_analyze', child: Text('Vacuum & analyze (PRAGMA optimize on SQLite)')),
                     DropdownMenuItem(value: 'analyze', child: Text('Analyze')),
                   ],
                   onChanged: (v) => setState(() => _operation = v ?? 'vacuum_analyze'),

@@ -180,13 +180,6 @@ func TestServerAccountMirror_DatabaseAccountInAnotherCaseWins(t *testing.T) {
 	mirror, err := svc.EnsureServerAccountMirror(ctx, accountID, name)
 	require.NoError(t, err)
 	classic, err := svc.CreateUser(ctx, strings.ToUpper(name), "classic-pass-1", "user")
-	if testdb.Engine() == dbal.EngineMariaDB {
-		// MariaDB compares usernames without case, so the two rows cannot
-		// both exist: the database account is refused, and nothing merges.
-		require.Error(t, err)
-		_, _ = driver.DB().ExecContext(context.Background(), rebindMirror(`DELETE FROM sys_users WHERE id = $1`), mirror)
-		return
-	}
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		_, _ = driver.DB().ExecContext(context.Background(), rebindMirror(`DELETE FROM sys_users WHERE id IN ($1, $2)`), mirror, classic.ID)

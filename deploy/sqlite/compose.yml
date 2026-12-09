@@ -10,8 +10,9 @@ services:
       DB_ENGINE: "sqlite"
       # SQLite is the default engine (#296). These two let the API refuse to
       # start a new, empty SQLite server for an install whose .env is that of
-      # a PostgreSQL or MariaDB stack (a database password but no DB_ENGINE):
-      # such an install must set DB_ENGINE to keep its engine.
+      # a PostgreSQL stack (a database password but no DB_ENGINE): such an
+      # install must set DB_ENGINE to keep its engine. A MariaDB password
+      # names an install of an engine no longer supported, refused at start.
       FILE4BASE_COMPOSE_DB_ENGINE: "${DB_ENGINE:-unset}"
       FILE4BASE_COMPOSE_SERVER_PASSWORDS: "${POSTGRES_PASSWORD:+postgres}${MARIADB_PASSWORD:+mariadb}"
       # The directory of the solution databases, one <name>.sqlite file each,

@@ -4,7 +4,6 @@
 #   - sqlite (default): embedded SQLite, one file per solution (no database
 #     container and no database password)
 #   - postgres: PostgreSQL 16 (requires POSTGRES_PASSWORD in `.env`)
-#   - mariadb: MariaDB 11 (requires MARIADB_PASSWORD and MARIADB_ROOT_PASSWORD in `.env`)
 #
 # Settings come from `.env` next to this file (see `.env.example`).
 # Database containers are never published outside file4base-net; only the API

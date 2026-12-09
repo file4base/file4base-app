@@ -1,4 +1,4 @@
--- File4Base System Catalog Migration 002 (PostgreSQL & MariaDB compatible)
+-- File4Base System Catalog Migration 002 (PostgreSQL)
 --
 -- Multi-predicate relationships. A relationship's first match criterion stays
 -- in sys_relationships (left_column_id, operator, right_column_id); the
@@ -9,8 +9,7 @@
 -- what it is resolved by; the name is kept for sides that will have no local
 -- field id (an occurrence of another solution's table).
 --
--- The server applies this itself (schema.EnsureSystemTables), with DATETIME(6)
--- in place of TIMESTAMPTZ on MariaDB.
+-- The server applies this itself (schema.EnsureSystemTables).
 
 ALTER TABLE sys_relationships ADD COLUMN IF NOT EXISTS left_column_name VARCHAR(64);
 ALTER TABLE sys_relationships ADD COLUMN IF NOT EXISTS right_column_name VARCHAR(64);

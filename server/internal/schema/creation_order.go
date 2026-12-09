@@ -21,8 +21,7 @@ import (
 // reads them (see dbal.CreationOrderType): on PostgreSQL their physical
 // order, close to the order they were inserted in, so a migrated file keeps
 // FileMaker's record order, since the migration inserts its records in that
-// order; on MariaDB their id order, the order InnoDB stores them in, as no
-// other is known. Records created afterwards are numbered after them. They
+// order. Records created afterwards are numbered after them. They
 // all count no modification yet, as a record FileMaker migrated has none.
 // Neither column rewrites a table that has it: the numbers given stay.
 //
@@ -120,13 +119,9 @@ const creationOrderLockWait = 5 // seconds
 // addIdentityColumn gives a table one of its record identity columns, the
 // statement add makes, waiting no longer than creationOrderLockWait for the
 // table.
-func (s *Service) addIdentityColumn(ctx context.Context, add func(dbal.Dialect, string, int) string, name string) error {
+func (s *Service) addIdentityColumn(ctx context.Context, add func(dbal.Dialect, string) string, name string) error {
 	dialect := s.driver.Dialect()
 	db := s.driver.DB()
-	if dialect.Engine() == dbal.EngineMariaDB {
-		_, err := db.ExecContext(ctx, add(dialect, name, creationOrderLockWait))
-		return err
-	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -138,7 +133,7 @@ func (s *Service) addIdentityColumn(ctx context.Context, add func(dbal.Dialect, 
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, add(dialect, name, 0)); err != nil {
+	if _, err := tx.ExecContext(ctx, add(dialect, name)); err != nil {
 		return err
 	}
 	return tx.Commit()

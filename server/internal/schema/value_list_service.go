@@ -100,20 +100,14 @@ type ValueListInput struct {
 
 // valueListOptionsSQL adds the options of a list taken from a field to
 // sys_value_lists (server/migrations/004_value_list_field_options.sql). Each
-// foreign key is named fk_value_list_<column> on both engines. PostgreSQL
-// skips a column that exists together with its foreign key; MariaDB would add
-// the key again each time, so there the key is added only when it is missing.
+// foreign key is named fk_value_list_<column> on both engines. A column
+// that exists is skipped together with its foreign key.
 //
 // A deleted second field leaves the list with its first one; a deleted
 // occurrence takes the list with it, like a deleted source field does, rather
 // than leave a list of related values offering every value.
 func valueListOptionsSQL(engine dbal.EngineType) []string {
 	reference := func(column, target, onDelete string) string {
-		if engine == dbal.EngineMariaDB {
-			return fmt.Sprintf(`ALTER TABLE sys_value_lists ADD COLUMN IF NOT EXISTS %[1]s VARCHAR(36),
-				ADD CONSTRAINT fk_value_list_%[1]s FOREIGN KEY IF NOT EXISTS (%[1]s) REFERENCES %[2]s(id) ON DELETE %[3]s;`,
-				column, target, onDelete)
-		}
 		return fmt.Sprintf(`ALTER TABLE sys_value_lists ADD COLUMN IF NOT EXISTS %[1]s VARCHAR(36)
 			CONSTRAINT fk_value_list_%[1]s REFERENCES %[2]s(id) ON DELETE %[3]s;`,
 			column, target, onDelete)
@@ -139,9 +133,6 @@ func (s *Service) ensureValueListOptions(ctx context.Context) error {
 }
 
 func (s *Service) valueListPlaceholder(n int) string {
-	if s.driver.Dialect().Engine() == dbal.EngineMariaDB {
-		return "?"
-	}
 	return fmt.Sprintf("$%d", n)
 }
 

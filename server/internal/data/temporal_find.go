@@ -228,7 +228,7 @@ func temporalCriterionClause(
 		if fieldType == dbal.FieldTypeDate {
 			*values = append(*values, at.Format("2006-01-02"))
 		} else {
-			*values = append(*values, dbal.TemporalValue(dialect.Engine(), fieldType, at))
+			*values = append(*values, dbal.NormalizeTemporal(fieldType, at))
 		}
 		return p
 	}

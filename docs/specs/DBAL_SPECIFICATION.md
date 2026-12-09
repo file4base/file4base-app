@@ -5,8 +5,9 @@
 File4Base provides an integrated relational database engine, visual layout builder, and business-logic workspace—comparable in functional scope to Claris **FileMaker Pro** (see [`docs/PROVENANCE.md`](../PROVENANCE.md))—implemented on an open modern stack:
 - **Backend**: Go (1.26+) implementing a database-agnostic metadata engine, DBAL/query builder, and generic CRUD/DDL handlers.
 - **Frontend**: Flutter (desktop target: macOS/Windows/Linux) providing a visual schema designer (Relationship Graph), Drag-and-Drop Form/Layout builder, and block-based Script Workspace.
-- **Primary Database Engine**: PostgreSQL 16+.
-- **Secondary / Swappable Engines**: MariaDB 11, and SQLite: one file per solution database, no database server (see [sqlite_engine.md](sqlite_engine.md)).
+- **Default Database Engine**: SQLite: one file per solution database, no database server (see [sqlite_engine.md](sqlite_engine.md)).
+- **Server Engine**: PostgreSQL 16+.
+- **MariaDB** is no longer supported as the File4Base database since the release after 0.24.0 (#296): a MariaDB install exports each solution as a solution bundle (`.f4p`) and its records as a data bundle (`.f4data`) on 0.24.x, then imports both into a SQLite or PostgreSQL server (upgrade notes in [CHANGELOG.md](../../CHANGELOG.md)).
 
 To achieve database portability, File4Base introduces an internal **DBAL (Database Abstraction Layer)** and schema dialect engine, separating agnostic models and queries from database-specific SQL generation.
 
@@ -34,10 +35,11 @@ To achieve database portability, File4Base introduces an internal **DBAL (Databa
 │   - Connection Pool & Driver Abstraction               │
 └──────────────┬─────────────────┬───────────────────────┘
                │                 │
-      ┌────────▼───────┐ ┌───────▼────────┐ ┌───────────────────┐
-      │ PostgreSQL     │ │ MariaDB/MySQL  │ │ SQLite            │
-      │ (Default Engine│ │ (Alternative)  │ │ (File per database│
-      └────────────────┘ └────────────────┘ └───────────────────┘
+      ┌────────▼───────┐ ┌───────▼───────────┐
+      │ PostgreSQL     │ │ SQLite            │
+      │ (Server engine)│ │ (Default, one file│
+      │                │ │  per database)    │
+      └────────────────┘ └───────────────────┘
 ```
 
 ### Layer 1: Agnostic Model & Query Definitions
@@ -50,15 +52,14 @@ The application domain interacts only with abstract definitions:
 The DBAL driver encapsulates all database engine peculiarities:
 - **SQL Syntax Differences**:
   - PostgreSQL: `LIMIT $1 OFFSET $2`, identifier quotes `"column"`, `RETURNING id`, schemas (`public`).
-  - MariaDB / MySQL: `LIMIT ? OFFSET ?`, identifier quotes `` `column` ``, `AUTO_INCREMENT`, `LAST_INSERT_ID()`.
   - SQLite: `$N` placeholders and quotes as PostgreSQL; type `CHECK`s on every column, the column changes SQLite lacks emulated by the connection, Unicode `lower`/`upper` and the `F4B` sort collation registered on the driver ([sqlite_engine.md](sqlite_engine.md)).
 - **DDL Execution**:
   - Dynamically running `CREATE TABLE`, `ALTER TABLE ADD COLUMN`, `DROP COLUMN`, `CREATE INDEX` according to the target engine dialect.
 - **Type Casting & Native Conversions**:
   - Mapping agnostic `NUMBER` to `NUMERIC` / `DECIMAL` / `BIGINT`.
-  - Mapping agnostic `CONTAINER` to `BYTEA` (Postgres) or `LONGBLOB` (MariaDB).
+  - Mapping agnostic `CONTAINER` to `BYTEA` (Postgres) or `BLOB` (SQLite).
 - **Dates and timestamps**:
-  - Every record write binds a timestamp as the instant it names, in UTC, and a date as its `YYYY-MM-DD` day (`dbal.TemporalValue`). MariaDB is given a timestamp as a UTC `DATETIME(6)` literal (`2026-01-02 03:04:05.000000`), not a `time.Time`, which its driver writes in the connection's zone and, for midnight on 1 January 0001, as `0000-00-00`.
+  - Every record write binds a timestamp as the instant it names, in UTC, and a date as its `YYYY-MM-DD` day (`dbal.TemporalValue`).
   - A find criterion on a date or timestamp compares the column with the edges of the span its text names, never the column's text, which each engine writes its own way: `2026` is the year, `2026-01` or `01/2026` the month, `2026-01-02`, `02 Jan 2026`, `31/01/2026` or `01/31/2026` the day, `2026-01-02 03:04` the minute, `15:30` a time of day (on 1 January 0001, where a Time field keeps one). `=`, a typed value and `==` find the span; `<`, `<=`, `>`, `>=` and `...` (either end may be open) compare with its edges, so `2026-01-01...2026-01-31` takes in all of the 31st on a timestamp field. A text without a zone is in UTC. A day such as `02/01/2026` that could be read day first or month first is refused with `400`, naming both readings. A wildcard pattern, or text that names no date or time, is still compared as text.
 
 ---
@@ -78,7 +79,6 @@ type EngineType string
 
 const (
 	EnginePostgres EngineType = "postgres"
-	EngineMariaDB  EngineType = "mariadb"
 	EngineSQLite   EngineType = "sqlite"
 )
 
@@ -195,7 +195,7 @@ A catalog created before these columns existed is upgraded by `EnsureSystemTable
 
 ### 6. `sys_custom_functions` (Custom Functions)
 A solution's own functions, as FileMaker's Manage Custom Functions defines them, which every formula of the solution may call (`server/migrations/007_custom_functions.sql`):
-- `name` (VARCHAR(128), unique whatever its case: a unique index on `LOWER(name)` on PostgreSQL, the case-insensitive collation on MariaDB; never the name of a built-in function, which the server refuses)
+- `name` (VARCHAR(128), unique whatever its case: a unique index on `LOWER(name)`; never the name of a built-in function, which the server refuses)
 - `parameters` (TEXT, a JSON array of the parameter names, in order)
 - `formula` (TEXT, reading its parameters; it may call itself and the other custom functions)
 - `access` (`all`, or `full_access` for a function only full-access accounts see in the design, FileMaker's *Availability*)
@@ -219,13 +219,9 @@ DATABASE_URL=./data/solutions
 # Alternative: PostgreSQL
 # DB_ENGINE=postgres
 # DATABASE_URL=postgres://file4base:dev_password@localhost:5432/file4base_dev?sslmode=disable
-
-# Alternative: MariaDB / MySQL
-# DB_ENGINE=mariadb
-# DATABASE_URL=file4base:dev_password@tcp(localhost:3306)/file4base_dev?parseTime=true
 ```
 
-The Go server initializes the corresponding `Dialect` and connection pool at bootstrap based on `DB_ENGINE`. Without `DB_ENGINE` it uses `dbal.DefaultEngine` (SQLite), the one place the default is set, unless `DATABASE_URL` is a PostgreSQL or MariaDB DSN (or, under docker compose, `.env` holds a PostgreSQL or MariaDB password): the server then refuses to start and asks for `DB_ENGINE`, so an install from before the change of default never opens an empty SQLite server instead of its own (#296).
+The Go server initializes the corresponding `Dialect` and connection pool at bootstrap based on `DB_ENGINE`. Without `DB_ENGINE` it uses `dbal.DefaultEngine` (SQLite), the one place the default is set, unless `DATABASE_URL` is a PostgreSQL DSN (or, under docker compose, `.env` holds a PostgreSQL password): the server then refuses to start and asks for `DB_ENGINE`, so an install from before the change of default never opens an empty SQLite server instead of its own (#296). A `DATABASE_URL` that is a MariaDB DSN, or `DB_ENGINE=mariadb` or `mysql`, stops the server with `dbal.ErrMariaDBUnsupported`, which points to the upgrade notes in `CHANGELOG.md`.
 
 ### Server-Wide Connection Budget (`PoolConfig`)
-PostgreSQL and MariaDB only: on SQLite each solution's pool opens files, not server connections, keeps its own limits (128 open, 2 idle), and counts against no budget. `MultiDatabaseManager` maintains one `*sql.DB` pool per solution database behind a shared server-wide open-connection budget (`FILE4BASE_DB_MAX_OPEN_CONNS` overrides the cap; otherwise `DeriveServerConnectionLimit` auto-sizes from PostgreSQL `max_connections - superuser_reserved_connections` or MariaDB `@@max_connections`, keeping headroom for `file4base_control` and host tools). As open solution pools grow, idle connections per pool drop automatically from 2 (`5m` idle timeout) to 1 (`30s` idle timeout), and when the server-wide cap is reached, idle connections on least-recently-used solution pools are evicted before opening new connections (`5s` wait timeout). Both pool saturation and engine-level limits (`53300`/`53400`, `1040`/`1203`, PgBouncer) match `dbal.ErrTooManyConnections` / `dbal.IsTooManyConnections` and map to HTTP `503 Service Unavailable` with `Retry-After`.
+PostgreSQL only: on SQLite each solution's pool opens files, not server connections, keeps its own limits (128 open, 2 idle), and counts against no budget. `MultiDatabaseManager` maintains one `*sql.DB` pool per solution database behind a shared server-wide open-connection budget (`FILE4BASE_DB_MAX_OPEN_CONNS` overrides the cap; otherwise `DeriveServerConnectionLimit` auto-sizes from PostgreSQL `max_connections - superuser_reserved_connections`, keeping headroom for `file4base_control` and host tools). As open solution pools grow, idle connections per pool drop automatically from 2 (`5m` idle timeout) to 1 (`30s` idle timeout), and when the server-wide cap is reached, idle connections on least-recently-used solution pools are evicted before opening new connections (`5s` wait timeout). Both pool saturation and engine-level limits (`53300`/`53400`, PgBouncer) match `dbal.ErrTooManyConnections` / `dbal.IsTooManyConnections` and map to HTTP `503 Service Unavailable` with `Retry-After`.

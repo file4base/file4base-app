@@ -41,15 +41,12 @@ compose() {
 : > "${WORK}/empty.env"
 cat > "${WORK}/secrets.env" <<'ENV'
 POSTGRES_PASSWORD=0123456789abcdef0123456789abcdef
-MARIADB_PASSWORD=fedcba9876543210fedcba9876543210
-MARIADB_ROOT_PASSWORD=00112233445566778899aabbccddeeff
 ENV
-grep -v '^MARIADB_ROOT_PASSWORD=' "${WORK}/secrets.env" > "${WORK}/no-root.env"
-grep -v '^MARIADB_PASSWORD=' "${WORK}/secrets.env" > "${WORK}/no-app.env"
+# The .env of an install left from MariaDB, no longer an engine (#296).
+cat "${WORK}/secrets.env" > "${WORK}/mariadb.env"
+echo "MARIADB_PASSWORD=fedcba9876543210fedcba9876543210" >> "${WORK}/mariadb.env"
 # The same, after the shipped example (a later line wins).
-for f in secrets no-root no-app; do
-    cat "${STAGE}/.env.example" "${WORK}/${f}.env" > "${WORK}/example-${f}.env"
-done
+cat "${STAGE}/.env.example" "${WORK}/secrets.env" > "${WORK}/example-secrets.env"
 
 # Reads the rendered configuration (JSON) on stdin; argument: the database
 # service. Prints each insecure default and fails if there is one.
@@ -59,23 +56,14 @@ db, secrets_file = sys.argv[1], sys.argv[2]
 secrets = dict(l.strip().split("=", 1) for l in open(secrets_file) if "=" in l)
 services = json.load(sys.stdin)["services"]
 problems = []
-wanted = ["POSTGRES_PASSWORD"] if db == "postgres" else ["MARIADB_PASSWORD", "MARIADB_ROOT_PASSWORD"]
-for name in wanted:
-    if services[db]["environment"].get(name) != secrets[name]:
-        problems.append(f"{db}: {name} is not the value from .env")
-dsn = {
-    "postgres": f"postgres://file4base:{secrets['POSTGRES_PASSWORD']}@postgres:5432/postgres?sslmode=disable",
-    "mariadb": f"file4base:{secrets['MARIADB_PASSWORD']}@tcp(mariadb:3306)/mysql",
-}[db]
+if services[db]["environment"].get("POSTGRES_PASSWORD") != secrets["POSTGRES_PASSWORD"]:
+    problems.append(f"{db}: POSTGRES_PASSWORD is not the value from .env")
+dsn = f"postgres://file4base:{secrets['POSTGRES_PASSWORD']}@postgres:5432/postgres?sslmode=disable"
 if services["api"]["environment"].get("DATABASE_URL") != dsn:
-    problems.append(f"api: DATABASE_URL is not the expected DSN with {wanted[0]} from .env")
+    problems.append("api: DATABASE_URL is not the expected DSN with POSTGRES_PASSWORD from .env")
 if services[db].get("ports"):
     problems.append(f"{db} publishes {services[db]['ports']}")
-expected_cmd = (
-    ["postgres", "-c", "max_connections=300"]
-    if db == "postgres"
-    else ["--max-connections=300"]
-)
+expected_cmd = ["postgres", "-c", "max_connections=300"]
 if services[db].get("command") != expected_cmd:
     problems.append(f"{db}: command is {services[db].get('command')!r}, expected {expected_cmd!r}")
 env = services["api"]["environment"]
@@ -125,14 +113,11 @@ check_defaults() {
 
 check_refused postgres "${WORK}/empty.env" POSTGRES_PASSWORD
 check_refused postgres "${STAGE}/.env.example" POSTGRES_PASSWORD
+# MariaDB is no longer an engine (#296): DB_ENGINE=mariadb has no stack.
 check_refused mariadb "${WORK}/empty.env"
-check_refused mariadb "${WORK}/no-root.env" MARIADB_ROOT_PASSWORD
-check_refused mariadb "${WORK}/no-app.env" MARIADB_PASSWORD
-check_refused mariadb "${WORK}/example-no-root.env" MARIADB_ROOT_PASSWORD
-check_refused mariadb "${WORK}/example-no-app.env" MARIADB_PASSWORD
+check_refused mariadb "${WORK}/mariadb.env"
 for env_file in "${WORK}/secrets.env" "${WORK}/example-secrets.env"; do
     check_defaults postgres postgres "${env_file}"
-    check_defaults mariadb mariadb "${env_file}"
 done
 
 # The SQLite stack has no database server, so no password: it is checked
@@ -187,7 +172,8 @@ check_sqlite_defaults "${STAGE}/.env.example"
 # SQLite is the default engine (#296): without DB_ENGINE the stack is the
 # SQLite one. It tells the API whether DB_ENGINE was chosen and which server
 # passwords .env holds, so that the API refuses to start an empty SQLite
-# server for an install whose .env is a PostgreSQL or MariaDB one.
+# server for an install whose .env is a PostgreSQL one, or one left from
+# MariaDB, which the API refuses.
 cat > "${WORK}/check_default.py" <<'PY'
 import json, sys
 want_engine, want_passwords = sys.argv[1], sys.argv[2]
@@ -216,8 +202,9 @@ check_default_engine() {
 }
 check_default_engine "" "${WORK}/empty.env" unset ""
 check_default_engine "" "${STAGE}/.env.example" unset ""
-check_default_engine "" "${WORK}/secrets.env" unset postgresmariadb
-check_default_engine sqlite "${WORK}/secrets.env" sqlite postgresmariadb
+check_default_engine "" "${WORK}/secrets.env" unset postgres
+check_default_engine sqlite "${WORK}/secrets.env" sqlite postgres
+check_default_engine "" "${WORK}/mariadb.env" unset postgresmariadb
 
 if [ "${FAILURES}" -gt 0 ]; then
     echo "${FAILURES} check(s) failed" >&2

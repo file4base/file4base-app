@@ -282,7 +282,7 @@ func TestExecuteSQLInjection(t *testing.T) {
 }
 
 // A stored number reads back as the value its engine keeps: SQLite and
-// PostgreSQL keep every digit of the value, MariaDB keeps ten decimals.
+// PostgreSQL keep every digit of the value.
 func TestExecuteSQLReadsAStoredNumberPerEngine(t *testing.T) {
 	s, ctx := newSQLSolution(t)
 	if s == nil {
@@ -292,7 +292,6 @@ func TestExecuteSQLReadsAStoredNumberPerEngine(t *testing.T) {
 	require.NoError(t, err)
 	want := map[dbal.EngineType]string{
 		dbal.EngineSQLite:   "0.30000000000000004",
-		dbal.EngineMariaDB:  "0.3",
 		dbal.EnginePostgres: "0.30000000000000004",
 	}[s.driver.Dialect().Engine()]
 	formula := fmt.Sprintf(`ExecuteSQL ( "SELECT Salary FROM %s WHERE \"Last Name\" = 'Real'" ; "" ; "" )`, q(s.staffOcc))

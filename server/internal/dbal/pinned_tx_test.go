@@ -83,28 +83,9 @@ func TestTxDriver_SnapshotReadsOneMomentOfTheDatabase(t *testing.T) {
 	require.NoError(t, snap.Rollback())
 }
 
-// On MariaDB a DDL statement commits the snapshot: Check says so.
-func TestTxDriver_CheckSeesAnImplicitCommit(t *testing.T) {
-	if testdb.Engine() != dbal.EngineMariaDB {
-		t.Skip("MariaDB commits implicitly before DDL")
-	}
-	mgr, name, _ := scratchDatabase(t)
-	ctx := context.Background()
-	snap, err := mgr.OpenSnapshot(ctx, name)
-	require.NoError(t, err)
-	defer snap.Rollback()
-	_, err = mgr.OpenTransaction(ctx, name)
-	assert.Error(t, err, "no read-write transaction on MariaDB")
-	_, _ = snap.DB().ExecContext(ctx, `CREATE TABLE u (n INT)`)
-	assert.ErrorContains(t, snap.Check(ctx), "committed implicitly")
-}
-
 // A read-write transaction commits or rolls back as a whole, DDL included,
 // and the reading code's own transactions roll back on their own.
 func TestTxDriver_TransactionRollsBackAsAWhole(t *testing.T) {
-	if testdb.Engine() == dbal.EngineMariaDB {
-		t.Skip("MariaDB commits DDL as it runs")
-	}
 	mgr, name, live := scratchDatabase(t)
 	ctx := context.Background()
 

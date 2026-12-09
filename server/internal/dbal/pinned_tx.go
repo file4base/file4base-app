@@ -23,9 +23,6 @@ import (
 //     the outer transaction, as it would not have in autocommit mode;
 //   - a second connection is never opened: a statement that would need one
 //     fails instead of running outside the transaction.
-//
-// MariaDB commits implicitly before any DDL statement, so a TxDriver there
-// is only for reading (OpenSnapshot).
 type TxDriver struct {
 	dialect  Dialect
 	db       *sql.DB
@@ -46,21 +43,17 @@ func (m *MultiDatabaseManager) OpenSnapshot(ctx context.Context, dbName string) 
 }
 
 // OpenTransaction opens a read-write transaction on dbName, for changes that
-// must commit or roll back as a whole, DDL included. Not on MariaDB: it
-// commits implicitly before DDL; SQLite's DDL is transactional.
+// must commit or roll back as a whole, DDL included: PostgreSQL's and
+// SQLite's DDL is transactional.
 func (m *MultiDatabaseManager) OpenTransaction(ctx context.Context, dbName string) (*TxDriver, error) {
-	if m.baseEngine == EngineMariaDB {
-		return nil, fmt.Errorf("%s has no transactional DDL", m.baseEngine)
-	}
 	return m.openTx(ctx, dbName, driver.TxOptions{})
 }
 
 // OpenWriteTransaction opens a read-write transaction on dbName for a change
 // that depends on what it reads first: the records read and the write made
-// on them commit or roll back together. On PostgreSQL and MariaDB it runs at
+// on them commit or roll back together. On PostgreSQL it runs at
 // serializable isolation, so a concurrent change to what it read makes the
-// commit fail rather than go through. Unlike OpenTransaction it is allowed
-// on MariaDB, since it runs no DDL.
+// commit fail rather than go through.
 func (m *MultiDatabaseManager) OpenWriteTransaction(ctx context.Context, dbName string) (*TxDriver, error) {
 	opts := driver.TxOptions{}
 	if m.baseEngine != EngineSQLite {
@@ -174,21 +167,10 @@ func (t *TxDriver) Ping(ctx context.Context) error { return t.db.PingContext(ctx
 // Close rolls the transaction back if it is still open.
 func (t *TxDriver) Close() error { return t.Rollback() }
 
-// Check reports an error if the statements run so far did not all run in the
-// transaction: a MariaDB DDL statement would have committed it implicitly.
+// Check reports an error if the transaction is already over.
 func (t *TxDriver) Check(ctx context.Context) error {
 	if t.done {
 		return errors.New("the transaction is over")
-	}
-	if t.dialect.Engine() != EngineMariaDB {
-		return nil
-	}
-	var inTx int
-	if err := t.db.QueryRowContext(ctx, `SELECT @@in_transaction`).Scan(&inTx); err != nil {
-		return err
-	}
-	if inTx != 1 {
-		return errors.New("the transaction was committed implicitly")
 	}
 	return nil
 }

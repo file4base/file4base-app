@@ -13,9 +13,7 @@ import (
 )
 
 // An equality find on a Number field compares values, not the text the engine
-// writes them as: MariaDB's DECIMAL(65, 10) reads 12 back as 12.0000000000,
-// so "= 12" found nothing there, and a value stored as 12.0 was missed on
-// PostgreSQL.
+// writes them as: a value stored as 12.0 was missed on PostgreSQL.
 func TestNumericEqualityFindOnEveryEngine(t *testing.T) {
 	ctx, schemaSvc, svc, _ := newTemporalSolution(t)
 	tables, err := schemaSvc.ListTables(ctx)

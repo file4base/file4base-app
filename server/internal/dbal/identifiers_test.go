@@ -9,7 +9,7 @@ import (
 )
 
 func TestUserTableNamePolicy(t *testing.T) {
-	for _, name := range []string{"sys_users", "SYS_USERS", "  sys_tables ", "sys_user_permissions", "pg_user", "information_schema", "Mysql"} {
+	for _, name := range []string{"sys_users", "SYS_USERS", "  sys_tables ", "sys_user_permissions", "pg_user", "information_schema"} {
 		assert.True(t, dbal.IsReservedTableName(name), name)
 		assert.Error(t, dbal.CheckUserTableName(dbal.NormalizeIdentifier(name)), name)
 	}

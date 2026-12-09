@@ -1,4 +1,4 @@
--- File4Base System Catalog Migration 012 (PostgreSQL & MariaDB)
+-- File4Base System Catalog Migration 012 (PostgreSQL)
 --
 -- The layout and script menus in FileMaker's order, with their folders and
 -- separators, and FileMaker's type of a migrated field where File4Base's
@@ -48,5 +48,3 @@ CREATE TABLE IF NOT EXISTS sys_catalog_items (
     table_occurrence_id VARCHAR(36),
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
-
--- MariaDB: created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP.

@@ -11,7 +11,6 @@ import (
 
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/testdb"
-	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -25,8 +24,6 @@ func TestIsTooManyConnections(t *testing.T) {
 	assert.True(t, dbal.IsTooManyConnections(fmt.Errorf("wrapped: %w", dbal.ErrTooManyConnections)))
 	assert.True(t, dbal.IsTooManyConnections(&pgconn.PgError{Code: "53300", Message: "sorry, too many clients already"}))
 	assert.True(t, dbal.IsTooManyConnections(&pgconn.PgError{Code: "53400", Message: "configuration limit exceeded"}))
-	assert.True(t, dbal.IsTooManyConnections(&mysql.MySQLError{Number: 1040, Message: "Too many connections"}))
-	assert.True(t, dbal.IsTooManyConnections(&mysql.MySQLError{Number: 1203, Message: "User already has more than max_user_connections"}))
 	assert.True(t, dbal.IsTooManyConnections(errors.New("FATAL: sorry, too many clients already (SQLSTATE 53300)")))
 	assert.True(t, dbal.IsTooManyConnections(errors.New("pgbouncer: no more connections allowed")))
 }
@@ -45,7 +42,7 @@ func TestDeriveServerConnectionLimit(t *testing.T) {
 
 func TestMultiDatabaseManager_AutoSizesFromEngineLimit(t *testing.T) {
 	if testdb.Engine() == dbal.EngineSQLite {
-		t.Skip("the connection budget is for PostgreSQL and MariaDB; SQLite has no server connection limit")
+		t.Skip("the connection budget is for PostgreSQL; SQLite has no server connection limit")
 	}
 	mgr, err := dbal.NewMultiDatabaseManager(testdb.Engine(), testdb.AdminDSN())
 	require.NoError(t, err)
@@ -169,7 +166,7 @@ func TestMultiDatabaseManager_ManySolutionsWithinTightBudget(t *testing.T) {
 
 func TestMultiDatabaseManager_SaturationReturnsTooManyConnectionsAndRecovers(t *testing.T) {
 	if testdb.Engine() == dbal.EngineSQLite {
-		t.Skip("the connection budget is for PostgreSQL and MariaDB; SQLite has no server connection limit")
+		t.Skip("the connection budget is for PostgreSQL; SQLite has no server connection limit")
 	}
 	mgr, err := dbal.NewMultiDatabaseManager(testdb.Engine(), testdb.AdminDSN())
 	require.NoError(t, err)

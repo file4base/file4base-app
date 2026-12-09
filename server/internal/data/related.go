@@ -273,8 +273,7 @@ func matchCondition(
 }
 
 // notEmpty is the condition that a match field holds something. A field of
-// spaces does: it is tested by length, as MariaDB's collations hold spaces
-// equal to an empty string.
+// spaces does: it is tested by length.
 func notEmpty(dialect dbal.Dialect, column string) string {
 	return valueThere(dialect, column)
 }
@@ -599,7 +598,7 @@ func (s *Service) matchValues(ctx context.Context, tableName string, columns []s
 	}
 	values := make(map[string]interface{}, len(columns))
 	for i, column := range columns {
-		// MySQL hands text back as bytes; a parameter is clearer as a string.
+		// A driver may hand text back as bytes; a parameter is clearer as a string.
 		if b, ok := raw[i].([]byte); ok {
 			values[column] = string(b)
 		} else {

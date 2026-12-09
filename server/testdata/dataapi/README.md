@@ -40,9 +40,6 @@ F4B_TEST_DEV_DSN='postgres://file4base:dev_password@localhost:5432/file4base_dev
 go test -count=1 -run '^TestDataAPIConformance' -v ./internal/api/
 ```
 
-For MariaDB, set `F4B_TEST_ENGINE=mariadb` and MariaDB DSNs; the account needs
-`GRANT ALL PRIVILEGES ON *.* ... WITH GRANT OPTION`, as in CI.
-
 ## Exact comparison, and the closed list of differences
 
 - **Status:** equal.
@@ -97,7 +94,7 @@ run: `url`, `timeout`, `status`,
 `content-length`, `header:NAME`, `token`, `body`. In a `concurrent` step they
 are prefixed `background.` or `probe.`, and `no-probe` means the background
 request finished before any probe was sent. The optional `ENGINE`
-(`postgres` or `mariadb`) restricts a line to one engine, and wins over a line
+(`postgres`) restricts a line to one engine, and wins over a line
 for every engine.
 
 - An unlisted fixture must pass. A listed one must fail exactly as listed.

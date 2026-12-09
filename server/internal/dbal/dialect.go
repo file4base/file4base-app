@@ -12,7 +12,6 @@ type EngineType string
 
 const (
 	EnginePostgres EngineType = "postgres"
-	EngineMariaDB  EngineType = "mariadb"
 	EngineSQLite   EngineType = "sqlite"
 )
 
@@ -132,10 +131,9 @@ func NewGenericDriver(dialect Dialect, db *sql.DB) DatabaseDriver {
 // engines read it the same way.
 const NumericPattern = `^-?[0-9]+(\.[0-9]+)?$`
 
-// TrimNumericText drops the trailing zeros a fixed-scale numeric type pads a
-// value with (MariaDB stores NUMBER as DECIMAL(65,10), PostgreSQL keeps the
-// scale it was given), so the same stored number reads back the same text on
-// every engine.
+// TrimNumericText drops the trailing zeros a numeric type pads a value with
+// (PostgreSQL keeps the scale it was given), so the same stored number reads
+// back the same text on every engine.
 func TrimNumericText(text string) string {
 	if !strings.Contains(text, ".") {
 		return text
@@ -143,8 +141,8 @@ func TrimNumericText(text string) string {
 	return strings.TrimSuffix(strings.TrimRight(text, "0"), ".")
 }
 
-// NormalizeBool reads a stored boolean as a bool. MariaDB stores BOOLEAN as
-// TINYINT(1) and returns a number, where PostgreSQL returns a bool, so both
+// NormalizeBool reads a stored boolean as a bool. SQLite stores BOOLEAN as
+// an integer and returns a number, where PostgreSQL returns a bool, so both
 // engines answer the same.
 func NormalizeBool(v interface{}) interface{} {
 	switch t := v.(type) {

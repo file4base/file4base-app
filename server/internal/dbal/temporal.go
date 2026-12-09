@@ -7,11 +7,10 @@ import (
 
 // Dates and timestamps reach the database as text from several paths: an
 // import converts to RFC 3339 ("2026-01-02T03:04:05Z"), a data file and a
-// migration carry that text, a client sends it. PostgreSQL reads that text,
-// but MariaDB's DATETIME and DATE refuse its "T", "Z" and offset; and a time
-// of day written on 1 January of year 0, as earlier migrations did, is out of
-// PostgreSQL's range. TemporalValue turns such text into what both engines
-// store the same way.
+// migration carry that text, a client sends it. A time of day written on
+// 1 January of year 0, as earlier migrations did, is out of PostgreSQL's
+// range. NormalizeTemporal turns such text into what both engines store the
+// same way.
 
 // timestampLayouts are the texts a timestamp is accepted in. A text without
 // an offset is in UTC, the convention of every converter that writes one.
@@ -65,23 +64,6 @@ func NormalizeTemporal(fieldType AgnosticFieldType, value interface{}) interface
 			// the day it was in UTC.
 			return v.UTC().Format("2006-01-02")
 		}
-	}
-	return value
-}
-
-// mariaDBTimestamp is the DATETIME(6) literal MariaDB reads as written.
-const mariaDBTimestamp = "2006-01-02 15:04:05.000000"
-
-// TemporalValue is the value to bind for a column of fieldType on engine:
-// the value NormalizeTemporal gives, with a timestamp bound on MariaDB as
-// its UTC DATETIME literal. The MariaDB driver would send a time.Time in the
-// zone of the connection's loc, and sends the zero time, which is midnight
-// on 1 January 0001 (a Time field's midnight), as 0000-00-00. PostgreSQL
-// takes the time.Time, whose zone it keeps whatever the session's.
-func TemporalValue(engine EngineType, fieldType AgnosticFieldType, value interface{}) interface{} {
-	value = NormalizeTemporal(fieldType, value)
-	if at, ok := value.(time.Time); ok && engine == EngineMariaDB {
-		return at.Format(mariaDBTimestamp)
 	}
 	return value
 }

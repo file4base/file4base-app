@@ -187,13 +187,8 @@ func instrumentedDriver(t *testing.T, database string) (dbal.DatabaseDriver, *at
 	if testdb.Engine() == dbal.EngineSQLite {
 		connector = dbal.SQLiteConnector(filepath.Join(testdb.AdminDSN(), database+dbal.SQLiteFileExtension))
 	} else {
-		dsn, err := dbal.NormalizeDSN(testdb.Engine(), dsnForDatabase(testdb.DevDSN(), database))
-		require.NoError(t, err)
-		name := "pgx"
-		if testdb.Engine() == dbal.EngineMariaDB {
-			name = "mysql"
-		}
-		base, err := sql.Open(name, dsn)
+		dsn := dsnForDatabase(testdb.DevDSN(), database)
+		base, err := sql.Open("pgx", dsn)
 		require.NoError(t, err)
 		connector, err = base.Driver().(driver.DriverContext).OpenConnector(dsn)
 		require.NoError(t, err)
@@ -208,8 +203,8 @@ func instrumentedDriver(t *testing.T, database string) (dbal.DatabaseDriver, *at
 	return dbal.NewGenericDriver(dialect, db), queries, fail
 }
 
-// dsnForDatabase is a DSN with another database: the last path segment, in
-// both the URL form and MariaDB's user@tcp(host)/database form.
+// dsnForDatabase is a DSN with another database: the last path segment of
+// the URL form.
 func dsnForDatabase(dsn, database string) string {
 	rest, query, hasQuery := strings.Cut(dsn, "?")
 	if i := strings.LastIndex(rest, "/"); i >= 0 {

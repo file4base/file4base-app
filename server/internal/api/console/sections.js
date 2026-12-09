@@ -425,7 +425,7 @@ async function openScheduleDialog(solutions, existing = null) {
 
     const keep = el('input', { type: 'text', value: String(existing && existing.keep ? existing.keep : 7), attrs: { inputmode: 'numeric' } });
     const operation = el('select', {},
-      el('option', { value: 'vacuum_analyze', text: 'VACUUM ANALYZE (PostgreSQL) / ANALYZE (MariaDB)' }),
+      el('option', { value: 'vacuum_analyze', text: 'VACUUM ANALYZE (PostgreSQL) / PRAGMA optimize (SQLite)' }),
       el('option', { value: 'analyze', text: 'ANALYZE only' }));
     operation.value = existing && existing.operation ? existing.operation : 'vacuum_analyze';
 

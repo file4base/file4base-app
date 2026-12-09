@@ -445,7 +445,7 @@ class _AboutFile4BaseDialogState extends State<AboutFile4BaseDialog>
             children: [
               _techBadge(context, Icons.flutter_dash, 'Flutter / Dart', 'Google'),
               _techBadge(context, Icons.terminal, 'Go Standard Library', 'Golang'),
-              _techBadge(context, Icons.storage, 'PostgreSQL 16 & MariaDB', 'Database Engine'),
+              _techBadge(context, Icons.storage, 'SQLite & PostgreSQL 16', 'Database Engine'),
               _techBadge(context, Icons.router, 'chi HTTP Router', 'REST API Router'),
               _techBadge(context, Icons.bolt, 'pgx/v5 Driver', 'PostgreSQL Connectivity'),
               _techBadge(context, Icons.view_in_ar, 'Docker & Nginx', 'Container Runtime'),

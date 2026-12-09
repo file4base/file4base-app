@@ -296,7 +296,6 @@ func TestExternalOccurrences_UpgradeAnOlderCatalog(t *testing.T) {
 	old := newExternalSolution(t, ctx, mgr, "ext_upgrade")
 	tbl, _ := old.table(t, ctx, "items", "code")
 
-	mariadb := testdb.Engine() == dbal.EngineMariaDB
 	stmts := []string{
 		`ALTER TABLE sys_table_occurrences DROP COLUMN file_reference_id`,
 		`ALTER TABLE sys_table_occurrences DROP COLUMN external_table`,
@@ -308,11 +307,7 @@ func TestExternalOccurrences_UpgradeAnOlderCatalog(t *testing.T) {
 	for _, c := range []string{"sys_table_occurrences.base_table_id", "sys_relationships.left_column_id",
 		"sys_relationships.right_column_id", "sys_relationship_predicates.left_column_id", "sys_relationship_predicates.right_column_id"} {
 		table, column, _ := strings.Cut(c, ".")
-		if mariadb {
-			stmts = append(stmts, fmt.Sprintf(`ALTER TABLE %s MODIFY %s VARCHAR(36) NOT NULL`, table, column))
-		} else {
-			stmts = append(stmts, fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET NOT NULL`, table, column))
-		}
+		stmts = append(stmts, fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s SET NOT NULL`, table, column))
 	}
 	for _, q := range stmts {
 		_, err := old.driver.DB().ExecContext(ctx, q)
@@ -529,8 +524,7 @@ func TestExternalOccurrences_MigratedFieldsKnownOnlyByIDAreBoundByID(t *testing.
  </LayoutCatalog>
  </AddAction></Structure></FMSaveAsXML>`
 
-	// Occurrences are not named like their tables, which MariaDB's import
-	// does not tell apart yet (#146).
+	// Occurrences are not named like their tables.
 	install := func(prefix, xml string) *externalSolution {
 		res, err := migration.AnalyzeAndConvert(migration.MigrationRequest{DesignXML: xml})
 		require.NoError(t, err)

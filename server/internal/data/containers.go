@@ -121,7 +121,7 @@ func typedValue(engine dbal.EngineType, table string, fields fieldSet, record ma
 		return calc.Container{Table: ref.Table, Record: ref.Record, Field: ref.Field, Database: ref.Database, Describe: describe}
 	case dbal.FieldTypeNumber:
 		// The exact number of which the column holds a rounding (SQLite's
-		// double, MariaDB's 10 decimals); not a text that reads as another
+		// double); not a text that reads as another
 		// number, such as one in another locale.
 		if texts, ok := record[sourcetext.Key].(map[string]string); ok {
 			if raw := strings.TrimSpace(texts[key]); raw != "" && dbal.RoundingOf(engine, raw, record[key]) {

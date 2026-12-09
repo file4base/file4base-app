@@ -926,7 +926,7 @@ func (r *relatedReader) fetch(
 					}
 				}
 				if hasNum {
-					if texts := r.mariaTableNumberTexts(ctx, p.to.s, p.table); len(texts) > 0 {
+					if texts := r.tableNumberTexts(ctx, p.to.s, p.table); len(texts) > 0 {
 						sourcetext.Attach(related, texts)
 					}
 				}
@@ -1079,31 +1079,31 @@ func (r *relatedReader) fetchTotals(ctx context.Context, rt *route, rows []map[s
 }
 
 // losesNumbers reports whether an engine's number column can hold a less
-// precise value than the one written: MariaDB's DECIMAL(65,10) keeps 10
-// decimals, SQLite a double. The exact number is then in sys_source_values.
+// precise value than the one written: SQLite keeps a double. The exact
+// number is then in sys_source_values.
 func losesNumbers(engine dbal.EngineType) bool {
-	return engine == dbal.EngineMariaDB || engine == dbal.EngineSQLite
+	return engine == dbal.EngineSQLite
 }
 
-// mariaTableNumberTexts loads sys_source_values once per (relatedReader, table)
-// on MariaDB and SQLite so page reads execute O(1) extra statements regardless
-// of page size.
-func (r *relatedReader) mariaTableNumberTexts(ctx context.Context, s *Service, table string) sourcetext.Texts {
+// tableNumberTexts loads sys_source_values once per (relatedReader, table)
+// on SQLite so page reads execute O(1) extra statements regardless of page
+// size.
+func (r *relatedReader) tableNumberTexts(ctx context.Context, s *Service, table string) sourcetext.Texts {
 	// By solution and table: one reader reads the tables of several.
 	key := numberTextsKey{s: s, table: table}
-	if r.mariaTextsLoaded == nil {
-		r.mariaTextsLoaded = map[numberTextsKey]bool{}
-		r.mariaNumberTexts = map[numberTextsKey]sourcetext.Texts{}
+	if r.numberTextsLoaded == nil {
+		r.numberTextsLoaded = map[numberTextsKey]bool{}
+		r.numberTexts = map[numberTextsKey]sourcetext.Texts{}
 	}
-	if r.mariaTextsLoaded[key] {
-		return r.mariaNumberTexts[key]
+	if r.numberTextsLoaded[key] {
+		return r.numberTexts[key]
 	}
 	texts, err := sourcetext.LoadTable(ctx, s.driver.DB(), s.driver.Dialect(), table)
 	if err == nil {
-		r.mariaTextsLoaded[key] = true
-		r.mariaNumberTexts[key] = texts
+		r.numberTextsLoaded[key] = true
+		r.numberTexts[key] = texts
 	}
-	return r.mariaNumberTexts[key]
+	return r.numberTexts[key]
 }
 
 // numberTextsKey is a table of a solution, whose Service reads it.
@@ -1112,13 +1112,13 @@ type numberTextsKey struct {
 	table string
 }
 
-// adjustExactTotals preserves the full precision of Sum(...) over MariaDB
-// DECIMAL(65,10) and SQLite columns by folding deltas from sys_source_values.
+// adjustExactTotals preserves the full precision of Sum(...) over SQLite
+// columns by folding deltas from sys_source_values.
 func (r *relatedReader) adjustExactTotals(
 	ctx context.Context, h hop, p *hopPlan, field string,
 	missing []map[string]interface{}, memos []string, sumText map[string]string,
 ) error {
-	texts := r.mariaTableNumberTexts(ctx, p.to.s, p.table)
+	texts := r.tableNumberTexts(ctx, p.to.s, p.table)
 	exactByID := map[string]decimal.Decimal{}
 	exactText := map[string]string{}
 	for id, perField := range texts {
@@ -1131,14 +1131,10 @@ func (r *relatedReader) adjustExactTotals(
 		if err != nil {
 			continue
 		}
-		if p.to.s.driver.Dialect().Engine() == dbal.EngineSQLite {
-			// Whether the double held is a rounding of it is known once
-			// the value is read (dbal.RoundingOf).
-			exactByID[id] = d
-			exactText[id] = txt
-		} else if _, frac, hasDot := strings.Cut(dbal.TrimNumericText(d.String()), "."); hasDot && len(frac) > 10 {
-			exactByID[id] = d
-		}
+		// Whether the double held is a rounding of it is known once the
+		// value is read (dbal.RoundingOf).
+		exactByID[id] = d
+		exactText[id] = txt
 	}
 	if len(exactByID) == 0 {
 		return nil
@@ -1179,7 +1175,7 @@ func (r *relatedReader) adjustExactTotals(
 				if !ok {
 					continue
 				}
-				if txt, onSQLite := exactText[recID]; onSQLite && !dbal.RoundingOf(dbal.EngineSQLite, txt, row[field]) {
+				if !dbal.RoundingOf(dbal.EngineSQLite, exactText[recID], row[field]) {
 					continue
 				}
 				var stored decimal.Decimal

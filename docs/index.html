@@ -544,7 +544,7 @@
           <div class="card">
             <div class="card-icon">⚡</div>
             <div class="card-title">Multi-Engine DBAL</div>
-            <p>PostgreSQL 16 default engine with optional MariaDB/MySQL support, external SQL data sources, dynamic DDL migrations, and live system catalogs.</p>
+            <p>Embedded SQLite default engine (one file per solution) or PostgreSQL 16, external SQL data sources, dynamic DDL migrations, and live system catalogs.</p>
           </div>
           <div class="card">
             <div class="card-icon">🎨</div>
@@ -626,7 +626,7 @@ open http://localhost:3000</code></pre>
         <h3>1. Browse Mode (<code>Cmd/Ctrl + B</code>)</h3>
         <p>Interactive data entry and navigation across three synchronized views:</p>
         <ul>
-          <li><strong>Form View</strong>: Single-record canvas rendering custom layouts, interactive value list controls (drop-down lists, pop-up menus, radio button sets, checkbox sets), related fields, portals, tab controls, slide controls, charts, web viewers, and container media. Single-click any field (including currency/date formatted fields) to type and auto-save to PostgreSQL/MariaDB.</li>
+          <li><strong>Form View</strong>: Single-record canvas rendering custom layouts, interactive value list controls (drop-down lists, pop-up menus, radio button sets, checkbox sets), related fields, portals, tab controls, slide controls, charts, web viewers, and container media. Single-click any field (including currency/date formatted fields) to type and auto-save to the database.</li>
           <li><strong>List View</strong>: Vertically scrolling record bands with inline field editing on the active record, or grouped sub-summary &amp; grand-summary report views.</li>
           <li><strong>Table View</strong>: Spreadsheet grid allowing direct inline cell editing, column sorting, and quick record creation.</li>
         </ul>
@@ -798,12 +798,6 @@ Upper ( Trim ( first_name &amp; " " &amp; last_name ) )</code></pre>
               <td><code>postgres:16-alpine</code></td>
               <td>not published</td>
               <td>Primary Relational Database Engine</td>
-            </tr>
-            <tr>
-              <td><code>file4base-mariadb</code></td>
-              <td><code>mariadb:11-jammy</code></td>
-              <td>not published</td>
-              <td>Optional MariaDB Engine Profile</td>
             </tr>
           </tbody>
         </table>
@@ -1101,7 +1095,7 @@ Upper ( Trim ( first_name &amp; " " &amp; last_name ) )</code></pre>
             <ul>
               <li><strong>File4Base Version</strong>: (e.g. <code>v0.24.0</code>)</li>
               <li><strong>Operating System</strong>: macOS (Apple Silicon / Intel), Windows 11, Ubuntu 24.04, or Web Browser (Chrome/Firefox/Safari).</li>
-              <li><strong>Database Engine</strong>: PostgreSQL 16 or MariaDB 11.</li>
+              <li><strong>Database Engine</strong>: SQLite or PostgreSQL 16.</li>
             </ul>
           </li>
           <li>

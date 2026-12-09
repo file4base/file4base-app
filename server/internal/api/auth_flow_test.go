@@ -858,8 +858,7 @@ func TestAPI_FieldOptionsAreMetadataNotSQL(t *testing.T) {
 	assert.Equal(t, tricky, col.DefaultValue)
 	cols := physicalColumns("configured")
 	require.Contains(t, cols, "label")
-	// MariaDB reports the literal "NULL" for a nullable column with no default
-	assert.True(t, !cols["label"].Valid || cols["label"].String == "NULL",
+	assert.True(t, !cols["label"].Valid,
 		"no physical DEFAULT is created from options, got %q", cols["label"].String)
 
 	// Updating options validates them the same way

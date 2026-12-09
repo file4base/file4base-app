@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -35,7 +34,7 @@ var ErrTooManyConnections = errors.New("database connection limit reached")
 
 // IsTooManyConnections reports whether err indicates that either File4Base's
 // server-wide connection budget or the SQL engine's client connection limit is
-// full (PostgreSQL 53300/53400, MariaDB 1040/1203, PgBouncer, or startup fatal).
+// full (PostgreSQL 53300/53400, PgBouncer, or startup fatal).
 func IsTooManyConnections(err error) bool {
 	if err == nil {
 		return false
@@ -46,12 +45,6 @@ func IsTooManyConnections(err error) bool {
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) {
 		if pg.Code == "53300" || pg.Code == "53400" {
-			return true
-		}
-	}
-	var my *mysql.MySQLError
-	if errors.As(err, &my) {
-		if my.Number == 1040 || my.Number == 1203 {
 			return true
 		}
 	}
@@ -98,8 +91,7 @@ func (c PoolConfig) withDefaults() PoolConfig {
 
 // DeriveServerConnectionLimit computes the server-wide open-connection budget
 // for solution pools from the engine's usable connection limit
-// (max_connections - superuser_reserved_connections on PostgreSQL,
-// @@max_connections on MariaDB), leaving headroom for the control store,
+// (max_connections - superuser_reserved_connections on PostgreSQL), leaving headroom for the control store,
 // host tools (create-admin, reset-password, engine-backup), and maintenance.
 func DeriveServerConnectionLimit(usableEngineMax int) int {
 	if usableEngineMax <= 0 {
@@ -269,29 +261,19 @@ func openBaseConnector(engine EngineType, rawDSN string) (driver.Connector, Dial
 	if err != nil {
 		return nil, nil, err
 	}
-	var driverName string
-	switch engine {
-	case EnginePostgres:
-		driverName = "pgx"
-	case EngineMariaDB:
-		driverName = "mysql"
-	default:
+	if engine != EnginePostgres {
 		return nil, nil, fmt.Errorf("no standard SQL driver available for engine: %s", engine)
 	}
-	dsn, err := NormalizeDSN(engine, rawDSN)
-	if err != nil {
-		return nil, nil, err
-	}
-	probe, err := sql.Open(driverName, dsn)
+	probe, err := sql.Open("pgx", rawDSN)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to open database connection: %w", err)
 	}
 	dc, ok := probe.Driver().(driver.DriverContext)
 	if !ok {
 		_ = probe.Close()
-		return nil, nil, fmt.Errorf("the %s driver does not implement DriverContext", driverName)
+		return nil, nil, fmt.Errorf("the pgx driver does not implement DriverContext")
 	}
-	connector, err := dc.OpenConnector(dsn)
+	connector, err := dc.OpenConnector(rawDSN)
 	_ = probe.Close()
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed creating connector: %w", err)
@@ -458,13 +440,6 @@ func queryUsableEngineConnections(ctx context.Context, engine EngineType, db *sq
 			usable = 1
 		}
 		return usable, true
-
-	case EngineMariaDB:
-		var maxConns int
-		if err := db.QueryRowContext(qCtx, `SELECT @@max_connections`).Scan(&maxConns); err != nil || maxConns <= 0 {
-			return 0, false
-		}
-		return maxConns, true
 	default:
 		return 0, false
 	}

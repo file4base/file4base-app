@@ -13,7 +13,6 @@ import (
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/extsource"
 	"github.com/file4base/file4base-app/server/internal/testdb"
-	"github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -26,17 +25,6 @@ func testConnection(t *testing.T) (extsource.Connection, string) {
 		t.Skip("an external SQL source is a server; the SQLite suite has none to read (docs/specs/sqlite_engine.md, \"Test exceptions\")")
 	}
 	dsn := testdb.DevDSN()
-
-	if testdb.Engine() == dbal.EngineMariaDB {
-		cfg, err := mysql.ParseDSN(dsn)
-		require.NoError(t, err)
-		host, portText, _ := strings.Cut(cfg.Addr, ":")
-		port, _ := strconv.Atoi(portText)
-		return extsource.Connection{
-			Engine: extsource.EngineMySQL, Host: host, Port: port,
-			Database: cfg.DBName, Username: cfg.User,
-		}, cfg.Passwd
-	}
 
 	u, err := url.Parse(dsn)
 	require.NoError(t, err)
@@ -83,9 +71,6 @@ func TestReadFromAnotherDatabase(t *testing.T) {
 		{3, "", "0"},
 	} {
 		placeholder := "($1, $2, $3)"
-		if testdb.Engine() == dbal.EngineMariaDB {
-			placeholder = "(?, ?, ?)"
-		}
 		_, err = driver.DB().ExecContext(ctx,
 			fmt.Sprintf("INSERT INTO %s (person_id, full_name, fee) VALUES %s", table, placeholder),
 			row.id, row.name, row.fee)
