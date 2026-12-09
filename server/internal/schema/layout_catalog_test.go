@@ -430,7 +430,6 @@ func TestImportNeverWidensAnExistingAccount(t *testing.T) {
 
 	// Undoing a migration puts the accounts' permissions back as the
 	// snapshot found them, although importing its file only restricts.
-	// A failed import may have created the table again (MariaDB).
 	_, err = dst.driver.DB().ExecContext(ctx, `DROP TABLE IF EXISTS sys_saved_finds`)
 	require.NoError(t, err)
 	_, err = dst.driver.DB().ExecContext(ctx, `ALTER TABLE sys_saved_finds_off RENAME TO sys_saved_finds`)

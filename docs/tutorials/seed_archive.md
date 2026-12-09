@@ -71,22 +71,13 @@ creates them with the setup code the server prints in its log (README,
 ```bash
 # PostgreSQL (fresh install only; an existing .env is kept)
 if [ -e .env ]; then echo ".env exists: kept as is"; else (umask 077 &&
-  echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)" > .env); fi
+  echo "DB_ENGINE=postgres" > .env &&
+  echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)" >> .env); fi
 echo "FILE4BASE_SUPER_OWNER=boreal_seed_archive_db:curator" >> .env
 docker compose up -d --build
 ```
 
-```bash
-# Or MariaDB (fresh install only; an existing .env is kept)
-if [ -e .env ]; then echo ".env exists: kept as is"; else (umask 077 &&
-  echo "DB_ENGINE=mariadb" > .env &&
-  echo "MARIADB_PASSWORD=$(openssl rand -hex 32)" >> .env &&
-  echo "MARIADB_ROOT_PASSWORD=$(openssl rand -hex 32)" >> .env); fi
-echo "FILE4BASE_SUPER_OWNER=boreal_seed_archive_db:curator" >> .env
-docker compose up -d --build
-```
-
-This starts three containers: `file4base-postgres` (or `file4base-mariadb`),
+This starts three containers: `file4base-postgres`,
 `file4base-api`, and `file4base-web`. Confirm that the API server is healthy:
 
 ```bash
@@ -100,9 +91,6 @@ or start the native desktop application (macOS, Linux, or Windows). Both clients
 connect to the same API over an AES-256-GCM encrypted payload channel and
 behave identically: the desktop app to `http://127.0.0.1:8080` by default, the
 Web Client to the address it was opened from.
-
-With `DB_ENGINE=mariadb` set in `.env`, the same `docker compose` commands apply
-throughout this tutorial.
 
 ---
 
@@ -182,7 +170,7 @@ button, and the status bar displays `boreal_seed_archive_db` and
    File4Base derives `accessions`.
 4. Click **Create**.
 
-File4Base creates the table in PostgreSQL/MariaDB with an automatic `ID` primary
+File4Base creates the table in PostgreSQL with an automatic `ID` primary
 key column.
 
 ### Add the columns
@@ -642,7 +630,7 @@ Choose **File > Manage > Security...**:
   complete `.f4p` bundle (including tables, records, layouts, scripts, value
   lists, accounts, and table/layout permissions) to your configured reference
   folder.
-- **PostgreSQL / MariaDB Cluster Backup**: Run
+- **PostgreSQL Cluster Backup**: Run
   `docker exec file4base-api /app/server engine-backup /app/data/backups/<name>.sql.gz`
   from the host terminal to create a full engine dump in `./data/backups`.
 

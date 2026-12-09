@@ -13,7 +13,7 @@ import (
 )
 
 // 0.23.0 (and 0.24.0) kept the control store in a file4base_control database on the
-// PostgreSQL or MariaDB server rather than in this file. A server upgraded
+// database server rather than in this file. A server upgraded
 // from it copies that database here once, before it serves anything, so its
 // server accounts, grants, schedules and the legacy cutover carry over: an
 // account revoked or a cutover completed on 0.23.0 stays so. The copy
@@ -238,7 +238,7 @@ func controlMovedTo(ctx context.Context, src *sql.DB) (string, error) {
 // storeID, in place of previous ("" when it moved nowhere). Inserting the one
 // row, or replacing the id it holds, fails when another server claimed it
 // first. The ids and the time are generated here, never given, so they are
-// written as literals: the statements are the same on PostgreSQL and MariaDB.
+// written as literals, so the statements need no engine's placeholders.
 func claimControl(ctx context.Context, src *sql.DB, previous, storeID string) error {
 	if _, err := src.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS control_moved_to (
 		id INTEGER PRIMARY KEY, store_id VARCHAR(64) NOT NULL, moved_at VARCHAR(64) NOT NULL)`); err != nil {
@@ -367,8 +367,8 @@ func tableColumns(ctx context.Context, tx *sql.Tx, table string) (map[string]boo
 	return columns, rows.Err()
 }
 
-// controlValue is a value read from PostgreSQL or MariaDB as the store keeps
-// it: MariaDB gives text as bytes, and 0.23.0 kept its times as text.
+// controlValue is a value read from the source database as the store keeps
+// it: a driver may give text as bytes, and 0.23.0 kept its times as text.
 func controlValue(v any) any {
 	switch v := v.(type) {
 	case []byte:
@@ -385,9 +385,9 @@ func controlValue(v any) any {
 }
 
 // missingTable reports whether err says a table does not exist, on
-// PostgreSQL (42P01), MariaDB (1146) or SQLite.
+// PostgreSQL (42P01) or SQLite.
 func missingTable(err error) bool {
 	msg := err.Error()
-	return strings.Contains(msg, "42P01") || strings.Contains(msg, "1146") ||
+	return strings.Contains(msg, "42P01") ||
 		strings.Contains(strings.ToLower(msg), "does not exist") || strings.Contains(msg, "no such table")
 }

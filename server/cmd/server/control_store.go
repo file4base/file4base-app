@@ -31,7 +31,7 @@ func openControlStore(path string) (store *control.Store, persistent bool, err e
 }
 
 // importControlDatabase copies, once, the control store 0.23.0 kept in the
-// file4base_control database of a PostgreSQL or MariaDB server into the
+// file4base_control database of a PostgreSQL server into the
 // control file, before the server serves anything (see
 // control.ImportControlDatabase). A copy that fails stops the server: it
 // would otherwise start without the accounts, grants and cutover of 0.23.0.

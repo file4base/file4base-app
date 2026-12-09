@@ -549,7 +549,7 @@ their session offers one.
    - Compose refuses to start without a database password, and the README
      generates one with one command (#202).
    - The database is never published outside the Docker network.
-   - PostgreSQL, MariaDB or SQLite is chosen once, by the compose file or
+   - SQLite or PostgreSQL is chosen once, by the compose file or
      `DATABASE_URL`, and never appears in the UI.
 2. **First run.**
    1. The server starts with no server administrator and prints a one-time
@@ -797,5 +797,5 @@ turns into a password change when the sign-in answers
    reaches without a second password, each under its own grant?
 6. Step 4 (PostgreSQL roles and RLS): are the database roles a projection of
    the control-store grants, rebuilt on each revision?
-7. Server accounts on MariaDB and SQLite (#199): anything engine-specific left
+7. Server accounts on SQLite (#199): anything engine-specific left
    once the mirror row carries no role?

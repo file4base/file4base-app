@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/file4base/file4base-app/server/internal/dbal"
-	"github.com/file4base/file4base-app/server/internal/dbal/mariadb"
 	"github.com/file4base/file4base-app/server/internal/dbal/postgres"
 	"github.com/file4base/file4base-app/server/internal/dbal/sqlite"
 	"github.com/stretchr/testify/require"
@@ -59,7 +58,7 @@ func translate(t *testing.T, d dbal.Dialect, query string, args ...Value) (*Quer
 }
 
 // Every dialect a solution may run on.
-var dialects = map[string]dbal.Dialect{"postgres": postgres.New(), "mariadb": mariadb.New()}
+var dialects = map[string]dbal.Dialect{"postgres": postgres.New(), "sqlite": sqlite.New()}
 
 // A query is translated to the solution's own tables and columns, with
 // every value bound as an argument.
@@ -68,7 +67,6 @@ func TestTranslate(t *testing.T) {
 		query    string
 		args     []Value
 		postgres string
-		mariadb  string
 		bound    []any
 		columns  []Kind
 		limit    int64
@@ -77,9 +75,6 @@ func TestTranslate(t *testing.T) {
 		args:  []Value{{Kind: KindText, Text: "R&D"}},
 		postgres: `SELECT (NULLIF("t1"."last_name", '')) COLLATE "C", "t1"."salary" FROM "employees" "t1" ` +
 			`WHERE (NULLIF("t1"."department", '') = CAST($1 AS TEXT)) ORDER BY (NULLIF("t1"."last_name", '')) COLLATE "C" DESC NULLS LAST LIMIT 101`,
-		mariadb: "SELECT NULLIF(`t1`.`last_name` COLLATE utf8mb4_nopad_bin, ''), `t1`.`salary` FROM `employees` `t1` " +
-			"WHERE (NULLIF(`t1`.`department` COLLATE utf8mb4_nopad_bin, '') = CAST(? AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_nopad_bin) " +
-			"ORDER BY NULLIF(`t1`.`last_name` COLLATE utf8mb4_nopad_bin, '') DESC LIMIT 101",
 		bound:   []any{"R&D"},
 		columns: []Kind{KindText, KindNumber},
 		limit:   101,
@@ -90,9 +85,6 @@ func TestTranslate(t *testing.T) {
 		postgres: `SELECT "t1"."emp_id", (NULLIF("t2"."name", '')) COLLATE "C" FROM "employees" "t1" ` +
 			`LEFT JOIN "departments" "t2" ON (NULLIF("t2"."name", '') = NULLIF("t1"."department", '')) ` +
 			`WHERE ("t1"."hired" >= CAST($1 AS DATE)) LIMIT 101`,
-		mariadb: "SELECT `t1`.`emp_id`, NULLIF(`t2`.`name` COLLATE utf8mb4_nopad_bin, '') FROM `employees` `t1` " +
-			"LEFT JOIN `departments` `t2` ON (NULLIF(`t2`.`name` COLLATE utf8mb4_nopad_bin, '') = NULLIF(`t1`.`department` COLLATE utf8mb4_nopad_bin, '')) " +
-			"WHERE (`t1`.`hired` >= CAST(? AS DATE)) LIMIT 101",
 		bound:   []any{"2020-01-01"},
 		columns: []Kind{KindNumber, KindText},
 		limit:   101,
@@ -100,8 +92,6 @@ func TestTranslate(t *testing.T) {
 		query: `SELECT Department, SUM(Salary) FROM Employees GROUP BY Department HAVING COUNT(*) > 1 ORDER BY 2 DESC FETCH FIRST 3 ROWS ONLY`,
 		postgres: `SELECT (NULLIF("t1"."department", '')) COLLATE "C", SUM("t1"."salary") FROM "employees" "t1" ` +
 			`GROUP BY NULLIF("t1"."department", '') HAVING (COUNT(*) > CAST($1 AS NUMERIC)) ORDER BY 2 DESC NULLS LAST LIMIT 3`,
-		mariadb: "SELECT NULLIF(`t1`.`department` COLLATE utf8mb4_nopad_bin, ''), SUM(`t1`.`salary`) FROM `employees` `t1` " +
-			"GROUP BY NULLIF(`t1`.`department` COLLATE utf8mb4_nopad_bin, '') HAVING (COUNT(*) > CAST(? AS DECIMAL(65, 30))) ORDER BY 2 DESC LIMIT 3",
 		bound:   []any{"1"},
 		columns: []Kind{KindText, KindNumber},
 		limit:   3,
@@ -109,15 +99,12 @@ func TestTranslate(t *testing.T) {
 		// * reads the fields a query can read, without the record's key.
 		query:    `SELECT * FROM Departments OFFSET 2 ROWS`,
 		postgres: `SELECT (NULLIF("t1"."name", '')) COLLATE "C", "t1"."floor" FROM "departments" "t1" LIMIT 101 OFFSET 2`,
-		mariadb:  "SELECT NULLIF(`t1`.`name` COLLATE utf8mb4_nopad_bin, ''), `t1`.`floor` FROM `departments` `t1` LIMIT 101 OFFSET 2",
 		columns:  []Kind{KindText, KindNumber},
 		limit:    101,
 	}, {
 		query: `SELECT Active FROM Employees WHERE Starts < TIMESTAMP '2026-01-01 08:00:00' AND NOT Salary BETWEEN 1 AND 2`,
 		postgres: `SELECT (CASE WHEN "t1"."active" THEN 1 WHEN NOT "t1"."active" THEN 0 END) FROM "employees" "t1" ` +
 			`WHERE (("t1"."starts" < CAST($1 AS TIMESTAMPTZ)) AND (NOT ("t1"."salary" BETWEEN CAST($2 AS NUMERIC) AND CAST($3 AS NUMERIC)))) LIMIT 101`,
-		mariadb: "SELECT `t1`.`active` FROM `employees` `t1` " +
-			"WHERE ((`t1`.`starts` < CAST(? AS DATETIME(6))) AND (NOT (`t1`.`salary` BETWEEN CAST(? AS DECIMAL(65, 30)) AND CAST(? AS DECIMAL(65, 30))))) LIMIT 101",
 		columns: []Kind{KindNumber},
 		limit:   101,
 	}}
@@ -125,11 +112,9 @@ func TestTranslate(t *testing.T) {
 		for name, d := range dialects {
 			q, err := translate(t, d, c.query, c.args...)
 			require.NoError(t, err, "%s: %s", name, c.query)
-			want := c.postgres
-			if name == "mariadb" {
-				want = c.mariadb
+			if name == "postgres" {
+				require.Equal(t, c.postgres, q.SQL, "%s: %s", name, c.query)
 			}
-			require.Equal(t, want, q.SQL, "%s: %s", name, c.query)
 			require.Equal(t, c.columns, q.Columns, c.query)
 			require.Equal(t, c.limit, q.Limit, c.query)
 			if c.bound != nil {
@@ -232,13 +217,12 @@ func TestTranslateInjection(t *testing.T) {
 }
 
 // LIKE matches % and _ as FileMaker does; its pattern escapes nothing else.
+// SQLite matches with GLOB instead (globPattern).
 func TestTranslateLike(t *testing.T) {
-	for name, d := range dialects {
-		q, err := translate(t, d, `SELECT ID FROM Departments WHERE Name LIKE ?`, Value{Kind: KindText, Text: `50!\%`})
-		require.NoError(t, err, name)
-		require.Contains(t, q.SQL, "ESCAPE '!'", name)
-		require.Equal(t, []any{`50!!\%`}, q.Args, name)
-	}
+	q, err := translate(t, postgres.New(), `SELECT ID FROM Departments WHERE Name LIKE ?`, Value{Kind: KindText, Text: `50!\%`})
+	require.NoError(t, err)
+	require.Contains(t, q.SQL, "ESCAPE '!'")
+	require.Equal(t, []any{`50!!\%`}, q.Args)
 }
 
 // A ? is a value of the kind it was given as; a constant compared with a
@@ -354,10 +338,10 @@ func TestArgument(t *testing.T) {
 	}
 }
 
-// MariaDB reads its ? in the order the statement has them, whatever order
+// SQLite reads its ? in the order the statement has them, whatever order
 // its clauses were translated in.
 func TestTranslateBindsInStatementOrder(t *testing.T) {
-	q, err := translate(t, mariadb.New(), `SELECT ?, d.Name FROM Employees e JOIN Departments d ON d.Name = ? WHERE e.Salary > ?`,
+	q, err := translate(t, sqlite.New(), `SELECT ?, d.Name FROM Employees e JOIN Departments d ON d.Name = ? WHERE e.Salary > ?`,
 		Value{Kind: KindText, Text: "first"}, Value{Kind: KindText, Text: "second"}, Value{Kind: KindNumber, Text: "3"})
 	require.NoError(t, err)
 	require.Equal(t, []any{"first", "second", "3"}, q.Args)

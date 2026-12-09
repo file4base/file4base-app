@@ -1,5 +1,5 @@
 -- File4Base System Catalog Migration 003: repeating fields
--- (PostgreSQL & MariaDB compatible)
+-- (PostgreSQL)
 --
 -- A field holds up to max_repetitions values, as a FileMaker repeating
 -- field does (1 to 32000; 1 is a field that does not repeat). Repetition 1

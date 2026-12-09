@@ -65,9 +65,6 @@ type SavedFindInput struct {
 }
 
 func (s *Service) savedFindPlaceholder(n int) string {
-	if s.driver.Dialect().Engine() == dbal.EngineMariaDB {
-		return "?"
-	}
 	return fmt.Sprintf("$%d", n)
 }
 

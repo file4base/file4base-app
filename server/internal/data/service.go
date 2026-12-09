@@ -832,8 +832,7 @@ func criterionClause(
 
 // numericEqualityClause compares a Number field with a number by value, as
 // FileMaker does: 12 finds 12 and 12.0. Compared as text, the stored value's
-// spelling decided the match, and on MariaDB, whose DECIMAL(65, 10) column
-// reads back as 12.0000000000, an equality find on a number never matched.
+// spelling decided the match.
 func numericEqualityClause(
 	dialect dbal.Dialect, colIdent string, fieldType dbal.AgnosticFieldType,
 	crit FindCriterion, place func() string, values *[]interface{},
@@ -990,8 +989,8 @@ func buildBoundFindClauses(
 	}
 
 	// The included requests are written before the omitted ones, whatever
-	// their order, and their values are taken in that order: a placeholder
-	// that is not numbered (MariaDB) takes the next value.
+	// their order, and their values are taken in that order, the order their
+	// placeholders are numbered in.
 	for _, omit := range []bool{false, true} {
 		for _, req := range requests {
 			if req.Omit != omit || len(req.Criteria) == 0 {

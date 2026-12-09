@@ -12,7 +12,6 @@ import (
 	"github.com/file4base/file4base-app/server/internal/schema"
 	"github.com/file4base/file4base-app/server/internal/sourcetext"
 	"github.com/file4base/file4base-app/server/internal/testdb"
-	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
 
@@ -72,22 +71,6 @@ func TestNumbersPastADoubleStayExact(t *testing.T) {
 		}
 		return fmt.Sprint(rows[0][field])
 	}
-	// The number as written: MariaDB's DECIMAL(65,10) keeps the number,
-	// not the scale it was written with (9007199254740993.0 reads back
-	// 9007199254740993).
-	sameNumber := func(want, got, msg string) {
-		t.Helper()
-		if testdb.Engine() != dbal.EngineMariaDB {
-			require.Equal(t, want, got, msg)
-			return
-		}
-		w, err := decimal.NewFromString(want)
-		require.NoError(t, err)
-		g, err := decimal.NewFromString(got)
-		require.NoError(t, err, msg)
-		require.True(t, w.Equal(g), "%s: want %s, got %s", msg, want, got)
-	}
-
 	const big = "123456789012345678901234567890"
 	row, err := dataSvc.InsertRow(ctx, name, map[string]interface{}{"balance": big})
 	require.NoError(t, err)
@@ -125,7 +108,7 @@ func TestNumbersPastADoubleStayExact(t *testing.T) {
 	} {
 		_, err = dataSvc.UpdateRow(ctx, name, id, map[string]interface{}{"balance": written})
 		require.NoError(t, err)
-		sameNumber(want, shown(id, "balance"), written)
+		require.Equal(t, want, shown(id, "balance"), written)
 	}
 
 	// Written with an exponent: SQLite keeps 9007199254740992.
@@ -137,7 +120,7 @@ func TestNumbersPastADoubleStayExact(t *testing.T) {
 	// A whole double SQLite keeps as the integer 1000000000000000128.
 	_, err = dataSvc.UpdateRow(ctx, name, id, map[string]interface{}{"balance": "1000000000000000100.0"})
 	require.NoError(t, err)
-	sameNumber("1000000000000000100.0", shown(id, "balance"), "a whole number written with a decimal")
+	require.Equal(t, "1000000000000000100.0", shown(id, "balance"), "a whole number written with a decimal")
 	require.Equal(t, "1000000000000000101", shown(id, "plus_one"))
 
 	// Duplicate Record copies the number, not the double.

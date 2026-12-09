@@ -156,7 +156,7 @@
           "Schemas & DDL"
         ],
         "summary": "Create Table",
-        "description": "Creates a new physical table in PostgreSQL/MariaDB and registers it in `sys_tables` with an automatic primary key.",
+        "description": "Creates a new physical table in the solution database and registers it in `sys_tables` with an automatic primary key.",
         "requestBody": {
           "required": true,
           "content": {

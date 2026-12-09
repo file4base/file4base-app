@@ -594,8 +594,6 @@ func (h *SolutionHandler) ExportSolution(w http.ResponseWriter, r *http.Request)
 
 	port := 5432
 	switch h.dbMgr.Engine() {
-	case dbal.EngineMariaDB:
-		port = 3306
 	case dbal.EngineSQLite:
 		port = 0 // a file, reached through the API only
 	}

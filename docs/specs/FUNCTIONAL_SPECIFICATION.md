@@ -8,7 +8,7 @@ This specification maps functional database, layout, calculation, and scripting 
 
 | Domain | Reference Feature (FileMaker Pro 14) | File4Base Technical Implementation | Target Layer |
 |---|---|---|---|
-| **Data Storage & Schema** | Tables, Fields, Types, Auto-Enter, Validation, Summary fields | Dynamic Metadata (`sys_tables`, `sys_columns`, `sys_table_occurrences`, `sys_value_lists`), DBAL (`internal/dbal`), dynamic SQL migrations | Go + PostgreSQL / MariaDB |
+| **Data Storage & Schema** | Tables, Fields, Types, Auto-Enter, Validation, Summary fields | Dynamic Metadata (`sys_tables`, `sys_columns`, `sys_table_occurrences`, `sys_value_lists`), DBAL (`internal/dbal`), dynamic SQL migrations | Go + SQLite / PostgreSQL |
 | **Relational Model** | Relationships Graph, Match Fields, Comparative operators, Cascading delete, Related creation, Lookups | Relationship Catalog (`sys_relationships`), DBAL JOIN builder, Lookup Triggers, Flutter GraphView UI (`custom_painter`) | Go + Flutter |
 | **Operational Modes** | 4 Modes: Browse (`Cmd+B`), Find (`Cmd+F`), Layout (`Cmd+L`), Preview (`Cmd+U`) | Mode State Machine (Riverpod), dynamic toolbar rendering, canvas mode switching, custom menu sets (`sys_menu_sets`) | Flutter Client |
 | **Data Views** | Form View, List View, Table View | Dynamic Grid/Table Widget, Paginated/Virtual ListView, Form Canvas with data binding | Flutter Client |

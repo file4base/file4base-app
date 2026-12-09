@@ -133,15 +133,12 @@ func TestRoundingOf(t *testing.T) {
 			t.Errorf("RoundingOf(%q, %v) = %v, want %v", c.text, c.held, got, c.want)
 		}
 	}
-	// MariaDB's DECIMAL(65,10) keeps 10 decimals; PostgreSQL's column is
-	// exact.
+	// PostgreSQL's column is exact.
 	for _, c := range []struct {
 		engine     EngineType
 		text, held string
 		want       bool
 	}{
-		{EngineMariaDB, "0.123456789012345", "0.1234567890", true},
-		{EngineMariaDB, "123456789012345678901234567890", "123456789012345680000000000000", false},
 		{EnginePostgres, "1.20000000001", "1.2000000000", false},
 		{EnginePostgres, "123456789012345678901234567890", "123456789012345680000000000000", false},
 	} {

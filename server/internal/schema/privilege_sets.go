@@ -42,10 +42,6 @@ const (
 func privilegeSetDDL(ts string, engine dbal.EngineType) []string {
 	userSetColumn := `ALTER TABLE sys_users ADD COLUMN IF NOT EXISTS privilege_set_id VARCHAR(36)
 		CONSTRAINT fk_sys_users_privilege_set REFERENCES sys_privilege_sets(id) ON DELETE RESTRICT;`
-	if engine == dbal.EngineMariaDB {
-		userSetColumn = `ALTER TABLE sys_users ADD COLUMN IF NOT EXISTS privilege_set_id VARCHAR(36),
-		ADD CONSTRAINT fk_sys_users_privilege_set FOREIGN KEY IF NOT EXISTS (privilege_set_id) REFERENCES sys_privilege_sets(id) ON DELETE RESTRICT;`
-	}
 	return []string{
 		`CREATE TABLE IF NOT EXISTS sys_privilege_sets (
 			id VARCHAR(36) PRIMARY KEY,

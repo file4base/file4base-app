@@ -98,7 +98,7 @@ class _ManageDatabaseDialogState extends ConsumerState<ManageDatabaseDialog>
     if (targets.isEmpty) return;
 
     // Filter out active or protected databases
-    final toDelete = targets.where((db) => db != _activeDatabase && db != 'postgres' && db != 'mysql').toList();
+    final toDelete = targets.where((db) => db != _activeDatabase && db != 'postgres').toList();
     if (toDelete.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -1954,7 +1954,7 @@ class _ManageDatabaseDialogState extends ConsumerState<ManageDatabaseDialog>
                     final dbName = filtered[index - 1];
                     final isChecked = _selectedDatabaseNames.contains(dbName);
                     final isActive = (dbName == _activeDatabase);
-                    final isProtected = dbName == 'postgres' || dbName == 'mysql';
+                    final isProtected = dbName == 'postgres';
 
                     return InkWell(
                       onTap: () {

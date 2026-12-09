@@ -3,13 +3,13 @@
 > **Capability Parity & Verification Reference:** For the complete domain-by-domain breakdown of UI availability, backend/runtime execution, supported calculation functions, script steps, triggers, and explicit non-goals, see [`CAPABILITY_PARITY_MATRIX.md`](CAPABILITY_PARITY_MATRIX.md) ([#27](https://github.com/file4base/file4base-app/issues/27)).
 
 ## Phase 1: Environment, DBAL Scaffolding & Foundation
-- [x] Create root `docker-compose.yml` (PostgreSQL 16) and `docker-compose.mariadb.yml` (MariaDB 11); the Go test suite runs against both engines in CI.
+- [x] Create root `docker-compose.yml`, selecting the engine with `DB_ENGINE` (SQLite by default, or PostgreSQL 16); the Go test suite runs against both engines in CI.
 - [x] Initialize Go server module (`server/go.mod`) with clean package structure.
 - [x] Implement DBAL interface (`internal/dbal`):
   - [x] Agnostic types (`TEXT`, `NUMBER`, `DATE`, `TIMESTAMP`, `BOOLEAN`, `CONTAINER`, `CALCULATION`, `SUMMARY`).
   - [x] Dialect interface for DDL and DML generation.
   - [x] PostgreSQL dialect implementation (`internal/dbal/postgres`).
-  - [x] MariaDB dialect implementation (`internal/dbal/mariadb`).
+  - [x] SQLite dialect implementation (`internal/dbal/sqlite`).
   - [x] Driver factory switching via `DB_ENGINE` configuration.
 - [x] Initialize Flutter desktop project skeleton in `client/` (macOS/Linux/Windows).
 
@@ -97,13 +97,13 @@
 - [x] Copy and paste structure between solutions ([#54](https://github.com/file4base/file4base-app/issues/54), [copy_paste_structure.md](copy_paste_structure.md)).
 - [x] Assisted FileMaker migration path: `.fmp12` detection with clear guidance, plus FileMaker DDR / Save as XML and `FMPXMLRESULT` conversion with dry-run preflight report and trigger quarantine ([#26](https://github.com/file4base/file4base-app/issues/26), [filemaker_migration.md](filemaker_migration.md)).
 - [ ] FileMaker Data API at `/fmi/data`, answering as FileMaker Server does ([#208](https://github.com/file4base/file4base-app/issues/208), conformance suite in `server/testdata/dataapi`). Done: the conformance suite (P0); routing, envelope, error catalogue, sessions, `productInfo` and `databases` (P1); record identity: FileMaker's record IDs and modification counts, kept by migrations and restores, `Get ( RecordID )`, `Get ( RecordModificationCount )` and writes conditioned on the modification count (P2); metadata: the layout and script menus with their folders and separators, a layout's fields, portals and `valueLists` (`layouts/{layout}`, and `layouts/{layout}/metadata` as the first version answered), from a layout contract the migration keeps faithful (P3); privilege-set `fmrest`, layout access and field-level `<No Access>` masking ([#213](https://github.com/file4base/file4base-app/issues/213), [#233](https://github.com/file4base/file4base-app/issues/233)); record reads (`GET .../records` and `.../records/{recordId}`), portals (`portalData`/`portalDataInfo`), FileMaker UCA sorting, summary fields, calculated layout fields (`skip_if_empty`), and signed `/Streaming/MainDB/...` container streaming (P4). Next: finds, writes, scripts, container uploads.
-- [x] Server Tools administration console (`Server Tools` menu): containers & services health/logs/restart, on-demand backups, domain & ACME/custom PEM TLS certificates, live 60-minute API telemetry charts (RPM & latency), connected client sessions, security audit logs, database maintenance (`VACUUM ANALYZE` / `ANALYZE`, `ANALYZE TABLE` on MariaDB), and SMTP/Webhook alerts ([server_tools_and_mfa.md](server_tools_and_mfa.md)).
+- [x] Server Tools administration console (`Server Tools` menu): containers & services health/logs/restart, on-demand backups, domain & ACME/custom PEM TLS certificates, live 60-minute API telemetry charts (RPM & latency), connected client sessions, security audit logs, database maintenance (`VACUUM ANALYZE` / `ANALYZE`), and SMTP/Webhook alerts ([server_tools_and_mfa.md](server_tools_and_mfa.md)).
 - [x] Server schedules, as FileMaker Server's Schedules (`#188`, `#204`): backups of some or all solutions with per-schedule retention, and maintenance, run by the server, kept in the control store across restarts, with their next and last runs (status, duration, size, error), run now, and missed occurrences skipped rather than caught up.
-- [ ] Native engine dumps (`pg_dump` / `mariadb-dump`) and off-site backup destinations (`#188`).
+- [ ] Native engine dumps (`pg_dump`) and off-site backup destinations (`#188`).
 
 ## Phase 6: Real-Time Sync & Multi-User Collaboration
 - [ ] Set up WebSocket hub in Go server.
-- [ ] Implement DB event notifications (PostgreSQL `LISTEN/NOTIFY` with fallback to Go pub/sub for MariaDB).
+- [ ] Implement DB event notifications (PostgreSQL `LISTEN/NOTIFY` with fallback to Go pub/sub for SQLite).
 - [ ] Connect Flutter client to WebSockets to refresh layouts and records in real-time.
 
 ## Phase 7: Calculation Engine & Script Workspace

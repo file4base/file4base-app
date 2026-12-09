@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/extsource"
 	"github.com/google/uuid"
 )
@@ -97,9 +96,6 @@ type DataSourceInput struct {
 }
 
 func (s *Service) dataSourcePlaceholder(n int) string {
-	if s.driver.Dialect().Engine() == dbal.EngineMariaDB {
-		return "?"
-	}
 	return fmt.Sprintf("$%d", n)
 }
 

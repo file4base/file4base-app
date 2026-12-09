@@ -52,8 +52,7 @@ type UnstoredFindLimits struct {
 	Records int
 	// Duration is the longest computing them may take.
 	Duration time.Duration
-	// Bytes is the most bytes of computed values bound to one statement. On
-	// MariaDB, it stays below the server's max_allowed_packet.
+	// Bytes is the most bytes of computed values bound to one statement.
 	Bytes int
 }
 
@@ -326,10 +325,7 @@ func (c *unstoredCompute) names() string {
 // computes the calculations for each page, its related records read
 // together. What a page computed is kept as its values only.
 func (c *unstoredCompute) compute(ctx context.Context, calculations []calculation) error {
-	maxBytes, err := c.maxBytes(ctx)
-	if err != nil {
-		return err
-	}
+	maxBytes := c.limits.Bytes
 	dialect := c.s.driver.Dialect()
 	quoted := dialect.QuoteIdentifier(c.table)
 	seqColumn := quoted + "." + dialect.QuoteIdentifier(c.seq)
@@ -436,21 +432,6 @@ func (c *unstoredCompute) tooLong() error {
 		c.total, c.table, c.done, c.limits.Duration))
 }
 
-// maxBytes is the most bytes of values one statement binds: the limit, and
-// on MariaDB, below what one packet to the server may hold.
-func (c *unstoredCompute) maxBytes(ctx context.Context) (int, error) {
-	limit := c.limits.Bytes
-	if c.s.driver.Dialect().Engine() != dbal.EngineMariaDB {
-		return limit, nil
-	}
-	var packet int64
-	if err := c.s.driver.DB().QueryRowContext(ctx, "SELECT @@max_allowed_packet").Scan(&packet); err != nil {
-		return 0, fmt.Errorf("failed reading max_allowed_packet: %w", err)
-	}
-	// The statement and the other values take the rest of the packet.
-	return int(min(int64(limit), packet-packet/8)), nil
-}
-
 // pageFields are the fields a page of candidates is read with: every field,
 // but a container that no calculation computed reads, whose data would only
 // take room.
@@ -531,9 +512,6 @@ func boundValue(v interface{}, kind dbal.AgnosticFieldType, engine dbal.EngineTy
 			}
 			at = parsed
 		}
-		if engine == dbal.EngineMariaDB {
-			return dbal.TemporalValue(engine, kind, at)
-		}
 		if engine == dbal.EngineSQLite {
 			// As the driver writes a timestamp, and so binds the bounds of a
 			// criterion (_time_format=sqlite): SQLite compares them as text.
@@ -543,13 +521,8 @@ func boundValue(v interface{}, kind dbal.AgnosticFieldType, engine dbal.EngineTy
 	case dbal.FieldTypeBoolean:
 		b := dbal.NormalizeBool(v)
 		on, ok := b.(bool)
-		switch {
-		case !ok:
+		if !ok {
 			return nil
-		case engine == dbal.EngineMariaDB && on:
-			return 1
-		case engine == dbal.EngineMariaDB:
-			return 0
 		}
 		return on
 	}
@@ -569,30 +542,7 @@ func (c *unstoredCompute) binding() *unstoredBinding {
 		names = append(names, name)
 		b.columns[field] = table + "." + name
 	}
-	if dialect.Engine() == dbal.EngineMariaDB {
-		// JSON_TABLE does not unescape the text it reads before MariaDB
-		// 11.4, so a quote, a backslash or a line break would read as its
-		// escape: text is read with JSON_VALUE, which does on every
-		// version, from the row as JSON (f4b$row).
-		row := quote("f4b$row")
-		columns := make([]string, 0, len(names)+1)
-		reads := make([]string, len(names))
-		for i, name := range names {
-			kind := c.mariaType(i)
-			if kind == "" {
-				// The character set user tables are created with, so the
-				// text compares and groups under the same collation as a
-				// stored field's.
-				reads[i] = fmt.Sprintf("CONVERT(JSON_VALUE(%s, '$[%d]') USING utf8mb4) AS %s", row, i, name)
-				continue
-			}
-			columns = append(columns, fmt.Sprintf("%s %s PATH '$[%d]'", name, kind, i))
-			reads[i] = name
-		}
-		columns = append(columns, row+" JSON PATH '$'")
-		b.cte = fmt.Sprintf("%s AS (SELECT %s FROM JSON_TABLE(%s, '$[*]' COLUMNS (%s)) AS f4b_e)",
-			table, strings.Join(reads, ", "), dialect.Placeholder(1), strings.Join(columns, ", "))
-	} else if dialect.Engine() == dbal.EngineSQLite {
+	if dialect.Engine() == dbal.EngineSQLite {
 		reads := make([]string, len(names))
 		for i := range names {
 			reads[i] = c.sqliteRead(i)
@@ -659,18 +609,6 @@ func (c *unstoredCompute) sqliteRead(i int) string {
 		return "CAST(" + text + " AS INTEGER)"
 	}
 	return text
-}
-
-// mariaType is the JSON_TABLE type of the i-th value of a row on MariaDB,
-// empty for text, which JSON_TABLE would not unescape.
-func (c *unstoredCompute) mariaType(i int) string {
-	switch kind := c.kindOf(i); kind {
-	case "SEQUENCE":
-		return "BIGINT"
-	case dbal.FieldTypeNumber, dbal.FieldTypeDate, dbal.FieldTypeTimestamp, dbal.FieldTypeBoolean:
-		return c.s.driver.Dialect().MapType(kind)
-	}
-	return ""
 }
 
 // forgetRecords drops what was computed and read for the records of one

@@ -3,6 +3,7 @@ package api_test
 import (
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -190,12 +191,15 @@ func TestDataAPIConformance_ExpectedFailuresRatchet(t *testing.T) {
 	assert.False(t, ok, "a harness error is never expected")
 	assert.Contains(t, problems, "harness: broken")
 
-	// An entry for one engine wins over one for every engine.
-	x, problems := parseDataAPIExpected([]byte("self/replay@vLatest login status\nself/replay@vLatest validate body mariadb\nmigration@mariadb #146\n"))
+	// An entry for one engine wins over one for every engine. A migration
+	// entry names a known migration failure.
+	dataAPIKnownMigrationFailures["#0"] = regexp.MustCompile(`\Aself`)
+	t.Cleanup(func() { delete(dataAPIKnownMigrationFailures, "#0") })
+	x, problems := parseDataAPIExpected([]byte("self/replay@vLatest login status\nself/replay@vLatest validate body postgres\nmigration@postgres #0\n"))
 	require.Empty(t, problems)
-	assert.Equal(t, "status", x.lookup("self/replay@vLatest", "postgres").kind)
-	assert.Equal(t, "body", x.lookup("self/replay@vLatest", "mariadb").kind)
-	_, problems = parseDataAPIExpected([]byte("migration@mariadb #999\nmigration@sqlite #146\nx y nonsense\nx y\n"))
+	assert.Equal(t, "status", x.lookup("self/replay@vLatest", "sqlite").kind)
+	assert.Equal(t, "body", x.lookup("self/replay@vLatest", "postgres").kind)
+	_, problems = parseDataAPIExpected([]byte("migration@oracle #999\nmigration@sqlite #0\nx y nonsense\nx y\n"))
 	assert.Len(t, problems, 4)
 }
 

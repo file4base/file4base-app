@@ -1,4 +1,4 @@
--- File4Base System Catalog Migration 008 (PostgreSQL & MariaDB)
+-- File4Base System Catalog Migration 008 (PostgreSQL)
 --
 -- The second field of a value list taken from a field of another solution's
 -- table (#107). Such a list names its field, since the field has no id in

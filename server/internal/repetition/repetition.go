@@ -6,8 +6,8 @@
 // sorted and searched like any other column, and a client that knows nothing
 // of repetitions reads and writes it unchanged. Repetitions 2 to N are kept
 // together in a companion column (Column) holding a JSON array, element 0
-// being repetition 2. The array is text on every engine, so PostgreSQL and
-// MariaDB store it the same way, and it is only ever read and written whole.
+// being repetition 2. The array is text on every engine, so SQLite and
+// PostgreSQL store it the same way, and it is only ever read and written whole.
 //
 // A record exchanges repetition n of a field under the key "field[n]" (Key),
 // which is also how a formula names it. Repetition 1 is the field's own key.

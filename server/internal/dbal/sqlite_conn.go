@@ -125,10 +125,10 @@ func sqliteDSN(path string) string {
 	q.Add("_pragma", fmt.Sprintf("threads(%d)", sqliteSortThreads))
 	q.Set("_txlock", "immediate")
 	// A double-quoted name that is not a column is an error, as on
-	// PostgreSQL and MariaDB, not a text value: a query on a column a table
+	// PostgreSQL, not a text value: a query on a column a table
 	// lacks must fail, which the record identity checks rely on.
 	q.Set("_dqs", "0")
-	// LIKE is case-sensitive, as on PostgreSQL and MariaDB: SQLite's default
+	// LIKE is case-sensitive, as on PostgreSQL: SQLite's default
 	// folds ASCII case, so 'Lovelace' LIKE 'l%' would be true. Folding is
 	// asked for with LOWER, which is not affected.
 	q.Add("_pragma", "case_sensitive_like(1)")
@@ -428,7 +428,7 @@ func (c *sqliteConnector) Driver() driver.Driver { return sqliteDriver }
 
 // sqliteConn is a connection that watches its transaction. SQLite rolls a
 // transaction back by itself on some errors (SQLITE_FULL, IOERR, NOMEM,
-// INTERRUPT, some BUSY), where PostgreSQL and MariaDB keep it open; a
+// INTERRUPT, some BUSY), where PostgreSQL keeps it open; a
 // statement run afterwards would then commit on its own. After any error
 // inside a transaction, the connection asks SQLite whether the transaction
 // is still open, and when it is not, refuses every later statement and the
@@ -747,8 +747,8 @@ const sqliteIdent = `("(?:[^"]|"")+"|[\w$]+)`
 //
 //   - ADD COLUMN IF NOT EXISTS and DROP COLUMN IF EXISTS do nothing when
 //     there is nothing to do;
-//   - DROP COLUMN drops the indexes of the column first, as PostgreSQL and
-//     MariaDB do (SQLite refuses to drop an indexed column);
+//   - DROP COLUMN drops the indexes of the column first, as PostgreSQL
+//     does (SQLite refuses to drop an indexed column);
 //   - ALTER COLUMN ... TYPE copies the column into a new one of the new
 //     type (see alterSQLiteColumnType).
 //

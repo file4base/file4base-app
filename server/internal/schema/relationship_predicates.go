@@ -213,7 +213,7 @@ func (s *Service) columnTable(ctx context.Context, columnID string) (name, table
 
 // ensureRelationshipPredicates creates the criteria table, and the field-name
 // columns of sys_relationships, in a database created before they existed. It
-// runs outside any transaction: MariaDB commits one on DDL.
+// runs outside any transaction.
 func (s *Service) ensureRelationshipPredicates(ctx context.Context) error {
 	for _, q := range append([]string{relationshipPredicatesSQL(s.driver.Dialect().TimestampColumn())}, relationshipColumnNamesSQL...) {
 		if _, err := s.driver.DB().ExecContext(ctx, q); err != nil {

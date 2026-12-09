@@ -1,7 +1,7 @@
 # SQLite engine for solution databases
 
 SQLite is the default engine a File4Base server keeps its solution databases
-in (#296); PostgreSQL and MariaDB are the alternatives. It needs no database server:
+in (#296); PostgreSQL is the alternative. It needs no database server:
 each solution database is one file. Every feature the server offers on
 PostgreSQL works on SQLite, with the exceptions listed under
 [Blocked](#blocked) and [Test exceptions](#test-exceptions).
@@ -25,7 +25,7 @@ and import it into the other server.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `DB_ENGINE` | `sqlite` | `sqlite` keeps the solution databases in files; `postgres` or `mariadb` uses that server. |
+| `DB_ENGINE` | `sqlite` | `sqlite` keeps the solution databases in files; `postgres` uses a PostgreSQL server. |
 | `DATABASE_URL` | `./data/solutions` | With SQLite, the data directory: one `<database>.sqlite` file per solution database. It is created `0700` if missing. |
 | `SQLITE_WRITER_WAIT` | `60s` | How long a write waits for its turn behind the server's other writers (a schema change, an import) before it fails, unless its request ends first (a Go duration). |
 | `SQLITE_BUSY_TIMEOUT` | `5s` | SQLite's `busy_timeout`: how long a write waits for SQLite's lock held by another process (a CLI restore). |
@@ -35,8 +35,15 @@ The Compose stack runs on SQLite unless `.env` sets another `DB_ENGINE`: the
 API alone, the solutions on its named volume. An install upgraded from a
 release where PostgreSQL was the default must set `DB_ENGINE=postgres`: when
 `DB_ENGINE` is not set but `DATABASE_URL` is a server DSN, or `.env` holds a
-PostgreSQL or MariaDB password, the server refuses to start rather than open
+PostgreSQL password, the server refuses to start rather than open
 an empty SQLite server instead of the install's own.
+
+MariaDB is no longer supported as the File4Base database since the release
+after 0.24.0 (#296): a server given a MariaDB `DATABASE_URL` or
+`DB_ENGINE=mariadb` refuses to start, and a MariaDB install exports each
+solution as a solution bundle (`.f4p`) and its records as a data bundle
+(`.f4data`) on 0.24.x, then imports both into a SQLite or PostgreSQL server
+(upgrade notes in [CHANGELOG.md](../../CHANGELOG.md)).
 
 The default engine is one constant, `dbal.DefaultEngine`: changing it changes
 the server's default, the test suite's default (`F4B_TEST_ENGINE`) and the
@@ -95,10 +102,10 @@ statement.
 | `journal_size_limit` | 64 MB | connection | A checkpoint shrinks the WAL back after a large import. |
 | `page_size` | 16 KiB | persistent | Set when the database is created. A full scan of long records reads 2.5 times faster than with SQLite's 4 KiB; a save costs no measurable time more. |
 | `threads` | 2 | connection | Helper threads for a large sort (a report's groups): 30% less for a report by a field of 1M records; more threads gain nothing. |
-| `foreign_keys` | on | connection | As on the other engines. |
-| `case_sensitive_like` | on (`PRAGMA case_sensitive_like = 1`) | connection | `LIKE` is case-sensitive, as on PostgreSQL and MariaDB: SQLite's default folds ASCII case, so `'Lovelace' LIKE 'l%'` would be true. Folding is asked for with `LOWER`, which this does not affect. |
+| `foreign_keys` | on | connection | As on PostgreSQL. |
+| `case_sensitive_like` | on (`PRAGMA case_sensitive_like = 1`) | connection | `LIKE` is case-sensitive, as on PostgreSQL: SQLite's default folds ASCII case, so `'Lovelace' LIKE 'l%'` would be true. Folding is asked for with `LOWER`, which this does not affect. |
 | `LIKE` in a solution's formulas | written as `GLOB` | translation (`fmsql`) | Case-sensitive on every build, without the pragma. `%` and `_` become `*` and `?`; a `*`, `?` or `[` in the pattern matches itself. When a database opens, the build's `GLOB` and `lower` are checked (`checkSQLiteGlob`), and a build that gets them wrong is refused. |
-| `_dqs` | `0`: double quotes name identifiers only | connection | A double-quoted name that is not a column is an error, as on the other engines, not a text value. A query on a column a table lacks must fail: the record identity checks rely on it. |
+| `_dqs` | `0`: double quotes name identifiers only | connection | A double-quoted name that is not a column is an error, as on PostgreSQL, not a text value. A query on a column a table lacks must fail: the record identity checks rely on it. |
 | other pragmas | SQLite defaults | | `cache_size`, `temp_store`, `wal_autocheckpoint` (1000 pages): no gain measured (a larger cache or `temp_store=MEMORY` slowed a report's sort). `mmap_size` is capped at 2 GB by the driver, too small for the large solutions it would help. |
 
 The data directory must be on a **local filesystem**. A Docker **named volume**
@@ -140,7 +147,7 @@ itself does not.
 ### A transaction SQLite ended
 
 SQLite rolls a transaction back by itself on some errors (`SQLITE_FULL`,
-`IOERR`, `NOMEM`, `INTERRUPT`, some `BUSY`), where PostgreSQL and MariaDB keep
+`IOERR`, `NOMEM`, `INTERRUPT`, some `BUSY`), where PostgreSQL keeps
 it open; a statement run afterwards would then commit on its own. After any
 error inside a transaction the connection asks SQLite whether the transaction
 is still open; when it is not, every later statement and the commit fail with
@@ -194,8 +201,8 @@ docker exec file4base-api /app/server sqlite-backup  <database> /app/data/backup
 docker exec file4base-api /app/server sqlite-restore /app/data/backups/<file> <new database>
 ```
 
-The server tools' snapshots (`.f4b.json`) work on SQLite as on the other
-engines.
+The server tools' snapshots (`.f4b.json`) work on SQLite as on
+PostgreSQL.
 
 A long backup holds a read transaction, during which a checkpoint cannot
 reset the WAL: it grows with the writes made meanwhile and shrinks back
@@ -203,12 +210,12 @@ reset the WAL: it grows with the writes made meanwhile and shrinks back
 
 ## Text
 
-| | PostgreSQL 16 (`postgres:16-alpine`) | SQLite | MariaDB 11 |
-| --- | --- | --- | --- |
-| Find `LIKE`, `=` | Unicode lower case on both sides: case-insensitive, accent-sensitive | the same: `lower()` is replaced by Go's Unicode mapping, `LIKE ... ESCAPE '\'` | `utf8mb4_general_ci`: case- **and accent-insensitive** |
-| Sort | the database collation; on Alpine (musl) that is **code point order** (`Zoe` before `ab`, `É` after `z`) | `COLLATE F4B` = `calc.CompareText`: the order of a sort in a calculation and of unstored fields, ignoring case first, lower case first on a tie | `utf8mb4_general_ci` |
-| Group by (reports) | exact text | exact text (`BINARY`) | case- and accent-insensitive groups (`Paris` and `PARIS` are one group) |
-| Unique, equality, indexes | exact text | exact text (`BINARY`) | case-insensitive |
+| | PostgreSQL 16 (`postgres:16-alpine`) | SQLite |
+| --- | --- | --- |
+| Find `LIKE`, `=` | Unicode lower case on both sides: case-insensitive, accent-sensitive | the same: `lower()` is replaced by Go's Unicode mapping, `LIKE ... ESCAPE '\'` |
+| Sort | the database collation; on Alpine (musl) that is **code point order** (`Zoe` before `ab`, `É` after `z`) | `COLLATE F4B` = `calc.CompareText`: the order of a sort in a calculation and of unstored fields, ignoring case first, lower case first on a tie |
+| Group by (reports) | exact text | exact text (`BINARY`) |
+| Unique, equality, indexes | exact text | exact text (`BINARY`) |
 
 The F4B collation applies to `ORDER BY` of text fields only: equality, `GROUP
 BY` and indexes stay `BINARY`, as on PostgreSQL. A sort index (below) gives
@@ -292,8 +299,7 @@ between them (unverified against FileMaker in this work).
   `date(x) IS x`; a timestamp in the stored UTC form; 0/1), so a value
   PostgreSQL refuses is refused here too.
 - A Boolean is 0/1; finds compare it as `true`/`false`, as PostgreSQL casts
-  it. (MariaDB's `TINYINT` reads `1`: `==true` does not find it there, a
-  pre-existing MariaDB difference.) Imports match a Boolean by value on every
+  it. Imports match a Boolean by value on every
   engine.
 - A field type change is rewritten as a copy into a new column (SQLite has no
   `ALTER COLUMN ... TYPE`), in a savepoint. Text becomes a number when it is
@@ -304,13 +310,13 @@ between them (unverified against FileMaker in this work).
   column is refused rather than emptied.
 - `STDDEV_SAMP` scales the numbers by the largest magnitude, so neither
   `1e200` nor `1e-200` overflows or vanishes.
-- `VARCHAR(n)` lengths are not enforced (as on MariaDB in non-strict mode).
+- `VARCHAR(n)` lengths are not enforced.
 - Dates are `YYYY-MM-DD` text, timestamps `YYYY-MM-DD HH:MM:SS[.f…]+00:00`
   text in UTC (the check allows nothing else): their text sorts in time
   order. A date compared with a timestamp field in a relationship is
   midnight of its day, as PostgreSQL promotes it. A timestamp bound against
   a date field is its day, as PostgreSQL binds a parameter in the column's
-  type (MariaDB compares it as a `DATETIME` instead).
+  type.
 - An empty container is read as an empty value, not `NULL`.
 
 ## Inventory
@@ -322,9 +328,9 @@ references in 37 files, plus the SQL text they guard) was read and classified.
 
 | Construct | Where | Note |
 | --- | --- | --- |
-| `$N` placeholders | ~110 `EngineMariaDB` branches across schema, data, api, extsource | SQLite takes the PostgreSQL form. |
+| `$N` placeholders | ~110 engine branches across schema, data, api, extsource | SQLite takes the PostgreSQL form. |
 | Double-quoted identifiers, `LIMIT/OFFSET`, `COALESCE`, `NULLIF`, `CASE`, CTEs | everywhere | |
-| `TRUE`/`FALSE`, `RETURNING`, `ON CONFLICT ... DO NOTHING/UPDATE` | schema services | SQLite 3.35+. `ON CONFLICT (id) DO NOTHING` now runs on every engine but MariaDB. |
+| `TRUE`/`FALSE`, `RETURNING`, `ON CONFLICT ... DO NOTHING/UPDATE` | schema services | SQLite 3.35+. `ON CONFLICT (id) DO NOTHING` now runs on every engine. |
 | `CREATE [UNIQUE] INDEX [IF NOT EXISTS]`, `DROP INDEX IF EXISTS`, `RENAME COLUMN`, `ADD COLUMN` | schema | |
 | Savepoints, nested rollbacks | scripts, imports | |
 | `UNION ALL` of plain branches, `IN (subquery)`, `EXISTS` | related reads, finds | |
@@ -344,7 +350,7 @@ references in 37 files, plus the SQL text they guard) was read and classified.
 | `ILIKE`, `lower`/`upper` | `LOWER(...) LIKE LOWER(...) ESCAPE '\'`, Unicode `lower`/`upper` registered on the driver | dbal |
 | `~` regular expressions (`NumericValue`) | `REGEXP` with Go RE2 | dbal |
 | Text sort | `COLLATE F4B` | data/service |
-| Empty values in a sort | first when ascending, as SQLite (and MariaDB) sort `NULL`; PostgreSQL puts them last. Sorts of unstored fields, done in memory, follow the engine | data/unstored_sort |
+| Empty values in a sort | first when ascending, as SQLite sorts `NULL`; PostgreSQL puts them last. Sorts of unstored fields, done in memory, follow the engine | data/unstored_sort |
 | Identity creation order | `INTEGER PRIMARY KEY AUTOINCREMENT` | dbal/creation_order |
 | `now()` defaults | `strftime` UTC text | dialect |
 | Unique violation (index name) | `UNIQUE constraint failed: table.column` mapped to the field | validation |
@@ -393,7 +399,7 @@ on SQLite:
 | --- | --- |
 | `TestExternalCascade_KeepsWhatMovedSinceThePlan` | The test holds a write transaction while another solution's connection writes to the same file; a single writer per database waits for it. |
 | `TestReadFromAnotherDatabase`, `TestAPI_ImportFromAnExternalSource` | Use the test engine as an external SQL server. |
-| `TestScriptService_*RollsBackOnFailingStep` (already skipped on MariaDB) | Rely on `VARCHAR` length enforcement. |
+| `TestScriptService_*RollsBackOnFailingStep` | Rely on `VARCHAR` length enforcement. |
 | `TestExternalCascade_RecordNamedByACaseVariantOfItsID` (already skipped off PostgreSQL) | Ids are compared with their case. |
 
 ## Benchmarks
@@ -402,28 +408,28 @@ on SQLite:
 own services on each engine, on the same host. See the PR of #199 for the
 full table; the measures that set the defaults:
 
-Same host (NVMe, ext4), PostgreSQL 16 and MariaDB 11 in Docker with their
+Same host (NVMe, ext4), PostgreSQL 16 in Docker with its
 defaults, 1M records unless stated; times in ms. SQLite figures are those of
 the current code (16 KiB pages, sort indexes, writer wait); its finds and
 reports ran on the table after the import phases (1.46M records).
 
-| Measure | SQLite | PostgreSQL | MariaDB |
-| --- | --- | --- | --- |
-| Editors, 1 client: p50 / p99, saves/s | 5.3 / 6.6, 197 | 3.2 / 7.6, 292 | 7.1 / 11.9, 136 |
-| Editors, 50 clients saturating: p50 / p99, saves/s | 17 / 234, 738 | 25 / 46, 1917 | 70 / 121, 697 |
-| Editors, 50 clients with 1 s think: p50 / p99 | 5.6 / 72.1 | 3.6 / 51.5 | 7.9 / 27.2 |
-| 50 editors + Replace 100k + atomic import 20k: editors p99 / max | 924 / 932 | 53 / 109 | 172 / 3664 |
-| 50 editors + atomic import 200k: editors p99 / max, import | 275 / 5316, 5.4 s | | |
-| Import 20k, atomic | 860 | 2039 | 60161 |
-| Field type change, 1M records (50 editors, 0 failed) | 6.5 s | 4.0 s | 234.6 s |
-| Find contains / number range, first page | 1.5 / 0.45 | 1.2 / 2.2 | 47.9 / 36.5 |
-| Find equals, sorted / sort all by name | 389 / 5.6 (1771 before its sort index) | 93 / 118 | 4246 / 2716 |
-| Report by city / grand totals | 611 / 152 | 169 / 60 | 5654 / 1846 |
-| Backup / restore | 0.99 s / 0.52 s (`VACUUM INTO`) | 5.9 s / 3.7 s (`pg_dump`) | 15.2 s / 32.0 s (`mariadb-dump`) |
-| 10 GB solution (5M records): sort all by name / report by city | 16 ms / 4.2 s (11.2 s / 10.4 s with 4 KiB pages and no sort index) | 0.9 s / 1.6 s | |
-| 10 GB solution: grand totals / find equals, sorted | 1.6 s / 2.6 s (3.5 s / 5.4 s before) | 0.6 s / 0.8 s | |
-| 10 GB solution: sort index build, 5M records | 8.2 s (in the background, holding the writer) | | |
-| 10 GB solution: backup | 10.3 s (10.0 GB) | 287 s (1.5 GB) | |
+| Measure | SQLite | PostgreSQL |
+| --- | --- | --- |
+| Editors, 1 client: p50 / p99, saves/s | 5.3 / 6.6, 197 | 3.2 / 7.6, 292 |
+| Editors, 50 clients saturating: p50 / p99, saves/s | 17 / 234, 738 | 25 / 46, 1917 |
+| Editors, 50 clients with 1 s think: p50 / p99 | 5.6 / 72.1 | 3.6 / 51.5 |
+| 50 editors + Replace 100k + atomic import 20k: editors p99 / max | 924 / 932 | 53 / 109 |
+| 50 editors + atomic import 200k: editors p99 / max, import | 275 / 5316, 5.4 s | |
+| Import 20k, atomic | 860 | 2039 |
+| Field type change, 1M records (50 editors, 0 failed) | 6.5 s | 4.0 s |
+| Find contains / number range, first page | 1.5 / 0.45 | 1.2 / 2.2 |
+| Find equals, sorted / sort all by name | 389 / 5.6 (1771 before its sort index) | 93 / 118 |
+| Report by city / grand totals | 611 / 152 | 169 / 60 |
+| Backup / restore | 0.99 s / 0.52 s (`VACUUM INTO`) | 5.9 s / 3.7 s (`pg_dump`) |
+| 10 GB solution (5M records): sort all by name / report by city | 16 ms / 4.2 s (11.2 s / 10.4 s with 4 KiB pages and no sort index) | 0.9 s / 1.6 s |
+| 10 GB solution: grand totals / find equals, sorted | 1.6 s / 2.6 s (3.5 s / 5.4 s before) | 0.6 s / 0.8 s |
+| 10 GB solution: sort index build, 5M records | 8.2 s (in the background, holding the writer) | |
+| 10 GB solution: backup | 10.3 s (10.0 GB) | 287 s (1.5 GB) |
 
 - Saves are serial per solution, each with an fsync of the WAL
   (`synchronous=FULL`), so the fsync time of the storage sets the ceiling. On

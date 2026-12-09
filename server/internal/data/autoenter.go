@@ -395,22 +395,8 @@ func (c *change) keeps(field string) bool {
 }
 
 func (c *change) enter(field string, value interface{}) {
-	c.record[field] = c.a.storable(field, value)
+	c.record[field] = value
 	c.changed[field] = true
-}
-
-// storable is a value entered in a field as the engine takes it: MariaDB's
-// DATETIME refuses RFC 3339 text with a zone, so a timestamp is written
-// there as a time, which the driver sends in UTC.
-func (a *autoEnter) storable(field string, value interface{}) interface{} {
-	text, ok := value.(string)
-	if !ok || a.types[field] != dbal.FieldTypeTimestamp || a.s.driver.Dialect().Engine() != dbal.EngineMariaDB {
-		return value
-	}
-	if at, err := time.Parse(time.RFC3339Nano, text); err == nil {
-		return at.UTC()
-	}
-	return value
 }
 
 // newChange prepares the options' work on a write.

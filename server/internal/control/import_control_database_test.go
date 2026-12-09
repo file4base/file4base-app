@@ -200,26 +200,26 @@ func mustHaveTable(t *testing.T, ctx context.Context, s *Store, table string) bo
 	return has
 }
 
-// A file copied from one engine's database is not taken as the copy of
+// A file copied from one server's database is not taken as the copy of
 // another's: a file is copied from one database.
 func TestImportControlDatabase_OneSourcePerFile(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	onPostgres, _ := controlDatabase023(t, ctx, filepath.Join(dir, "pg.db"))
-	onMariaDB, _ := controlDatabase023(t, ctx, filepath.Join(dir, "maria.db"))
+	onOther, _ := controlDatabase023(t, ctx, filepath.Join(dir, "other.db"))
 
 	file, err := NewStore(filepath.Join(dir, "control.db"))
 	require.NoError(t, err)
 	defer file.Close()
 	_, err = file.ImportControlDatabase(ctx, onPostgres.db, "postgres:file4base_control", false)
 	require.NoError(t, err)
-	_, err = file.ImportControlDatabase(ctx, onMariaDB.db, "mariadb:file4base_control", false)
+	_, err = file.ImportControlDatabase(ctx, onOther.db, "other:file4base_control", false)
 	require.ErrorIs(t, err, ErrControlMismatch)
-	done, err := file.ImportControlDatabase(ctx, onMariaDB.db, "mariadb:file4base_control", true)
+	done, err := file.ImportControlDatabase(ctx, onOther.db, "other:file4base_control", true)
 	require.NoError(t, err)
 	assert.Equal(t, ControlImported, done)
 	_, err = file.ImportControlDatabase(ctx, onPostgres.db, "postgres:file4base_control", false)
-	assert.ErrorIs(t, err, ErrControlMismatch, "the file is MariaDB's copy now")
+	assert.ErrorIs(t, err, ErrControlMismatch, "the file is the other database's copy now")
 }
 
 // Once copied with the switch, a database holding both a solution and a

@@ -74,7 +74,7 @@ func TestBackup_IsOneSnapshotWhileUsersWrite(t *testing.T) {
 // runs would read as empty in the backup: the change waits for it instead.
 func TestBackup_TableRewritesWaitForIt(t *testing.T) {
 	if testdb.Engine() != dbal.EnginePostgres {
-		t.Skip("MariaDB fails such a read instead (table definition has changed)")
+		t.Skip("PostgreSQL only")
 	}
 	s := newServerToolsHarness(t, false)
 	ctx, _, _, _, _ := backupFixture(t, s)
@@ -154,11 +154,7 @@ func TestRestore_FailingPartWayLeavesTheDatabaseUnchanged(t *testing.T) {
 	rec := s.do(http.MethodPost, "/api/v1/server/backups/"+uploaded.ID+"/restore", s.aliceToken, nil, nil)
 	require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "ghost", "the error says what failed")
-	if testdb.Engine() == dbal.EngineMariaDB {
-		assert.Contains(t, rec.Body.String(), "put back as it was")
-	} else {
-		assert.Contains(t, rec.Body.String(), "rolled back")
-	}
+	assert.Contains(t, rec.Body.String(), "rolled back")
 
 	tables, err := svc.ListTables(ctx)
 	require.NoError(t, err)
@@ -182,15 +178,10 @@ func TestRestore_FailingPartWayLeavesTheDatabaseUnchanged(t *testing.T) {
 
 	var list backupList
 	s.do(http.MethodGet, "/api/v1/server/backups", s.aliceToken, nil, &list)
-	if testdb.Engine() == dbal.EngineMariaDB {
-		assert.Len(t, list.Backups, 3, "the pre-restore backup it was put back from is kept")
-	} else {
-		assert.Len(t, list.Backups, 2, "no pre-restore backup is left: nothing was changed")
-	}
+	assert.Len(t, list.Backups, 2, "no pre-restore backup is left: nothing was changed")
 }
 
-// A field validated as unique is restored, on MariaDB too, where its index
-// was created a second time and failed the restore and its undoing.
+// A field validated as unique is restored.
 func TestRestore_KeepsAUniqueField(t *testing.T) {
 	s := newServerToolsHarness(t, false)
 	ctx, svc, dataSvc, echo, id := backupFixture(t, s)
@@ -335,8 +326,7 @@ func TestBackup_OlderFilesAreStillRead(t *testing.T) {
 	assert.Equal(t, "a", got["note"])
 }
 
-// A restore does not start while a backup of the database is being taken:
-// on MariaDB the backup could hold the database half restored.
+// A restore does not start while a backup of the database is being taken.
 func TestRestore_WaitsForNoBackupOfTheDatabase(t *testing.T) {
 	s := newServerToolsHarness(t, false)
 	backupFixture(t, s)

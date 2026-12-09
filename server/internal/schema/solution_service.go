@@ -247,35 +247,35 @@ type BundleAccount struct {
 
 // BundlePrivilegeSet carries a privilege set and its overrides (#213).
 type BundlePrivilegeSet struct {
-	ID                      string                    `msgpack:"id"`
-	Name                    string                    `msgpack:"name"`
-	Description             string                    `msgpack:"description,omitempty"`
-	Builtin                 string                    `msgpack:"builtin,omitempty"`
-	FullAccess              bool                      `msgpack:"full_access,omitempty"`
-	Design                  bool                      `msgpack:"design,omitempty"`
-	ManageAccounts          string                    `msgpack:"manage_accounts,omitempty"`
-	RecordsDefault          string                    `msgpack:"records_default,omitempty"`
-	LayoutsDefault          string                    `msgpack:"layouts_default,omitempty"`
-	LayoutRecordsDefault    string                    `msgpack:"layout_records_default,omitempty"`
-	ValueListsDefault       string                    `msgpack:"value_lists_default,omitempty"`
-	ScriptsDefault          string                    `msgpack:"scripts_default,omitempty"`
-	BulkExport              bool                      `msgpack:"bulk_export,omitempty"`
-	BulkImport              bool                      `msgpack:"bulk_import,omitempty"`
-	FMRest                  bool                      `msgpack:"fmrest,omitempty"`
-	FMApp                   bool                      `msgpack:"fmapp,omitempty"`
-	FMWebDirect             bool                      `msgpack:"fmwebdirect,omitempty"`
-	FMOData                 bool                      `msgpack:"fmodata,omitempty"`
-	FMXDBC                  bool                      `msgpack:"fmxdbc,omitempty"`
-	AllowPrint              bool                      `msgpack:"allow_print,omitempty"`
-	AllowOverrideValidation bool                      `msgpack:"allow_override_validation,omitempty"`
-	ChangeOwnPassword       bool                      `msgpack:"allow_own_secret_change,omitempty"`
-	IdleDisconnect          bool                      `msgpack:"idle_disconnect,omitempty"`
-	MinPasswordLength       int                       `msgpack:"min_secret_length,omitempty"`
-	Tables                  []PrivilegeSetTableRule   `msgpack:"tables,omitempty"`
-	Fields                  []PrivilegeSetFieldRule   `msgpack:"fields,omitempty"`
-	Layouts                 []PrivilegeSetLayoutRule  `msgpack:"layouts,omitempty"`
+	ID                      string                      `msgpack:"id"`
+	Name                    string                      `msgpack:"name"`
+	Description             string                      `msgpack:"description,omitempty"`
+	Builtin                 string                      `msgpack:"builtin,omitempty"`
+	FullAccess              bool                        `msgpack:"full_access,omitempty"`
+	Design                  bool                        `msgpack:"design,omitempty"`
+	ManageAccounts          string                      `msgpack:"manage_accounts,omitempty"`
+	RecordsDefault          string                      `msgpack:"records_default,omitempty"`
+	LayoutsDefault          string                      `msgpack:"layouts_default,omitempty"`
+	LayoutRecordsDefault    string                      `msgpack:"layout_records_default,omitempty"`
+	ValueListsDefault       string                      `msgpack:"value_lists_default,omitempty"`
+	ScriptsDefault          string                      `msgpack:"scripts_default,omitempty"`
+	BulkExport              bool                        `msgpack:"bulk_export,omitempty"`
+	BulkImport              bool                        `msgpack:"bulk_import,omitempty"`
+	FMRest                  bool                        `msgpack:"fmrest,omitempty"`
+	FMApp                   bool                        `msgpack:"fmapp,omitempty"`
+	FMWebDirect             bool                        `msgpack:"fmwebdirect,omitempty"`
+	FMOData                 bool                        `msgpack:"fmodata,omitempty"`
+	FMXDBC                  bool                        `msgpack:"fmxdbc,omitempty"`
+	AllowPrint              bool                        `msgpack:"allow_print,omitempty"`
+	AllowOverrideValidation bool                        `msgpack:"allow_override_validation,omitempty"`
+	ChangeOwnPassword       bool                        `msgpack:"allow_own_secret_change,omitempty"`
+	IdleDisconnect          bool                        `msgpack:"idle_disconnect,omitempty"`
+	MinPasswordLength       int                         `msgpack:"min_secret_length,omitempty"`
+	Tables                  []PrivilegeSetTableRule     `msgpack:"tables,omitempty"`
+	Fields                  []PrivilegeSetFieldRule     `msgpack:"fields,omitempty"`
+	Layouts                 []PrivilegeSetLayoutRule    `msgpack:"layouts,omitempty"`
 	ValueLists              []PrivilegeSetValueListRule `msgpack:"value_lists,omitempty"`
-	Scripts                 []PrivilegeSetScriptRule  `msgpack:"scripts,omitempty"`
+	Scripts                 []PrivilegeSetScriptRule    `msgpack:"scripts,omitempty"`
 }
 
 // SolutionBundle is the content of a .f4p solution file.
@@ -960,10 +960,9 @@ func (s *Service) ImportSolution(ctx context.Context, data []byte) (*ImportRepor
 		return nil, rollback(err)
 	}
 	// Occurrence names are matched without regard to case, as FileMaker
-	// does and as MariaDB's collation enforces on the unique name: a table
-	// "Customers" created above came with the default occurrence "customers",
-	// and creating the file's own "Customers" next to it was refused on
-	// MariaDB and left a second, invented box on PostgreSQL (#146).
+	// does: a table "Customers" created above came with the default occurrence
+	// "customers", and creating the file's own "Customers" next to it left a
+	// second, invented box (#146).
 	occByName := map[string]TableOccurrence{}
 	for _, o := range currentOccs {
 		occByName[strings.ToLower(o.Name)] = o
@@ -2662,7 +2661,7 @@ func (s *Service) ImportDatabaseData(ctx context.Context, file []byte) (*DataImp
 				}
 				// A date or timestamp as the file writes it, RFC 3339, is
 				// bound as the value its engine stores.
-				v = dbal.TemporalValue(dialect.Engine(), colType, v)
+				v = dbal.NormalizeTemporal(colType, v)
 				colNames = append(colNames, dialect.QuoteIdentifier(k))
 				placeholders = append(placeholders, dialect.Placeholder(idx))
 				vals = append(vals, v)
@@ -2692,20 +2691,10 @@ func (s *Service) ImportDatabaseData(ctx context.Context, file []byte) (*DataImp
 			}
 			insert := fmt.Sprintf(`INSERT INTO %s (%s)%s VALUES (%s)`,
 				dialect.QuoteIdentifier(tableName), strings.Join(colNames, ", "), overriding, strings.Join(placeholders, ", "))
-			if dialect.Engine() != dbal.EngineMariaDB {
-				// A record whose id is already there is skipped, not replaced.
-				insert += ` ON CONFLICT (id) DO NOTHING`
-			}
+			// A record whose id is already there is skipped, not replaced.
+			insert += ` ON CONFLICT (id) DO NOTHING`
 			res, err := tx.ExecContext(ctx, insert, vals...)
 			if err != nil {
-				// MariaDB has no ON CONFLICT: an existing id comes back as a
-				// duplicate key, which is this record being skipped. Any other
-				// error still fails the whole import.
-				if dialect.Engine() == dbal.EngineMariaDB && dbal.IsDuplicateKey(err) &&
-					!dbal.IsRecordIDConflict(err) {
-					report.RecordsSkipped++
-					continue
-				}
 				if f, ok := validation.IsUniqueIndexViolation(err, tableName, fields); ok {
 					err = validation.UniqueViolation(tableName, f)
 				}

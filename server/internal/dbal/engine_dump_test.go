@@ -31,25 +31,11 @@ func TestEngineDumpFor_PostgresKeepsThePasswordOutOfTheArguments(t *testing.T) {
 	assert.Equal(t, "-- PostgreSQL database cluster dump complete", d.Marker)
 }
 
-func TestEngineDumpFor_MariaDBKeepsThePasswordOutOfTheArguments(t *testing.T) {
-	d, err := dbal.EngineDumpFor(dbal.EngineMariaDB, "file4base:s3cret@tcp(db.example:3306)/mysql")
-	require.NoError(t, err)
-	assert.Equal(t, "mariadb-dump", d.Program)
-	assert.Contains(t, d.Args, "--all-databases")
-	assert.Equal(t, []string{"-h", "db.example", "-P", "3306"}, d.Args[len(d.Args)-4:])
-	assert.Equal(t, []string{"MYSQL_PWD=s3cret"}, d.Env)
-	for _, a := range d.Args {
-		assert.NotContains(t, a, "s3cret")
-	}
-}
-
 func TestEngineDumpFor_RefusesWhatIsNotAServer(t *testing.T) {
 	_, err := dbal.EngineDumpFor(dbal.EnginePostgres, "postgres:///postgres")
 	assert.ErrorContains(t, err, "the host of the server")
 	_, err = dbal.EngineDumpFor(dbal.EngineSQLite, "./data/solutions")
 	assert.ErrorContains(t, err, "one file per solution")
-	_, err = dbal.EngineDumpFor(dbal.EngineMariaDB, "not a dsn")
-	assert.Error(t, err)
 }
 
 // A dump is never written over a file, so a second run cannot lose the first.

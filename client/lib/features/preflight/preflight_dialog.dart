@@ -132,7 +132,7 @@ class _PreflightDialogState extends State<PreflightDialog> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'File4Base runs a local database engine (PostgreSQL/MariaDB) inside Docker to give you a complete, standalone low-code database experience.',
+                    'File4Base runs a local database engine (SQLite or PostgreSQL) inside Docker to give you a complete, standalone low-code database experience.',
                     style: TextStyle(fontSize: 13),
                   ),
                   const SizedBox(height: 16),

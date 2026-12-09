@@ -447,9 +447,6 @@ func (s *Service) SetScriptTriggersEnabled(ctx context.Context, ids []string, en
 
 	now := time.Now().UTC()
 	query := `UPDATE sys_layouts SET definition = $1, updated_at = $2 WHERE id = $3`
-	if s.driver.Dialect().Engine() == dbal.EngineMariaDB {
-		query = `UPDATE sys_layouts SET definition = ?, updated_at = ? WHERE id = ?`
-	}
 	for _, l := range layouts {
 		if !l.changed {
 			continue

@@ -16,7 +16,7 @@ import (
 var validDatabaseName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]*$`)
 
 // ControlDatabaseName is the engine database in which 0.23.0 kept the
-// server's control store on PostgreSQL and MariaDB. The control store is an
+// server's control store on PostgreSQL. The control store is an
 // embedded SQLite file again (#296), but an install upgraded from 0.23.0 may
 // still have that database: it stays protected, so it never shows up, opens
 // or is dropped as a solution.
@@ -44,10 +44,7 @@ var protectedDatabases = map[string]struct{}{
 	"postgres":           {},
 	"template0":          {},
 	"template1":          {},
-	"mysql":              {},
 	"information_schema": {},
-	"performance_schema": {},
-	"sys":                {},
 	ControlDatabaseName:  {},
 }
 
@@ -156,9 +153,6 @@ func NewMultiDatabaseManager(engine EngineType, baseDSN string) (*MultiDatabaseM
 // defaultAdminDatabase is the administrative database of an engine, used when
 // the base DSN names none.
 func defaultAdminDatabase(engine EngineType) string {
-	if engine == EngineMariaDB {
-		return "mysql"
-	}
 	return "postgres"
 }
 
@@ -647,7 +641,7 @@ func (m *MultiDatabaseManager) DriverFor(ctx context.Context, dbName string) (Da
 }
 
 // ControlDatabaseExists reports whether the server holds ControlDatabaseName,
-// the control store 0.23.0 kept on PostgreSQL and MariaDB. SQLite has none.
+// the control store 0.23.0 kept on PostgreSQL. SQLite has none.
 func (m *MultiDatabaseManager) ControlDatabaseExists(ctx context.Context) (bool, error) {
 	if m.sqliteDir() != nil {
 		return false, nil
@@ -656,10 +650,7 @@ func (m *MultiDatabaseManager) ControlDatabaseExists(ctx context.Context) (bool,
 	if err != nil {
 		return false, fmt.Errorf("unable to connect to database server: %w", err)
 	}
-	query := `SELECT EXISTS(SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?);`
-	if m.baseEngine == EnginePostgres {
-		query = `SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1);`
-	}
+	query := `SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1);`
 	var exists bool
 	if err := driver.DB().QueryRowContext(ctx, query, ControlDatabaseName).Scan(&exists); err != nil {
 		return false, fmt.Errorf("failed checking control database existence: %w", err)
@@ -701,16 +692,8 @@ func (m *MultiDatabaseManager) ListDatabases(ctx context.Context) ([]string, err
 		return nil, fmt.Errorf("unable to reach database server to list databases: %w", err)
 	}
 
-	db := driver.DB()
-	var rows *sql.Rows
-	if m.baseEngine == EnginePostgres {
-		query := `SELECT datname FROM pg_database WHERE datistemplate = false AND datname NOT IN ('postgres', 'template0', 'template1') ORDER BY datname ASC;`
-		rows, err = db.QueryContext(ctx, query)
-	} else {
-		query := `SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') ORDER BY SCHEMA_NAME ASC;`
-		rows, err = db.QueryContext(ctx, query)
-	}
-
+	query := `SELECT datname FROM pg_database WHERE datistemplate = false AND datname NOT IN ('postgres', 'template0', 'template1') ORDER BY datname ASC;`
+	rows, err := driver.DB().QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("failed querying databases: %w", err)
 	}
@@ -765,16 +748,9 @@ func (m *MultiDatabaseManager) CreateDatabase(ctx context.Context, dbName string
 
 	// Check if already exists
 	var exists bool
-	if m.baseEngine == EnginePostgres {
-		checkQuery := `SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1);`
-		if err := db.QueryRowContext(ctx, checkQuery, dbName).Scan(&exists); err != nil {
-			return fmt.Errorf("failed checking database existence: %w", err)
-		}
-	} else {
-		checkQuery := `SELECT EXISTS(SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?);`
-		if err := db.QueryRowContext(ctx, checkQuery, dbName).Scan(&exists); err != nil {
-			return fmt.Errorf("failed checking database existence: %w", err)
-		}
+	checkQuery := `SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1);`
+	if err := db.QueryRowContext(ctx, checkQuery, dbName).Scan(&exists); err != nil {
+		return fmt.Errorf("failed checking database existence: %w", err)
 	}
 
 	if exists {
@@ -783,9 +759,6 @@ func (m *MultiDatabaseManager) CreateDatabase(ctx context.Context, dbName string
 
 	// CREATE DATABASE cannot run in a transaction block
 	createSQL := fmt.Sprintf(`CREATE DATABASE "%s"`, dbName)
-	if m.baseEngine == EngineMariaDB {
-		createSQL = fmt.Sprintf("CREATE DATABASE `%s`", dbName)
-	}
 
 	if _, err := db.ExecContext(ctx, createSQL); err != nil {
 		return fmt.Errorf("failed creating database %s: %w", dbName, err)
@@ -864,20 +837,13 @@ func (m *MultiDatabaseManager) DropDatabase(ctx context.Context, dbName string) 
 	}
 	adminDB := adminDriver.DB()
 
-	if m.baseEngine == EnginePostgres {
-		// Terminate any active sessions connected to this database
-		terminateSQL := `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid();`
-		_, _ = adminDB.ExecContext(ctx, terminateSQL, dbName)
+	// Terminate any active sessions connected to this database
+	terminateSQL := `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid();`
+	_, _ = adminDB.ExecContext(ctx, terminateSQL, dbName)
 
-		dropSQL := fmt.Sprintf(`DROP DATABASE IF EXISTS "%s";`, dbName)
-		if _, err := adminDB.ExecContext(ctx, dropSQL); err != nil {
-			return fmt.Errorf("failed dropping database %s: %w", dbName, err)
-		}
-	} else {
-		dropSQL := fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;", dbName)
-		if _, err := adminDB.ExecContext(ctx, dropSQL); err != nil {
-			return fmt.Errorf("failed dropping database %s: %w", dbName, err)
-		}
+	dropSQL := fmt.Sprintf(`DROP DATABASE IF EXISTS "%s";`, dbName)
+	if _, err := adminDB.ExecContext(ctx, dropSQL); err != nil {
+		return fmt.Errorf("failed dropping database %s: %w", dbName, err)
 	}
 
 	return nil

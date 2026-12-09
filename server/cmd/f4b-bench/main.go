@@ -1,11 +1,11 @@
-// Command f4b-bench runs the same solution workload on PostgreSQL, MariaDB
-// and SQLite through File4Base's own services, and reports latencies,
+// Command f4b-bench runs the same solution workload on PostgreSQL and SQLite
+// through File4Base's own services, and reports latencies,
 // throughput, sizes and result fingerprints (docs/specs/sqlite_engine.md,
 // "Benchmarks"). Every value it writes is synthetic.
 //
 //	f4b-bench -engine sqlite   -admin /var/tmp/f4b-bench        -run all
 //	f4b-bench -engine postgres -admin postgres://.../postgres  -container f4b-pg -run all
-//	f4b-bench report sqlite.json postgres.json mariadb.json
+//	f4b-bench report sqlite.json postgres.json
 //
 // The database it creates (bench_<rows>) is dropped first and kept at the
 // end, so a scenario can be run again on it with -reuse.
@@ -24,14 +24,12 @@ import (
 	"time"
 
 	"github.com/file4base/file4base-app/server/internal/dbal"
-	"github.com/file4base/file4base-app/server/internal/dbal/mariadb"
 	"github.com/file4base/file4base-app/server/internal/dbal/postgres"
 	"github.com/file4base/file4base-app/server/internal/dbal/sqlite"
 )
 
 func init() {
 	dbal.RegisterDialect(dbal.EnginePostgres, func() dbal.Dialect { return postgres.New() })
-	dbal.RegisterDialect(dbal.EngineMariaDB, func() dbal.Dialect { return mariadb.New() })
 	dbal.RegisterDialect(dbal.EngineSQLite, func() dbal.Dialect { return sqlite.New() })
 }
 
@@ -56,13 +54,13 @@ func main() {
 		}
 	}
 
-	engine := flag.String("engine", string(dbal.DefaultEngine), "postgres, mariadb or sqlite")
-	admin := flag.String("admin", "", "admin DSN (PostgreSQL, MariaDB) or data directory (SQLite)")
+	engine := flag.String("engine", string(dbal.DefaultEngine), "sqlite or postgres")
+	admin := flag.String("admin", "", "admin DSN (PostgreSQL) or data directory (SQLite)")
 	rows := flag.Int("rows", 1_000_000, "records in the members table")
 	noteBytes := flag.Int("note-bytes", 60, "length of each record's notes")
 	run := flag.String("run", "all", "comma-separated scenarios: "+strings.Join(scenarioOrder, ","))
 	duration := flag.Duration("duration", 15*time.Second, "length of each timed load")
-	container := flag.String("container", "", "docker container of the server, for dumps and sizes (PostgreSQL, MariaDB)")
+	container := flag.String("container", "", "docker container of the server, for dumps (PostgreSQL)")
 	out := flag.String("out", "", "write the results as JSON to this file")
 	reuse := flag.Bool("reuse", false, "use the existing bench database instead of seeding a new one")
 	busy := flag.Duration("busy-timeout", dbal.DefaultSQLiteBusyTimeout, "SQLite busy_timeout")

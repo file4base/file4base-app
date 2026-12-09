@@ -117,9 +117,6 @@ func (s *Service) CreateTableOccurrence(ctx context.Context, input CreateOccurre
 	if external == nil {
 		// Verify base table exists
 		qCheckTbl := `SELECT id FROM sys_tables WHERE id = $1 LIMIT 1`
-		if dialect.Engine() == dbal.EngineMariaDB {
-			qCheckTbl = `SELECT id FROM sys_tables WHERE id = ? LIMIT 1`
-		}
 		var existingTblID string
 		if err := db.QueryRowContext(ctx, qCheckTbl, baseTableID).Scan(&existingTblID); err != nil {
 			return nil, fmt.Errorf("base table '%s' not found: %w", baseTableID, err)
@@ -139,9 +136,6 @@ func (s *Service) CreateTableOccurrence(ctx context.Context, input CreateOccurre
 	var err error
 	if external == nil {
 		qIns := `INSERT INTO sys_table_occurrences (id, base_table_id, name, x_pos, y_pos, created_at) VALUES ($1, $2, $3, $4, $5, $6)`
-		if dialect.Engine() == dbal.EngineMariaDB {
-			qIns = `INSERT INTO sys_table_occurrences (id, base_table_id, name, x_pos, y_pos, created_at) VALUES (?, ?, ?, ?, ?, ?)`
-		}
 		_, err = db.ExecContext(ctx, qIns, occID, baseTableID, name, xPos, yPos, now)
 	} else {
 		marks := make([]string, 7)
@@ -175,7 +169,6 @@ func (s *Service) UpdateTableOccurrence(ctx context.Context, id string, input Up
 	}
 
 	db := s.driver.DB()
-	dialect := s.driver.Dialect()
 
 	cur, err := s.GetTableOccurrence(ctx, id)
 	if err != nil {
@@ -209,9 +202,6 @@ func (s *Service) UpdateTableOccurrence(ctx context.Context, id string, input Up
 	}
 
 	qUpd := `UPDATE sys_table_occurrences SET name = $1, x_pos = $2, y_pos = $3 WHERE id = $4`
-	if dialect.Engine() == dbal.EngineMariaDB {
-		qUpd = `UPDATE sys_table_occurrences SET name = ?, x_pos = ?, y_pos = ? WHERE id = ?`
-	}
 
 	if _, err := db.ExecContext(ctx, qUpd, newName, newX, newY, id); err != nil {
 		return nil, fmt.Errorf("failed updating table occurrence: %w", err)
@@ -230,12 +220,8 @@ func (s *Service) DeleteTableOccurrence(ctx context.Context, id string) error {
 	}
 
 	db := s.driver.DB()
-	dialect := s.driver.Dialect()
 
 	qDel := `DELETE FROM sys_table_occurrences WHERE id = $1`
-	if dialect.Engine() == dbal.EngineMariaDB {
-		qDel = `DELETE FROM sys_table_occurrences WHERE id = ?`
-	}
 
 	res, err := db.ExecContext(ctx, qDel, id)
 	if err != nil {
@@ -533,12 +519,8 @@ func (s *Service) DeleteRelationship(ctx context.Context, id string) error {
 	}
 
 	db := s.driver.DB()
-	dialect := s.driver.Dialect()
 
 	qDel := `DELETE FROM sys_relationships WHERE id = $1`
-	if dialect.Engine() == dbal.EngineMariaDB {
-		qDel = `DELETE FROM sys_relationships WHERE id = ?`
-	}
 
 	res, err := db.ExecContext(ctx, qDel, id)
 	if err != nil {
@@ -555,9 +537,6 @@ func (s *Service) DeleteRelationship(ctx context.Context, id string) error {
 // calculation: it is not kept in the database, so there is nothing to match.
 func (s *Service) refuseUnstoredMatchField(ctx context.Context, columnID string) error {
 	q := `SELECT name, field_type, calculation_formula FROM sys_columns WHERE id = $1`
-	if s.driver.Dialect().Engine() == dbal.EngineMariaDB {
-		q = `SELECT name, field_type, calculation_formula FROM sys_columns WHERE id = ?`
-	}
 	var name, fieldType string
 	var formula *string
 	if err := s.driver.DB().QueryRowContext(ctx, q, columnID).Scan(&name, &fieldType, &formula); err != nil {

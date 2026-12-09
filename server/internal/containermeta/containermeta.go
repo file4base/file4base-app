@@ -39,7 +39,7 @@ type Entry struct {
 	SizeBytes int64  `json:"size_bytes" msgpack:"size_bytes"`
 }
 
-// CreateTableSQL creates the system table. It works identically on PostgreSQL and MariaDB.
+// CreateTableSQL creates the system table. It works identically on SQLite and PostgreSQL.
 const CreateTableSQL = `CREATE TABLE IF NOT EXISTS ` + Table + ` (
 			table_name VARCHAR(64) NOT NULL,
 			record_id VARCHAR(64) NOT NULL,

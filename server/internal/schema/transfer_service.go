@@ -225,9 +225,6 @@ type transferPayload struct {
 }
 
 func (s *Service) transferPlaceholder(n int) string {
-	if s.driver.Dialect().Engine() == dbal.EngineMariaDB {
-		return "?"
-	}
 	return fmt.Sprintf("$%d", n)
 }
 

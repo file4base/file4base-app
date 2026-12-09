@@ -68,11 +68,6 @@ func (r *relatedReader) executeSQL(ctx context.Context, query string, args []cal
 	}
 
 	statement := q.SQL
-	if dialect.Engine() == dbal.EngineMariaDB {
-		// The server stops the statement itself: cancelling the request
-		// would only close the connection.
-		statement = fmt.Sprintf("SET STATEMENT max_statement_time = %d FOR %s", int(sqlTimeout/time.Second), statement)
-	}
 	rows, err := r.s.driver.DB().QueryContext(ctx, statement, q.Args...)
 	if err != nil {
 		return nil, sqlRunError(ctx, err)

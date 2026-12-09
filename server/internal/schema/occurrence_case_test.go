@@ -13,8 +13,8 @@ import (
 // A migrated table "Customers" is created as customers, and brings a default
 // occurrence of that name. The file's own occurrence "Customers" is the same
 // one in FileMaker's case-insensitive naming: it takes over the default
-// instead of being created beside it, which MariaDB refused on its unique
-// name and PostgreSQL accepted, leaving an invented second box (#146).
+// instead of being created beside it, which PostgreSQL accepted, leaving an
+// invented second box (#146).
 func TestImportSolution_OccurrenceDifferingOnlyInCaseTakesOverTheDefault(t *testing.T) {
 	mgr, ctx := externalTestManager(t)
 	if mgr == nil {

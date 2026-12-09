@@ -76,11 +76,7 @@ func dataAPIPassword(account string) string { return "conformance-" + account + 
 
 // The migration failures expected_failures.txt may excuse, by the issue that
 // tracks each. Any other migration failure fails the test.
-var dataAPIKnownMigrationFailures = map[string]*regexp.Regexp{
-	// MariaDB: a table's default occurrence collides with the occurrence whose
-	// name differs from it only in case.
-	"#146": regexp.MustCompile(`\Amigrate/apply answered 400: .*Duplicate entry 'Customers' for key 'name'`),
-}
+var dataAPIKnownMigrationFailures = map[string]*regexp.Regexp{}
 
 // The response headers the recorder keeps, by lower-case name; every x-fm-*
 // header is kept as well.
@@ -249,7 +245,7 @@ func (x daExpectations) lookup(fixture, engine string) *daEntry {
 	return nil
 }
 
-var dataAPIEngines = map[string]bool{string(dbal.EnginePostgres): true, string(dbal.EngineMariaDB): true}
+var dataAPIEngines = map[string]bool{string(dbal.EnginePostgres): true}
 
 func parseDataAPIExpected(raw []byte) (daExpectations, []string) {
 	x := daExpectations{migration: map[string]daEntry{}, fixtures: map[string]daEntry{}}

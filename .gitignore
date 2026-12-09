@@ -63,7 +63,6 @@ client/linux/flutter/ephemeral/
 /postgres_data/
 /backups/
 /data/
-/mariadb_data/
 # TLS material the server generates for itself at runtime, including private
 # keys: ignored deliberately, and never to be committed.
 server/internal/api/data/

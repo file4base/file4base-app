@@ -61,7 +61,7 @@ void main() {
       }
     });
 
-    test('checkDocker fast-path succeeds when server returns 200 health with MariaDB', () async {
+    test('checkDocker fast-path succeeds when server returns 200 health with SQLite', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       server.listen((request) {
         if (request.uri.path == '/healthz') {
@@ -70,7 +70,7 @@ void main() {
             ..headers.contentType = ContentType.json
             ..write(jsonEncode({
               'status': 'pass',
-              'engine': 'mariadb',
+              'engine': 'sqlite',
               'database': 'connected',
               'uptime_seconds': 45,
             }))
@@ -86,7 +86,7 @@ void main() {
         final serverUrl = 'http://localhost:${server.port}';
         final req = await EnvironmentChecker.checkDocker(serverUrl: serverUrl);
         expect(req.status, RequirementStatus.satisfied);
-        expect(req.description, contains('mariadb'));
+        expect(req.description, contains('sqlite'));
       } finally {
         await server.close();
       }

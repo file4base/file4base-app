@@ -41,7 +41,7 @@ how a contribution was developed.
 
 The compose stack never publishes the database: only the API reaches it, inside
 `file4base-net`. To run a local `go run ./cmd/server` against the compose
-database (`postgres` or `mariadb`), publish it on the loopback interface with a
+PostgreSQL database (`DB_ENGINE=postgres`), publish it on the loopback interface with a
 `docker-compose.override.yml` next to `docker-compose.yml`. Docker Compose
 reads that file automatically, and `.gitignore` keeps it out of commits:
 
@@ -52,9 +52,6 @@ services:
     ports:
       - "127.0.0.1:5432:5432"
 ```
-
-For MariaDB (`DB_ENGINE=mariadb` in `.env`), replace `postgres:` with `mariadb:`
-and `"127.0.0.1:5432:5432"` with `"127.0.0.1:3306:3306"`.
 
 The server has no built-in `DATABASE_URL`: set it for `go run`. The Go tests
 use their own DSNs (`F4B_TEST_DEV_DSN`, `F4B_TEST_ADMIN_DSN`, `dev_password`
@@ -76,8 +73,8 @@ server address in the connection dialog and allow the development origin on
 the API, e.g. `CORS_ALLOWED_ORIGINS=http://localhost:5000` with
 `flutter run -d chrome --web-port 5000`.
 
-`scripts/tests/compose_defaults_test.sh` checks that all three engine modes
-(`postgres`, `mariadb`, `sqlite`) keep their secure defaults: no default
+`scripts/tests/compose_defaults_test.sh` checks that both engine modes
+(`postgres`, `sqlite`) keep their secure defaults: no default
 password, no published database port, no CORS and no public database creation
 unless `.env` sets them.
 

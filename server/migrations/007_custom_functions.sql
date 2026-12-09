@@ -1,12 +1,11 @@
--- File4Base System Catalog Migration 007 (PostgreSQL & MariaDB)
+-- File4Base System Catalog Migration 007 (PostgreSQL)
 --
 -- Custom functions: a solution's own functions, as FileMaker defines them in
 -- Manage Custom Functions, which every formula of the solution may call.
 --
 --   sys_custom_functions.name        the function's name, unique whatever
---                                    its case (the index below on
---                                    PostgreSQL, the case-insensitive
---                                    collation on MariaDB), and never the
+--                                    its case (the index below), and
+--                                    never the
 --                                    name of a built-in function (checked
 --                                    by the server).
 --   sys_custom_functions.parameters  its parameter names, a JSON array of
@@ -20,7 +19,7 @@
 --
 -- A catalog without the table has no custom functions. The server applies
 -- this itself (schema.EnsureSystemTables); the timestamp columns are
--- TIMESTAMPTZ on PostgreSQL and DATETIME(6) on MariaDB.
+-- TIMESTAMPTZ on PostgreSQL.
 
 CREATE TABLE IF NOT EXISTS sys_custom_functions (
     id VARCHAR(36) PRIMARY KEY,
@@ -32,5 +31,4 @@ CREATE TABLE IF NOT EXISTS sys_custom_functions (
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 
--- PostgreSQL only; MariaDB's UNIQUE name is already case-insensitive.
 CREATE UNIQUE INDEX IF NOT EXISTS sys_custom_functions_name_ci ON sys_custom_functions (LOWER(name));

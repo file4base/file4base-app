@@ -56,7 +56,7 @@ field are refused with `422 Invalid Field Options`.
 The next value lives in the options, and is allocated atomically: a new record
 takes it and writes the following one in the same transaction, under a row
 lock of the field's catalog row (`SELECT … FOR NO KEY UPDATE` on PostgreSQL,
-`FOR UPDATE` on MariaDB), so concurrent writers never get the same value. A
+one writer at a time on SQLite), so concurrent writers never get the same value. A
 serial taken by a write that then fails is not given back, as in FileMaker.
 
 Saving the options **without** `serial_next` keeps the live next value; saving

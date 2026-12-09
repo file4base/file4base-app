@@ -19,7 +19,6 @@ import (
 	"github.com/file4base/file4base-app/server/internal/clientip"
 	"github.com/file4base/file4base-app/server/internal/data"
 	"github.com/file4base/file4base-app/server/internal/dbal"
-	"github.com/file4base/file4base-app/server/internal/dbal/mariadb"
 	"github.com/file4base/file4base-app/server/internal/dbal/postgres"
 	"github.com/file4base/file4base-app/server/internal/dbal/sqlite"
 	"github.com/file4base/file4base-app/server/internal/fmdapi"
@@ -34,7 +33,6 @@ const AppVersion = "0.24.0"
 
 func init() {
 	dbal.RegisterDialect(dbal.EnginePostgres, func() dbal.Dialect { return postgres.New() })
-	dbal.RegisterDialect(dbal.EngineMariaDB, func() dbal.Dialect { return mariadb.New() })
 	dbal.RegisterDialect(dbal.EngineSQLite, func() dbal.Dialect { return sqlite.New() })
 }
 
@@ -302,10 +300,7 @@ func main() {
 		}
 		log.Printf("SQLite solution databases in %s (writer wait %s, busy timeout %s)", dir, dbal.SQLiteWriterWait(), dbal.SQLiteBusyTimeout())
 	} else if dsn == "" {
-		if engineType == dbal.EnginePostgres {
-			log.Fatal("DATABASE_URL is not set. Set it to the engine's administrative database, e.g. postgres://file4base:<password>@localhost:5432/postgres?sslmode=disable (docker compose sets it from POSTGRES_PASSWORD in .env).")
-		}
-		log.Fatal("DATABASE_URL is not set. Set it to the engine's administrative database, e.g. file4base:<password>@tcp(localhost:3306)/mysql (docker compose sets it from MARIADB_PASSWORD in .env).")
+		log.Fatal("DATABASE_URL is not set. Set it to the engine's administrative database, e.g. postgres://file4base:<password>@localhost:5432/postgres?sslmode=disable (docker compose sets it from POSTGRES_PASSWORD in .env).")
 	}
 
 	port := os.Getenv("SERVER_PORT")

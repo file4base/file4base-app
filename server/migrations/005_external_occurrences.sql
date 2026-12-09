@@ -1,4 +1,4 @@
--- File4Base System Catalog Migration 005 (PostgreSQL & MariaDB)
+-- File4Base System Catalog Migration 005 (PostgreSQL)
 --
 -- External table occurrences (#107): an occurrence of a table of another
 -- solution, reached through a file reference (FileMaker's External Data
@@ -48,11 +48,3 @@ ALTER TABLE sys_relationships ALTER COLUMN left_column_id DROP NOT NULL;
 ALTER TABLE sys_relationships ALTER COLUMN right_column_id DROP NOT NULL;
 ALTER TABLE sys_relationship_predicates ALTER COLUMN left_column_id DROP NOT NULL;
 ALTER TABLE sys_relationship_predicates ALTER COLUMN right_column_id DROP NOT NULL;
-
--- MariaDB, in place of the five statements above:
---
--- ALTER TABLE sys_table_occurrences MODIFY base_table_id VARCHAR(36) NULL;
--- ALTER TABLE sys_relationships MODIFY left_column_id VARCHAR(36) NULL;
--- ALTER TABLE sys_relationships MODIFY right_column_id VARCHAR(36) NULL;
--- ALTER TABLE sys_relationship_predicates MODIFY left_column_id VARCHAR(36) NULL;
--- ALTER TABLE sys_relationship_predicates MODIFY right_column_id VARCHAR(36) NULL;

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/google/uuid"
 )
 
@@ -104,7 +103,6 @@ func (s *Service) CreateLayout(ctx context.Context, name string, toID string, de
 	}
 
 	db := s.driver.DB()
-	dialect := s.driver.Dialect()
 
 	// Resolve table occurrence ID safely
 	var resolvedTOID string
@@ -112,32 +110,20 @@ func (s *Service) CreateLayout(ctx context.Context, name string, toID string, de
 		// 1. Check if toID is already a valid table occurrence ID
 		var checkID string
 		qCheck := `SELECT id FROM sys_table_occurrences WHERE id = $1 LIMIT 1`
-		if dialect.Engine() == dbal.EngineMariaDB {
-			qCheck = `SELECT id FROM sys_table_occurrences WHERE id = ? LIMIT 1`
-		}
 		if err := db.QueryRowContext(ctx, qCheck, toID).Scan(&checkID); err == nil {
 			resolvedTOID = checkID
 		} else {
 			// 2. Check if toID matches a base_table_id in sys_table_occurrences
 			qBase := `SELECT id FROM sys_table_occurrences WHERE base_table_id = $1 LIMIT 1`
-			if dialect.Engine() == dbal.EngineMariaDB {
-				qBase = `SELECT id FROM sys_table_occurrences WHERE base_table_id = ? LIMIT 1`
-			}
 			if err := db.QueryRowContext(ctx, qBase, toID).Scan(&checkID); err == nil {
 				resolvedTOID = checkID
 			} else {
 				// 3. Check if toID matches a table in sys_tables, create occurrence
 				var tID, tName string
 				qTbl := `SELECT id, name FROM sys_tables WHERE id = $1 OR name = $1 LIMIT 1`
-				if dialect.Engine() == dbal.EngineMariaDB {
-					qTbl = `SELECT id, name FROM sys_tables WHERE id = ? OR name = ? LIMIT 1`
-				}
 				if err := db.QueryRowContext(ctx, qTbl, toID).Scan(&tID, &tName); err == nil {
 					occID := uuid.NewString()
 					qIns := `INSERT INTO sys_table_occurrences (id, base_table_id, name, created_at) VALUES ($1, $2, $3, $4)`
-					if dialect.Engine() == dbal.EngineMariaDB {
-						qIns = `INSERT INTO sys_table_occurrences (id, base_table_id, name, created_at) VALUES (?, ?, ?, ?)`
-					}
 					if _, err := db.ExecContext(ctx, qIns, occID, tID, tName, time.Now().UTC()); err == nil {
 						resolvedTOID = occID
 					}
@@ -155,7 +141,7 @@ func (s *Service) CreateLayout(ctx context.Context, name string, toID string, de
 		// No table given: the first occurrence **by name**, so that a caller
 		// who leaves it out gets the same layout every time. Without the
 		// order this was whichever row the engine happened to return first,
-		// which differed between PostgreSQL and MariaDB.
+		// which may differ between engines.
 		var firstTOID string
 		err := db.QueryRowContext(ctx,
 			`SELECT id FROM sys_table_occurrences ORDER BY name ASC LIMIT 1`).Scan(&firstTOID)
@@ -177,9 +163,6 @@ func (s *Service) CreateLayout(ctx context.Context, name string, toID string, de
 	}
 
 	query := `INSERT INTO sys_layouts (id, name, table_occurrence_id, definition, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6)`
-	if dialect.Engine() == dbal.EngineMariaDB {
-		query = `INSERT INTO sys_layouts (id, name, table_occurrence_id, definition, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`
-	}
 
 	if _, err := db.ExecContext(ctx, query, layoutID, name, toID, defStr, now, now); err != nil {
 		return nil, fmt.Errorf("failed creating layout: %w", err)
@@ -199,9 +182,6 @@ func (s *Service) CreateLayout(ctx context.Context, name string, toID string, de
 func (s *Service) GetLayout(ctx context.Context, id string) (*LayoutMetadata, error) {
 	db := s.driver.DB()
 	query := `SELECT id, name, table_occurrence_id, definition, created_at, updated_at FROM sys_layouts WHERE id = $1 LIMIT 1`
-	if s.driver.Dialect().Engine() == dbal.EngineMariaDB {
-		query = `SELECT id, name, table_occurrence_id, definition, created_at, updated_at FROM sys_layouts WHERE id = ? LIMIT 1`
-	}
 
 	var l LayoutMetadata
 	var defStr string
@@ -241,7 +221,6 @@ func (s *Service) ListLayouts(ctx context.Context) ([]LayoutMetadata, error) {
 // UpdateLayout updates an existing layout's name and JSON definition
 func (s *Service) UpdateLayout(ctx context.Context, id string, name string, definition json.RawMessage) (*LayoutMetadata, error) {
 	db := s.driver.DB()
-	dialect := s.driver.Dialect()
 	now := time.Now().UTC()
 
 	defStr := string(definition)
@@ -250,9 +229,6 @@ func (s *Service) UpdateLayout(ctx context.Context, id string, name string, defi
 	}
 
 	query := `UPDATE sys_layouts SET name = $1, definition = $2, updated_at = $3 WHERE id = $4`
-	if dialect.Engine() == dbal.EngineMariaDB {
-		query = `UPDATE sys_layouts SET name = ?, definition = ?, updated_at = ? WHERE id = ?`
-	}
 
 	res, err := db.ExecContext(ctx, query, name, defStr, now, id)
 	if err != nil {
@@ -270,9 +246,6 @@ func (s *Service) UpdateLayout(ctx context.Context, id string, name string, defi
 func (s *Service) DeleteLayout(ctx context.Context, id string) error {
 	db := s.driver.DB()
 	query := `DELETE FROM sys_layouts WHERE id = $1`
-	if s.driver.Dialect().Engine() == dbal.EngineMariaDB {
-		query = `DELETE FROM sys_layouts WHERE id = ?`
-	}
 	_, err := db.ExecContext(ctx, query, id)
 	return err
 }

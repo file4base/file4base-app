@@ -310,11 +310,6 @@ func (s *Service) SetRolePrivileges(ctx context.Context, privileges []RolePrivil
 	qKeep := `INSERT INTO sys_privileges (role, bulk_export, bulk_import, updated_at) VALUES ($1, $2, $3, $4)
 		ON CONFLICT (role) DO UPDATE SET bulk_export = EXCLUDED.bulk_export, bulk_import = EXCLUDED.bulk_import, updated_at = EXCLUDED.updated_at`
 	switch s.driver.Dialect().Engine() {
-	case dbal.EngineMariaDB:
-		qFull = `INSERT INTO sys_privileges (role, bulk_export, bulk_import, fmrest, updated_at) VALUES (?, ?, ?, ?, ?)
-		ON DUPLICATE KEY UPDATE bulk_export = VALUES(bulk_export), bulk_import = VALUES(bulk_import), fmrest = VALUES(fmrest), updated_at = VALUES(updated_at)`
-		qKeep = `INSERT INTO sys_privileges (role, bulk_export, bulk_import, updated_at) VALUES (?, ?, ?, ?)
-		ON DUPLICATE KEY UPDATE bulk_export = VALUES(bulk_export), bulk_import = VALUES(bulk_import), updated_at = VALUES(updated_at)`
 	case dbal.EngineSQLite:
 		qFull = `INSERT INTO sys_privileges (role, bulk_export, bulk_import, fmrest, updated_at) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT (role) DO UPDATE SET bulk_export = excluded.bulk_export, bulk_import = excluded.bulk_import, fmrest = excluded.fmrest, updated_at = excluded.updated_at`

@@ -19,9 +19,8 @@ import (
 // Dates and timestamps are written as text by every path that writes
 // records: RFC 3339 with its "Z" (the import's notation, an auto-enter
 // stamp), a time of day on 1 January of year 0 or 1 (what earlier migrations
-// and the calculation engine write for a Time field). MariaDB's DATETIME and
-// DATE take none of these, and PostgreSQL has no year 0: each value is
-// stored, on both engines, as the instant or the day it names.
+// and the calculation engine write for a Time field). PostgreSQL has no year 0:
+// each value is stored, on both engines, as the instant or the day it names.
 func TestTemporalTextIsStoredOnEveryEngine(t *testing.T) {
 	ctx, schemaSvc, svc, driver := newTemporalSolution(t)
 	instant := func(v interface{}) string {
@@ -88,8 +87,7 @@ func TestTemporalTextIsStoredOnEveryEngine(t *testing.T) {
 	require.Equal(t, "2026-01-02 03:04:05", instant(row["stamps[3]"]), "an instant in a repetition, in UTC")
 
 	// Midnight on 1 January 0001, a Time field's midnight, is Go's zero
-	// time, which the MariaDB driver would send as 0000-00-00: it is stored
-	// as the midnight it is, and found as one.
+	// time: it is stored as the midnight it is, and found as one.
 	midnight, err := svc.InsertRow(ctx, "visits", map[string]interface{}{"name": "midnight", "clock": "0000-01-01T00:00:00Z"})
 	require.NoError(t, err, "a Time field's midnight")
 	var stored string

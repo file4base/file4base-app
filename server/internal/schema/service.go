@@ -28,9 +28,6 @@ var ErrTableExists = errors.New("table already exists")
 // A physical table outside the catalog makes CREATE TABLE itself fail.
 func (s *Service) tableNameTaken(ctx context.Context, name string) (bool, error) {
 	q := `SELECT COUNT(*) FROM sys_tables WHERE name = $1`
-	if s.driver.Dialect().Engine() == dbal.EngineMariaDB {
-		q = `SELECT COUNT(*) FROM sys_tables WHERE name = ?`
-	}
 	var n int
 	if err := s.driver.DB().QueryRowContext(ctx, q, name).Scan(&n); err != nil {
 		return false, err
@@ -235,7 +232,7 @@ func (s *Service) EnsureSystemTables(ctx context.Context) error {
 // no built-in default credentials.
 func (s *Service) EnsureSystemTablesWithCredentials(ctx context.Context, initialOwnerUser, initialOwnerPassword string) error {
 	// The catalog is the same on every engine except its timestamp columns,
-	// whose type and default differ (TIMESTAMPTZ / DATETIME(6)).
+	// whose type and default differ.
 	ts := s.driver.Dialect().TimestampColumn()
 	// The same type with no default, for a time that may not have happened
 	// yet, such as a schedule's next or last run.
@@ -538,8 +535,8 @@ func (s *Service) EnsureSystemTablesWithCredentials(ctx context.Context, initial
 	// Privilege sets and the account column that points at one (see
 	// privilege_sets.go and docs/specs/privilege_sets.md).
 	queries = append(queries, privilegeSetDDL(ts, s.driver.Dialect().Engine())...)
-	// The record ID allocators of MariaDB and SQLite (see dbal.RecordIDsTable).
-	if e := s.driver.Dialect().Engine(); e == dbal.EngineMariaDB || e == dbal.EngineSQLite {
+	// The record ID allocators of SQLite (see dbal.RecordIDsTable).
+	if s.driver.Dialect().Engine() == dbal.EngineSQLite {
 		queries = append(queries, dbal.RecordIDsTableSQL)
 	}
 
@@ -718,18 +715,12 @@ func (s *Service) CreateTable(ctx context.Context, displayName, customName strin
 
 	// Insert into sys_tables
 	insertTableSQL := `INSERT INTO sys_tables (id, name, display_name, created_at, updated_at) VALUES ($1, $2, $3, $4, $5)`
-	if dialect.Engine() == dbal.EngineMariaDB {
-		insertTableSQL = `INSERT INTO sys_tables (id, name, display_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`
-	}
 	if _, err := tx.ExecContext(ctx, insertTableSQL, tableID, name, displayName, now, now); err != nil {
 		return nil, fmt.Errorf("failed registering table in sys_tables: %w", err)
 	}
 
 	// Insert into sys_columns
 	insertColSQL := `INSERT INTO sys_columns (id, table_id, name, display_name, field_type, is_nullable, is_primary_key, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`
-	if dialect.Engine() == dbal.EngineMariaDB {
-		insertColSQL = `INSERT INTO sys_columns (id, table_id, name, display_name, field_type, is_nullable, is_primary_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-	}
 	if _, err := tx.ExecContext(ctx, insertColSQL, pkColumn.ID, tableID, pkColumn.Name, pkColumn.DisplayName, string(pkColumn.FieldType), pkColumn.IsNullable, pkColumn.IsPrimaryKey, now); err != nil {
 		return nil, fmt.Errorf("failed registering primary key column: %w", err)
 	}
@@ -749,9 +740,6 @@ func (s *Service) CreateTable(ctx context.Context, displayName, customName strin
 	xPos, yPos := firstFreePosition(taken)
 
 	insertOccSQL := `INSERT INTO sys_table_occurrences (id, base_table_id, name, x_pos, y_pos, created_at) VALUES ($1, $2, $3, $4, $5, $6)`
-	if dialect.Engine() == dbal.EngineMariaDB {
-		insertOccSQL = `INSERT INTO sys_table_occurrences (id, base_table_id, name, x_pos, y_pos, created_at) VALUES (?, ?, ?, ?, ?, ?)`
-	}
 	if _, err := tx.ExecContext(ctx, insertOccSQL, occID, tableID, name, xPos, yPos, now); err != nil {
 		return nil, fmt.Errorf("failed creating default table occurrence: %w", err)
 	}
@@ -822,9 +810,6 @@ func (s *Service) addColumn(ctx context.Context, tableID string, col ColumnMetad
 	db := s.driver.DB()
 	var tableName string
 	qTable := `SELECT name FROM sys_tables WHERE id = $1`
-	if s.driver.Dialect().Engine() == dbal.EngineMariaDB {
-		qTable = `SELECT name FROM sys_tables WHERE id = ?`
-	}
 	if err := db.QueryRowContext(ctx, qTable, tableID).Scan(&tableName); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, fmt.Errorf("table not found: %s", tableID)
@@ -888,9 +873,6 @@ func (s *Service) addColumn(ctx context.Context, tableID string, col ColumnMetad
 
 	// Insert into sys_columns
 	insertColSQL := `INSERT INTO sys_columns (id, table_id, name, display_name, field_type, is_nullable, is_primary_key, default_value, calculation_formula, validation_rules, created_at, max_repetitions, source_field_id, source_type) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`
-	if dialect.Engine() == dbal.EngineMariaDB {
-		insertColSQL = `INSERT INTO sys_columns (id, table_id, name, display_name, field_type, is_nullable, is_primary_key, default_value, calculation_formula, validation_rules, created_at, max_repetitions, source_field_id, source_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-	}
 	if _, err := tx.ExecContext(ctx, insertColSQL, col.ID, col.TableID, col.Name, col.DisplayName, string(col.FieldType), col.IsNullable, col.IsPrimaryKey, col.DefaultValue, col.CalculationFormula, col.ValidationRules, col.CreatedAt, col.MaxRepetitions, nullable(col.SourceFieldID), nullable(col.SourceType)); err != nil {
 		return nil, fmt.Errorf("failed registering column in sys_columns: %w", err)
 	}
@@ -909,11 +891,7 @@ func (s *Service) addColumn(ctx context.Context, tableID string, col ColumnMetad
 // field's "unique" validation rule, so two concurrent writes cannot both
 // store the same value (#15). Null and blank values are not constrained: an
 // empty field is only rejected by "not empty".
-//
-// PostgreSQL uses a partial unique index. MariaDB has none, and cannot index
-// a LONGTEXT column without a key length, so it indexes a generated column
-// holding the SHA-256 of the value, which is NULL when the value is empty
-// (MariaDB allows repeated NULLs in a unique index).
+// It is a partial unique index.
 func (s *Service) syncUniqueIndex(ctx context.Context, db interface {
 	ExecContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error)
 }, table, field string, fieldType dbal.AgnosticFieldType, rules *validation.Rules) error {
@@ -930,34 +908,6 @@ func (s *Service) syncUniqueIndex(ctx context.Context, db interface {
 	switch fieldType {
 	case dbal.FieldTypeNumber, dbal.FieldTypeDate, dbal.FieldTypeTimestamp, dbal.FieldTypeBoolean, dbal.FieldTypeContainer:
 		blankIsEmpty = false
-	}
-
-	if dialect.Engine() == dbal.EngineMariaDB {
-		if !wanted {
-			// The index goes with its generated column; neither may exist yet.
-			_, _ = db.ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s DROP INDEX %s", qTable, index))
-			_, _ = db.ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s", qTable, index))
-			return nil
-		}
-		// Already unique: adding the column and index again would fail.
-		var present int
-		if err := s.driver.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.statistics
-			WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ?`, table, name).Scan(&present); err != nil {
-			return fmt.Errorf("the unique index of %s could not be looked up: %w", field, err)
-		}
-		if present > 0 {
-			return nil
-		}
-		value := fmt.Sprintf("CAST(%s AS CHAR)", qField)
-		if blankIsEmpty {
-			value = fmt.Sprintf("NULLIF(%s, '')", value)
-		}
-		q := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s CHAR(64) AS (SHA2(%s, 256)) VIRTUAL, ADD UNIQUE INDEX %s (%s)",
-			qTable, index, value, index, index)
-		if _, err := db.ExecContext(ctx, q); err != nil {
-			return fmt.Errorf("%w: field %s cannot be unique: some records already share a value (%v)", ErrInvalidFieldOptions, field, err)
-		}
-		return nil
 	}
 
 	if !wanted {
@@ -998,9 +948,6 @@ func (s *Service) DeleteColumn(ctx context.Context, tableID string, columnID str
 	// 1. Get table name
 	var tableName string
 	qTable := `SELECT name FROM sys_tables WHERE id = $1`
-	if dialect.Engine() == dbal.EngineMariaDB {
-		qTable = `SELECT name FROM sys_tables WHERE id = ?`
-	}
 	if err := db.QueryRowContext(ctx, qTable, tableID).Scan(&tableName); err != nil {
 		return fmt.Errorf("table not found: %w", err)
 	}
@@ -1009,9 +956,6 @@ func (s *Service) DeleteColumn(ctx context.Context, tableID string, columnID str
 	var colName, sourceFieldID string
 	var isPrimaryKey bool
 	qCol := `SELECT name, is_primary_key, COALESCE(source_field_id, '') FROM sys_columns WHERE id = $1 AND table_id = $2`
-	if dialect.Engine() == dbal.EngineMariaDB {
-		qCol = `SELECT name, is_primary_key, COALESCE(source_field_id, '') FROM sys_columns WHERE id = ? AND table_id = ?`
-	}
 	if err := db.QueryRowContext(ctx, qCol, columnID, tableID).Scan(&colName, &isPrimaryKey, &sourceFieldID); err != nil {
 		return fmt.Errorf("column not found: %w", err)
 	}
@@ -1084,9 +1028,6 @@ func (s *Service) DeleteColumn(ctx context.Context, tableID string, columnID str
 	}
 
 	deleteSQL := `DELETE FROM sys_columns WHERE id = $1`
-	if dialect.Engine() == dbal.EngineMariaDB {
-		deleteSQL = `DELETE FROM sys_columns WHERE id = ?`
-	}
 	if _, err := tx.ExecContext(ctx, deleteSQL, columnID); err != nil {
 		return fmt.Errorf("failed removing column from sys_columns: %w", err)
 	}
@@ -1164,41 +1105,6 @@ func (s *Service) UpdateColumn(ctx context.Context, tableID string, columnID str
 	}
 
 	db := s.driver.DB()
-	dialect := s.driver.Dialect()
-
-	if dialect.Engine() == dbal.EngineMariaDB {
-		sets := []string{"display_name = ?"}
-		args := []interface{}{opts.DisplayName}
-		if opts.UpdateRepetitions {
-			sets = append(sets, "max_repetitions = ?")
-			args = append(args, opts.MaxRepetitions)
-		}
-		if opts.UpdateCalculation {
-			sets = append(sets, "calculation_formula = ?")
-			args = append(args, opts.CalculationFormula)
-		}
-		if opts.UpdateValidation {
-			sets = append(sets, "validation_rules = ?")
-			args = append(args, opts.ValidationRules)
-		}
-		args = append(args, columnID, tableID)
-
-		qUpdate := fmt.Sprintf("UPDATE sys_columns SET %s WHERE id = ? AND table_id = ?", strings.Join(sets, ", "))
-		if _, err := db.ExecContext(ctx, qUpdate, args...); err != nil {
-			return nil, err
-		}
-		var col ColumnMetadata
-		qGet := `SELECT id, table_id, name, display_name, field_type, is_nullable, is_primary_key, default_value, calculation_formula, validation_rules, created_at, max_repetitions FROM sys_columns WHERE id = ?`
-		if err := db.QueryRowContext(ctx, qGet, columnID).Scan(&col.ID, &col.TableID, &col.Name, &col.DisplayName, &col.FieldType, &col.IsNullable, &col.IsPrimaryKey, &col.DefaultValue, &col.CalculationFormula, &col.ValidationRules, &col.CreatedAt, &col.MaxRepetitions); err != nil {
-			return nil, err
-		}
-		if retype != nil {
-			if err := retype(ctx); err != nil {
-				return nil, err
-			}
-		}
-		return &col, nil
-	}
 
 	sets := []string{"display_name = $1"}
 	args := []interface{}{opts.DisplayName}
@@ -1276,9 +1182,6 @@ func (s *Service) TableByName(ctx context.Context, name string) (table *TableMet
 		return nil, false, err
 	}
 	query := `SELECT id, name, display_name, COALESCE(description, ''), created_at, updated_at FROM sys_tables WHERE name = $1`
-	if s.driver.Dialect().Engine() == dbal.EngineMariaDB {
-		query = `SELECT id, name, display_name, COALESCE(description, ''), created_at, updated_at FROM sys_tables WHERE name = ?`
-	}
 	var t TableMetadata
 	err = s.driver.DB().QueryRowContext(ctx, query, name).Scan(&t.ID, &t.Name, &t.DisplayName, &t.Description, &t.CreatedAt, &t.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1287,7 +1190,8 @@ func (s *Service) TableByName(ctx context.Context, name string) (table *TableMet
 	if err != nil {
 		return nil, false, err
 	}
-	// MariaDB compares names without case: the table is the one named so.
+	// A collation that compared names without case would find another table:
+	// the table is the one named so.
 	if t.Name != name {
 		return nil, false, nil
 	}
@@ -1301,9 +1205,6 @@ func (s *Service) TableByName(ctx context.Context, name string) (table *TableMet
 // source_field_id (#107), in the order they were created.
 func (s *Service) tableColumns(ctx context.Context, tableID string) ([]ColumnMetadata, error) {
 	colQuery := `SELECT id, table_id, name, display_name, field_type, is_nullable, is_primary_key, default_value, calculation_formula, validation_rules, created_at, max_repetitions, COALESCE(source_field_id, ''), COALESCE(source_type, '') FROM sys_columns WHERE table_id = $1 ORDER BY created_at ASC`
-	if s.driver.Dialect().Engine() == dbal.EngineMariaDB {
-		colQuery = `SELECT id, table_id, name, display_name, field_type, is_nullable, is_primary_key, default_value, calculation_formula, validation_rules, created_at, max_repetitions, COALESCE(source_field_id, ''), COALESCE(source_type, '') FROM sys_columns WHERE table_id = ? ORDER BY created_at ASC`
-	}
 	rows, err := s.driver.DB().QueryContext(ctx, colQuery, tableID)
 	if err != nil {
 		return nil, err
@@ -1330,9 +1231,6 @@ func (s *Service) DeleteTable(ctx context.Context, tableID string) error {
 	// 1. Look up the physical table name
 	var tableName string
 	qTable := `SELECT name FROM sys_tables WHERE id = $1`
-	if dialect.Engine() == dbal.EngineMariaDB {
-		qTable = `SELECT name FROM sys_tables WHERE id = ?`
-	}
 	if err := db.QueryRowContext(ctx, qTable, tableID).Scan(&tableName); err != nil {
 		if err == sql.ErrNoRows {
 			return fmt.Errorf("table not found: %s", tableID)
@@ -1368,9 +1266,6 @@ func (s *Service) DeleteTable(ctx context.Context, tableID string) error {
 
 	// 3. Delete from sys_tables (cascades to sys_columns and sys_table_occurrences via FK)
 	delSQL := `DELETE FROM sys_tables WHERE id = $1`
-	if dialect.Engine() == dbal.EngineMariaDB {
-		delSQL = `DELETE FROM sys_tables WHERE id = ?`
-	}
 	if _, err := tx.ExecContext(ctx, delSQL, tableID); err != nil {
 		return fmt.Errorf("failed deleting table metadata: %w", err)
 	}
@@ -1386,13 +1281,9 @@ func (s *Service) RenameTable(ctx context.Context, tableID string, newDisplayNam
 	}
 
 	db := s.driver.DB()
-	dialect := s.driver.Dialect()
 	now := time.Now().UTC()
 
 	updSQL := `UPDATE sys_tables SET display_name = $1, updated_at = $2 WHERE id = $3`
-	if dialect.Engine() == dbal.EngineMariaDB {
-		updSQL = `UPDATE sys_tables SET display_name = ?, updated_at = ? WHERE id = ?`
-	}
 	res, err := db.ExecContext(ctx, updSQL, newDisplayName, now, tableID)
 	if err != nil {
 		return nil, fmt.Errorf("failed updating table display_name: %w", err)
@@ -1405,9 +1296,6 @@ func (s *Service) RenameTable(ctx context.Context, tableID string, newDisplayNam
 	// Return updated record
 	var t TableMetadata
 	selSQL := `SELECT id, name, display_name, COALESCE(description,''), created_at, updated_at FROM sys_tables WHERE id = $1`
-	if dialect.Engine() == dbal.EngineMariaDB {
-		selSQL = `SELECT id, name, display_name, COALESCE(description,''), created_at, updated_at FROM sys_tables WHERE id = ?`
-	}
 	if err := db.QueryRowContext(ctx, selSQL, tableID).Scan(&t.ID, &t.Name, &t.DisplayName, &t.Description, &t.CreatedAt, &t.UpdatedAt); err != nil {
 		return nil, err
 	}
@@ -1417,14 +1305,10 @@ func (s *Service) RenameTable(ctx context.Context, tableID string, newDisplayNam
 // DuplicateTable creates a new table with the same structure as an existing table.
 func (s *Service) DuplicateTable(ctx context.Context, tableID string) (*TableMetadata, error) {
 	db := s.driver.DB()
-	dialect := s.driver.Dialect()
 
 	// 1. Fetch original table metadata
 	var origName, origDisplayName string
 	qTable := `SELECT name, display_name FROM sys_tables WHERE id = $1`
-	if dialect.Engine() == dbal.EngineMariaDB {
-		qTable = `SELECT name, display_name FROM sys_tables WHERE id = ?`
-	}
 	if err := db.QueryRowContext(ctx, qTable, tableID).Scan(&origName, &origDisplayName); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, fmt.Errorf("table not found: %s", tableID)
@@ -1434,9 +1318,6 @@ func (s *Service) DuplicateTable(ctx context.Context, tableID string) (*TableMet
 
 	// 2. Fetch columns of the original table (excluding PK)
 	colQuery := `SELECT name, display_name, field_type, is_nullable, is_primary_key, default_value, calculation_formula, validation_rules, max_repetitions FROM sys_columns WHERE table_id = $1 ORDER BY created_at ASC`
-	if dialect.Engine() == dbal.EngineMariaDB {
-		colQuery = `SELECT name, display_name, field_type, is_nullable, is_primary_key, default_value, calculation_formula, validation_rules, max_repetitions FROM sys_columns WHERE table_id = ? ORDER BY created_at ASC`
-	}
 	cRows, err := db.QueryContext(ctx, colQuery, tableID)
 	if err != nil {
 		return nil, err
@@ -1511,9 +1392,6 @@ func (s *Service) TruncateTable(ctx context.Context, tableID string) error {
 
 	var tableName string
 	qTable := `SELECT name FROM sys_tables WHERE id = $1`
-	if dialect.Engine() == dbal.EngineMariaDB {
-		qTable = `SELECT name FROM sys_tables WHERE id = ?`
-	}
 	if err := db.QueryRowContext(ctx, qTable, tableID).Scan(&tableName); err != nil {
 		if err == sql.ErrNoRows {
 			return fmt.Errorf("table not found: %s", tableID)

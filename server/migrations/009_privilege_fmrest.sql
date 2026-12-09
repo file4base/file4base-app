@@ -1,4 +1,4 @@
--- File4Base System Catalog Migration 009 (PostgreSQL & MariaDB)
+-- File4Base System Catalog Migration 009 (PostgreSQL)
 --
 -- Access through the FileMaker Data API at /fmi/data (#208), granted per
 -- account role like the bulk capabilities of #39. It is FileMaker's fmrest

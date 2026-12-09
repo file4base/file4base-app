@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-
-	"github.com/file4base/file4base-app/server/internal/dbal"
 )
 
 // ErrExternalUnavailable is returned when a request reaches a table
@@ -276,10 +274,6 @@ func (s *Service) ResolveFieldMarker(ctx context.Context, table, name string) (s
 	}
 	query := `SELECT c.name FROM sys_columns c JOIN sys_tables t ON t.id = c.table_id
 		WHERE t.name = $1 AND c.source_field_id = $2`
-	if s.driver.Dialect().Engine() == dbal.EngineMariaDB {
-		query = `SELECT c.name FROM sys_columns c JOIN sys_tables t ON t.id = c.table_id
-		WHERE t.name = ? AND c.source_field_id = ?`
-	}
 	var names []string
 	if id != "" {
 		rows, err := s.driver.DB().QueryContext(ctx, query, table, id)

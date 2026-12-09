@@ -17,7 +17,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"modernc.org/sqlite"
@@ -361,10 +360,6 @@ func lockError(err error) bool {
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) {
 		return pe.Code == "40P01" || pe.Code == "40001" || pe.Code == "55P03" || pe.Code == "57014"
-	}
-	var me *mysql.MySQLError
-	if errors.As(err, &me) {
-		return me.Number == 1205 || me.Number == 1213
 	}
 	return strings.Contains(err.Error(), "database is locked")
 }

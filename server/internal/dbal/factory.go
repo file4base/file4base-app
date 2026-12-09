@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"modernc.org/sqlite"
@@ -59,22 +58,11 @@ func Connect(cfg DriverConfig) (DatabaseDriver, error) {
 		return NewGenericDriver(dialect, db), nil
 	}
 
-	var driverName string
-	switch cfg.EngineType {
-	case EnginePostgres:
-		driverName = "pgx"
-	case EngineMariaDB:
-		driverName = "mysql"
-	default:
+	if cfg.EngineType != EnginePostgres {
 		return nil, fmt.Errorf("no standard SQL driver available for engine: %s", cfg.EngineType)
 	}
 
-	dsn, err := NormalizeDSN(cfg.EngineType, cfg.DSN)
-	if err != nil {
-		return nil, err
-	}
-
-	db, err := sql.Open(driverName, dsn)
+	db, err := sql.Open("pgx", cfg.DSN)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database connection: %w", err)
 	}
@@ -82,13 +70,17 @@ func Connect(cfg DriverConfig) (DatabaseDriver, error) {
 	return NewGenericDriver(dialect, db), nil
 }
 
+// ErrMariaDBUnsupported is the error a server configured for MariaDB starts
+// with: MariaDB is no longer a File4Base database engine (#296).
+var ErrMariaDBUnsupported = errors.New("MariaDB is no longer supported as the File4Base database (see the upgrade notes in CHANGELOG.md); set DB_ENGINE=sqlite or postgres")
+
 // ParseEngineType converts a string to an EngineType
 func ParseEngineType(val string) (EngineType, error) {
 	switch strings.ToLower(strings.TrimSpace(val)) {
 	case "postgres", "postgresql", "pg":
 		return EnginePostgres, nil
 	case "mariadb", "mysql":
-		return EngineMariaDB, nil
+		return "", fmt.Errorf("%w (DB_ENGINE=%s)", ErrMariaDBUnsupported, strings.TrimSpace(val))
 	case "sqlite", "sqlite3":
 		return EngineSQLite, nil
 	default:
@@ -97,14 +89,10 @@ func ParseEngineType(val string) (EngineType, error) {
 }
 
 // IsUndefinedTable reports whether err is the engine saying a table does not
-// exist (PostgreSQL 42P01, MariaDB 1146, SQLite "no such table").
+// exist (PostgreSQL 42P01, SQLite "no such table").
 func IsUndefinedTable(err error) bool {
 	if err == nil {
 		return false
-	}
-	var my *mysql.MySQLError
-	if errors.As(err, &my) {
-		return my.Number == 1146
 	}
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) {
@@ -122,10 +110,6 @@ func IsUndefinedTable(err error) bool {
 func IsDuplicateKey(err error) bool {
 	if err == nil {
 		return false
-	}
-	var my *mysql.MySQLError
-	if errors.As(err, &my) {
-		return my.Number == 1062
 	}
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) {

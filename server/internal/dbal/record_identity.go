@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -20,10 +19,9 @@ import (
 // from the table's allocator before the record exists (data.ReserveRecordIDs),
 // so a formula computed for a new record knows it and a create that fails
 // spends it, as FileMaker's do: on PostgreSQL the column's identity
-// sequence, on MariaDB a row of RecordIDsTable, as the AUTO_INCREMENT counter
-// cannot be read and advanced atomically. The engine's own default (the
-// identity, AUTO_INCREMENT) only numbers the records a table holds when it
-// is given the column.
+// sequence, on SQLite a row of RecordIDsTable. The engine's own default (the
+// identity) only numbers the records a table holds when it is given the
+// column.
 
 // ModCountColumn is the column a user table counts each record's committed
 // changes in, from 0 for a record never modified. Like CreationOrderColumn it
@@ -31,24 +29,15 @@ import (
 const ModCountColumn = "f4b$mod_count"
 
 // ModCountType is the definition of the modification count column. A table
-// given it holds 0 in every record: on PostgreSQL 11 and later and on MariaDB
-// 10.3 and later the column is added without rewriting the table.
+// given it holds 0 in every record: on PostgreSQL 11 and later the column is
+// added without rewriting the table.
 const ModCountType = "BIGINT NOT NULL DEFAULT 0"
 
 // AddModCountSQL gives an existing table the modification count column, with
-// the bounded lock wait of AddCreationOrderSQL. On MariaDB it insists on an
-// instant change: a table that would have to be rebuilt (a compressed one)
-// is left without the column rather than rebuilt at sign-in.
-func AddModCountSQL(dialect Dialect, tableName string, lockWait int) string {
-	wait, instant := "", ""
-	if dialect.Engine() == EngineMariaDB {
-		if lockWait > 0 {
-			wait = fmt.Sprintf(" WAIT %d", lockWait)
-		}
-		instant = ", ALGORITHM=INSTANT"
-	}
-	return fmt.Sprintf("ALTER TABLE %s%s ADD COLUMN %s %s%s", dialect.QuoteIdentifier(tableName), wait,
-		dialect.QuoteIdentifier(ModCountColumn), ModCountType, instant)
+// the bounded lock wait of AddCreationOrderSQL.
+func AddModCountSQL(dialect Dialect, tableName string) string {
+	return fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", dialect.QuoteIdentifier(tableName),
+		dialect.QuoteIdentifier(ModCountColumn), ModCountType)
 }
 
 // MaxRecordIdentity bounds the record IDs and modification counts a record
@@ -59,12 +48,6 @@ const MaxRecordIdentity int64 = 1 << 62
 // IsRecordIDConflict reports whether err is an insert refused because
 // another record holds the record ID it gives (CreationOrderColumn).
 func IsRecordIDConflict(err error) bool {
-	var my *mysql.MySQLError
-	if errors.As(err, &my) {
-		// "Duplicate entry '12' for key 'f4b$creation_order'": the key is
-		// last, after the value, which may hold anything.
-		return my.Number == 1062 && strings.HasSuffix(strings.TrimSpace(my.Message), CreationOrderColumn+"'")
-	}
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) {
 		return pg.Code == "23505" && strings.Contains(pg.ConstraintName, CreationOrderColumn)
@@ -73,10 +56,10 @@ func IsRecordIDConflict(err error) bool {
 	return strings.Contains(err.Error(), "UNIQUE constraint failed") && strings.Contains(err.Error(), "."+CreationOrderColumn)
 }
 
-// RecordIDsTable is, on MariaDB, the allocator of each user table's record
+// RecordIDsTable is, on SQLite, the allocator of each user table's record
 // IDs: the last ID given, by table name. A table has no row until its first
 // ID is reserved, which seeds it past every ID the table already holds or
-// its AUTO_INCREMENT counter has passed.
+// its AUTOINCREMENT counter has passed.
 const RecordIDsTable = "sys_record_ids"
 
 // RecordIDsTableSQL creates RecordIDsTable. PostgreSQL has no use for it.
@@ -95,8 +78,8 @@ func RecordIDSequenceSQL(placeholder string) string {
 
 // OverridingSystemValue is what a PostgreSQL INSERT that gives the creation
 // order column its value says between its column list and VALUES: the
-// column is GENERATED ALWAYS. Empty on MariaDB, which takes the value given
-// to an AUTO_INCREMENT column and moves its counter past it.
+// column is GENERATED ALWAYS. Empty on SQLite, which takes the value given
+// to its INTEGER PRIMARY KEY and moves its counter past it.
 func OverridingSystemValue(engine EngineType) string {
 	if engine == EnginePostgres {
 		return " OVERRIDING SYSTEM VALUE"

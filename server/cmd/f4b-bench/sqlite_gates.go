@@ -19,8 +19,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/go-sql-driver/mysql"
-
 	"github.com/file4base/file4base-app/server/internal/dbal"
 )
 
@@ -29,14 +27,6 @@ func pgUser(dsn string) string {
 		return u.User.Username()
 	}
 	return "postgres"
-}
-
-func mariaCredentials(dsn string) (string, string) {
-	cfg, err := mysql.ParseDSN(dsn)
-	if err != nil {
-		return "root", ""
-	}
-	return cfg.User, cfg.Passwd
 }
 
 const (

@@ -156,8 +156,7 @@ the answer names the first problem.
 **Validated before it is written.** Each record is validated in the import's
 transaction before it is written, so a skipped record writes nothing to undo.
 A savepoint per row would have let the database refuse a row instead, but it
-made a 10 000-row import 2.2 times slower on PostgreSQL (0.64 s → 1.41 s) and
-1.3 times on MariaDB.
+made a 10 000-row import 2.2 times slower on PostgreSQL (0.64 s → 1.41 s).
 
 ## One transaction
 

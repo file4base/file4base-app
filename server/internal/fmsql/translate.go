@@ -73,8 +73,8 @@ type translator struct {
 	src string
 	d   dbal.Dialect
 	pg  bool
-	// sqlite is set on SQLite, which takes MariaDB's shape of the query but
-	// its own types, text collation and operators.
+	// sqlite is set on SQLite, which has its own types, text collation and
+	// operators.
 	sqlite bool
 	args   []Value
 	params []param
@@ -98,7 +98,6 @@ func Translate(stmt *Select, catalog Catalog, d dbal.Dialect, args []Value, opts
 	switch d.Engine() {
 	case dbal.EnginePostgres:
 		t.pg = true
-	case dbal.EngineMariaDB:
 	case dbal.EngineSQLite:
 		t.sqlite = true
 	default:
@@ -1086,17 +1085,14 @@ func (t *translator) binary(x *Binary, how int) (string, error) {
 		if t.pg {
 			return t.collate("NULLIF("+l+" || "+r+", '')", how), nil
 		}
-		if t.sqlite {
-			return "NULLIF(" + l + " || " + r + ", '')", nil
-		}
-		return "NULLIF(CONCAT(" + l + ", " + r + "), '')", nil
+		return "NULLIF(" + l + " || " + r + ", '')", nil
 	}
 	if x.Op == "/" {
 		// A division by zero is nothing, on both engines; PostgreSQL would
 		// divide two whole numbers, as two counts, to a whole number.
 		if t.pg {
 			l = "CAST(" + l + " AS NUMERIC)"
-		} else if t.sqlite {
+		} else {
 			// SQLite divides two integers as an integer.
 			l = "CAST(" + l + " AS REAL)"
 		}
@@ -1163,7 +1159,7 @@ func (t *translator) collateKind(s string, k Kind, how int) string {
 }
 
 // collate makes a text expression sort by code point on PostgreSQL, where
-// ordered asks for it; MariaDB already compares every text as binary.
+// ordered asks for it; SQLite compares every text as BINARY (textCollation).
 func (t *translator) collate(s string, how int) string {
 	if !t.pg || how&ordered == 0 {
 		return s
@@ -1181,9 +1177,6 @@ func (t *translator) bind(v Value) string {
 	switch base(v.Kind) {
 	case KindNumber:
 		typ = "NUMERIC"
-		if !t.pg && !t.sqlite {
-			typ = "DECIMAL(65, 30)"
-		}
 	case KindDate:
 		typ = "DATE"
 		if t.sqlite {
@@ -1194,19 +1187,13 @@ func (t *translator) bind(v Value) string {
 	case KindTimestamp:
 		at, _ := time.Parse(timestampLayout, v.Text)
 		at = at.UTC()
-		arg = dbal.TemporalValue(t.d.Engine(), dbal.FieldTypeTimestamp, at)
+		arg = dbal.NormalizeTemporal(dbal.FieldTypeTimestamp, at)
 		typ = "TIMESTAMPTZ"
-		if !t.pg {
-			typ = "DATETIME(6)"
-		}
 		if t.sqlite {
 			typ = "TEXT"
 		}
 	default:
 		typ = "TEXT"
-		if !t.pg && !t.sqlite {
-			typ = "CHAR CHARACTER SET utf8mb4"
-		}
 	}
 	t.params = append(t.params, param{arg: arg, key: typ + "\x00" + v.Text})
 	s := "CAST(" + paramMark + strconv.Itoa(len(t.params)-1) + paramMark + " AS " + typ + ")"
@@ -1216,18 +1203,10 @@ func (t *translator) bind(v Value) string {
 	return s
 }
 
-// mariaCollation compares text by code point, trailing spaces included, as
-// PostgreSQL's "C" does: utf8mb4_bin would ignore them.
-const mariaCollation = "utf8mb4_nopad_bin"
-
-// textCollation is the collation a text compares with on MariaDB and SQLite.
-// SQLite's BINARY is by code point and keeps trailing spaces, as
-// mariaCollation does.
+// textCollation is the collation a text compares with on SQLite: BINARY is
+// by code point and keeps trailing spaces, as PostgreSQL's "C" does.
 func (t *translator) textCollation() string {
-	if t.sqlite {
-		return " COLLATE BINARY"
-	}
-	return " COLLATE " + mariaCollation
+	return " COLLATE BINARY"
 }
 
 // A param is a value bound to the statement: key is its type and value.

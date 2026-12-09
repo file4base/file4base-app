@@ -116,15 +116,15 @@ var plainDecimal = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
 
 // RoundingOf reports whether held, a value read from a number column of the
 // engine, is the column's rounding of the number text, a plain decimal kept
-// beside it (sys_source_values): the double SQLite holds for it, or the 10
-// decimals of MariaDB's DECIMAL(65,10). PostgreSQL's column is exact.
+// beside it (sys_source_values): the double SQLite holds for it.
+// PostgreSQL's column is exact.
 // The text is then the number the record holds, and stands for the value.
 // Any other text, such as "001.200" kept beside 1200, a text in another
 // locale ("7.125" beside 7125) or the same number written otherwise
 // ("12.50" beside 12.5), is not.
 func RoundingOf(engine EngineType, text string, held interface{}) bool {
 	text = strings.TrimSpace(text)
-	if (engine != EngineSQLite && engine != EngineMariaDB) || held == nil || !plainDecimal.MatchString(text) {
+	if engine != EngineSQLite || held == nil || !plainDecimal.MatchString(text) {
 		return false
 	}
 	exact, ok := parseBoundedDecimal(text)
@@ -149,9 +149,6 @@ func RoundingOf(engine EngineType, text string, held interface{}) bool {
 	stored, err := decimal.NewFromString(heldText)
 	if err != nil || stored.Equal(exact) {
 		return false
-	}
-	if engine == EngineMariaDB {
-		return exact.Round(10).Equal(stored)
 	}
 	if double, ok := sqliteDouble(text); ok {
 		if d, err := decimal.NewFromString(double); err == nil && d.Equal(stored) {

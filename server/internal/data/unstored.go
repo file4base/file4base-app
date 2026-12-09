@@ -79,9 +79,9 @@ type relatedReader struct {
 	overflow map[string]bool
 	sums     map[string]calc.RelatedTotals
 	// sqlTables keeps the fields of each table an ExecuteSQL query reads.
-	sqlTables        map[string]*fmsql.Table
-	mariaNumberTexts map[numberTextsKey]sourcetext.Texts
-	mariaTextsLoaded map[numberTextsKey]bool
+	sqlTables         map[string]*fmsql.Table
+	numberTexts       map[numberTextsKey]sourcetext.Texts
+	numberTextsLoaded map[numberTextsKey]bool
 }
 
 // readState is what the readers of every solution a request reaches share.
@@ -250,7 +250,7 @@ func (r *relatedReader) fill(ctx context.Context, tableName string, rows []map[s
 	}
 	// The formulas read the numbers SQLite holds as doubles from their kept
 	// texts; the records are handed back as they were read. Related records
-	// carry theirs already, read once per table (mariaTableNumberTexts).
+	// carry theirs already, read once per table (tableNumberTexts).
 	if r.depth == 0 {
 		detach, err := attachExactInputs(ctx, r.s.driver.DB(), r.s.driver.Dialect(), tableName, rows)
 		if err != nil {

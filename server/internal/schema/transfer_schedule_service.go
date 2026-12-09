@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/file4base/file4base-app/server/internal/cronexpr"
-	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/google/uuid"
 )
 
@@ -136,9 +135,6 @@ type TransferScheduleRun struct {
 }
 
 func (s *Service) schedulePlaceholder(n int) string {
-	if s.driver.Dialect().Engine() == dbal.EngineMariaDB {
-		return "?"
-	}
 	return fmt.Sprintf("$%d", n)
 }
 

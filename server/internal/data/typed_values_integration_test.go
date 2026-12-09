@@ -10,7 +10,6 @@ import (
 	"github.com/file4base/file4base-app/server/internal/dataio"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/schema"
-	"github.com/file4base/file4base-app/server/internal/testdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -60,10 +59,8 @@ func TestNumbersAndBooleansAreFoundByValue(t *testing.T) {
 	}
 	require.Equal(t, "big,tiny", find("amount", ">", "0"))
 	require.Equal(t, "tiny,zero", find("amount", "<=", "0.000001"))
-	if testdb.Engine() != dbal.EngineMariaDB { // MariaDB's TINYINT reads "1" (docs/specs/sqlite_engine.md)
-		require.Equal(t, "tiny", find("active", "==", "true"))
-		require.Equal(t, "zero", find("active", "==", "false"))
-	}
+	require.Equal(t, "tiny", find("active", "==", "true"))
+	require.Equal(t, "zero", find("active", "==", "false"))
 
 	report, err := svc.ImportRecords(ctx, "visits", &dataio.Table{
 		Columns: []string{"active", "name"},

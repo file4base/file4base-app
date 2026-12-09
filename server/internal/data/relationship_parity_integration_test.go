@@ -9,7 +9,6 @@ import (
 	"github.com/file4base/file4base-app/server/internal/data"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/schema"
-	"github.com/file4base/file4base-app/server/internal/testdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/vmihailenco/msgpack/v5"
@@ -371,7 +370,7 @@ func TestCreationOrder_ColumnAddedElsewhereIsNoticed(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, has)
 
-	_, err = a.driver.DB().ExecContext(ctx, addSQL(dialect, "later", 0))
+	_, err = a.driver.DB().ExecContext(ctx, addSQL(dialect, "later"))
 	require.NoError(t, err)
 	has, err = lookup(ctx, a.driver, "later")
 	require.NoError(t, err)
@@ -616,9 +615,6 @@ func TestMultiKeys_DatesAgainstLines(t *testing.T) {
 		assert.Empty(t, find("k2"))
 	})
 	t.Run("number", func(t *testing.T) {
-		if testdb.Engine() == dbal.EngineMariaDB {
-			t.Skip("MariaDB reads a number key with its column's zeros (12.000000), which no line holds")
-		}
 		ctx, k := newKeyedTables(t, "xnumkeys", [2]string{"n", "NUMBER"}, [2]string{"ns", "TEXT"})
 		k.insert(t, ctx, "keyed",
 			map[string]interface{}{"ns": "12\n13", "label": "k1"},

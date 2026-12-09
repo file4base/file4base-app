@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/google/uuid"
 )
 
@@ -94,9 +93,6 @@ type MenuSetInput struct {
 }
 
 func (s *Service) menuSetPlaceholder(n int) string {
-	if s.driver.Dialect().Engine() == dbal.EngineMariaDB {
-		return "?"
-	}
 	return fmt.Sprintf("$%d", n)
 }
 

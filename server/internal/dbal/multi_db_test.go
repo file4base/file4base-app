@@ -39,7 +39,7 @@ func TestMultiDatabaseManager_ProtectedDatabases(t *testing.T) {
 
 	ctx := context.Background()
 
-	for _, name := range []string{"postgres", "template1", "mysql", "information_schema", "Postgres"} {
+	for _, name := range []string{"postgres", "template1", "information_schema", "Postgres"} {
 		assert.True(t, dbal.IsProtectedDatabase(name), name)
 
 		// Engine-internal databases can never back a session, be created or be dropped.

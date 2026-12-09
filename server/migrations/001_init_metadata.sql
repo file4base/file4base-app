@@ -1,4 +1,4 @@
--- File4Base System Catalog Migration (PostgreSQL & MariaDB compatible)
+-- File4Base System Catalog Migration (PostgreSQL)
 
 CREATE TABLE IF NOT EXISTS sys_tables (
     id VARCHAR(36) PRIMARY KEY,

@@ -17,7 +17,7 @@ import (
 
 func TestAPI_Returns503WithRetryAfterWhenConnectionBudgetSaturated(t *testing.T) {
 	if testdb.Engine() == dbal.EngineSQLite {
-		t.Skip("the connection budget is for PostgreSQL and MariaDB; SQLite has no server connection limit")
+		t.Skip("the connection budget is for PostgreSQL; SQLite has no server connection limit")
 	}
 	h := newAPIHarness(t, api.Options{AllowPublicDatabaseCreation: true})
 	dbA := uniqueDB("f4b_busy_a")

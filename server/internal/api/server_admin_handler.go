@@ -834,12 +834,6 @@ func (h *ServerAdminHandler) ListContainers(w http.ResponseWriter, r *http.Reque
 	dbPort := "5432/tcp"
 	dbUpdate := "docker compose pull postgres && docker compose up -d postgres"
 	switch h.dbMgr.Engine() {
-	case dbal.EngineMariaDB:
-		dbContainerName = "file4base-mariadb"
-		dbImage = "mariadb:11.4"
-		dbVersion = "11.4"
-		dbPort = "3306/tcp"
-		dbUpdate = "docker compose pull mariadb && docker compose up -d mariadb"
 	case dbal.EngineSQLite:
 		// No container: the API reads the database files itself.
 		dbContainerName = "file4base-api (embedded SQLite)"
@@ -1055,13 +1049,13 @@ func (h *ServerAdminHandler) RestartContainer(w http.ResponseWriter, r *http.Req
 	sess := currentSession(r)
 
 	switch name {
-	case "file4base-web", "file4base-api", "file4base-postgres", "file4base-mariadb":
+	case "file4base-web", "file4base-api", "file4base-postgres":
 	default:
 		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Unknown Container", "container must follow the file4base-* naming convention")
 		return
 	}
 
-	if strings.HasPrefix(name, "file4base-postgres") || strings.HasPrefix(name, "file4base-mariadb") {
+	if strings.HasPrefix(name, "file4base-postgres") {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		_ = h.dbMgr.Ping(ctx)
 		cancel()
@@ -1097,7 +1091,7 @@ func (h *ServerAdminHandler) GetContainerLogs(w http.ResponseWriter, r *http.Req
 			lines = append(lines, fmt.Sprintf("%s [access] %s - \"%s %s HTTP/1.1\" %d %d \"%.2fms\"",
 				req.Timestamp, req.ClientIP, req.HTTPMethod, req.HTTPPath, req.HTTPStatusCode, req.BytesWritten, req.DurationMs))
 		}
-	case "file4base-postgres", "file4base-mariadb":
+	case "file4base-postgres":
 		lines = append(lines,
 			fmt.Sprintf("%s [LOG] database system is ready to accept connections on file4base-net", time.Now().UTC().Add(-30*time.Minute).Format(time.RFC3339)),
 			fmt.Sprintf("%s [LOG] checkpoint complete: wrote catalog buffers; 0 WAL file(s) added, 0 removed", time.Now().UTC().Add(-2*time.Minute).Format(time.RFC3339)),
@@ -1223,8 +1217,7 @@ func (h *ServerAdminHandler) CreateBackup(w http.ResponseWriter, r *http.Request
 		bkpType = "manual"
 	}
 	now := time.Now().UTC()
-	// During a restore the database is between two states (on MariaDB, which
-	// cannot restore in one transaction, they can be seen).
+	// No backup is taken while a restore of the database is running.
 	done, ok := h.beginBackup(dbName)
 	if !ok {
 		telemetry.WriteProblem(w, r, http.StatusConflict, "Restore In Progress",

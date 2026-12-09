@@ -431,7 +431,7 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
         if (auth.directoryRef != null && auth.directoryRef is StorageDirectoryRef) {
           _activeSolutionDirectory = auth.directoryRef as StorageDirectoryRef;
         }
-        final engineName = health?['engine']?.toString().toUpperCase() == 'MARIADB' ? 'MariaDB' : 'PostgreSQL';
+        final engineName = health?['engine']?.toString().toUpperCase() == 'SQLITE' ? 'SQLite' : 'PostgreSQL';
         _serverStatus = 'Online ($engineName - ${auth.user.username})';
       });
       await _loadUserPermissions();

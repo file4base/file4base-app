@@ -1,4 +1,4 @@
--- File4Base System Catalog Migration 006 (PostgreSQL & MariaDB)
+-- File4Base System Catalog Migration 006 (PostgreSQL)
 --
 -- Relationship options per side. In FileMaker each side of a relationship has
 -- its own "Allow creation of records in this table via this relationship",

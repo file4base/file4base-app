@@ -215,12 +215,9 @@ func (f *externalFind) run(ctx context.Context, target relatedFindTarget, crit F
 		// The related record's match field must hold something.
 		where = append(where, notEmpty(dialect, column.sql))
 		// A text match field gives each of its lines as a match value.
-		join, key, present := lineSource(dialect, column, lineAliasOf(i))
+		join, key := lineSource(dialect, column, lineAliasOf(i))
 		if join != "" {
 			joins = append(joins, join)
-		}
-		if present != "" {
-			where = append(where, present)
 		}
 		columns[i] = key
 	}
@@ -441,12 +438,10 @@ func externalKeySets(
 // keyRows is a table of rows of bound values. PostgreSQL takes a VALUES list,
 // each value cast to the type it is compared as; SQLite takes one too, its
 // values bound as they are (a cast to DATE would make a number of a date).
-// MariaDB loses the values a VALUES list binds, so it takes a SELECT per row.
 // A value compared with a text field is bound as the text keyText writes,
 // one compared with a date or a timestamp as keyValue binds it.
 func keyRows(dialect dbal.Dialect, types []string, kinds []dbal.AgnosticFieldType, rows [][]interface{}, idx *int, values *[]interface{}) string {
 	postgres := dialect.Engine() == dbal.EnginePostgres
-	list := dialect.Engine() != dbal.EngineMariaDB
 	out := make([]string, len(rows))
 	for i, row := range rows {
 		marks := make([]string, len(row))
@@ -463,14 +458,7 @@ func keyRows(dialect dbal.Dialect, types []string, kinds []dbal.AgnosticFieldTyp
 			}
 			*values = append(*values, v)
 		}
-		if list {
-			out[i] = "(" + strings.Join(marks, ", ") + ")"
-		} else {
-			out[i] = "SELECT " + strings.Join(marks, ", ")
-		}
+		out[i] = "(" + strings.Join(marks, ", ") + ")"
 	}
-	if list {
-		return "VALUES " + strings.Join(out, ", ")
-	}
-	return strings.Join(out, " UNION ALL ")
+	return "VALUES " + strings.Join(out, ", ")
 }

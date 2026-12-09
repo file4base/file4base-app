@@ -176,15 +176,15 @@ func writeTxConflict(w http.ResponseWriter, r *http.Request) {
 }
 
 // isTxConflict reports whether the database refused a transaction because of
-// a concurrent change: a serialization failure (PostgreSQL), a deadlock or a
-// lock wait timeout (MariaDB), or a SQLite file held by another writer.
+// a concurrent change: a serialization failure (PostgreSQL) or a SQLite file
+// held by another writer.
 func isTxConflict(err error) bool {
 	if err == nil {
 		return false
 	}
 	msg := err.Error()
 	for _, marker := range []string{
-		"could not serialize access", "SQLSTATE 40001", "Deadlock found", "Lock wait timeout exceeded",
+		"could not serialize access", "SQLSTATE 40001",
 		"database is locked", "database table is locked",
 	} {
 		if strings.Contains(msg, marker) {

@@ -92,7 +92,6 @@ func (s *Service) ensureExternalCatalog(ctx context.Context) error {
 // that does not exist yet is left alone: it is created in the new shape.
 func (s *Service) ensureExternalOccurrenceColumns(ctx context.Context) error {
 	db := s.driver.DB()
-	mariadb := s.driver.Dialect().Engine() == dbal.EngineMariaDB
 	q := `SELECT table_name, column_name, is_nullable FROM ` + dbal.CatalogColumnsSQL(s.driver.Dialect().Engine()) + ` AS c
 		WHERE table_name IN ('sys_table_occurrences', 'sys_file_references', 'sys_value_lists', 'sys_columns', 'sys_relationships', 'sys_layouts', 'sys_scripts', 'sys_catalog_items', '` +
 		RelationshipPredicatesTable + `')`
@@ -137,9 +136,6 @@ func (s *Service) ensureExternalOccurrenceColumns(ctx context.Context) error {
 	for _, key := range required {
 		table, column, _ := strings.Cut(key, ".")
 		stmt := fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s DROP NOT NULL`, table, column)
-		if mariadb {
-			stmt = fmt.Sprintf(`ALTER TABLE %s MODIFY %s VARCHAR(36) NULL`, table, column)
-		}
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("failed making %s optional: %w", key, err)
 		}

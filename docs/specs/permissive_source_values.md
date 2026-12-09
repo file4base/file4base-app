@@ -52,7 +52,7 @@ CREATE TABLE sys_source_values (
 
 A side table rather than one extra column per field: user tables, their DDL
 and every schema operation on them stay exactly as they were, the same table
-works on PostgreSQL and MariaDB, and a database without permissive values pays
+works on every engine, and a database without permissive values pays
 nothing for the feature. It is created with the other system tables, and on
 first use in a database created before it existed (reads treat a missing
 table as "no original texts").

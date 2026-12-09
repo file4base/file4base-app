@@ -548,7 +548,7 @@ func TestSQLite_ColumnChanges(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// LIKE is case-sensitive, as on PostgreSQL and MariaDB; a query that wants
+// LIKE is case-sensitive, as on PostgreSQL; a query that wants
 // folding asks LOWER for it.
 func TestSQLite_LikeIsCaseSensitive(t *testing.T) {
 	db, _ := newSQLiteDB(t)
