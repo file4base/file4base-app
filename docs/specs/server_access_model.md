@@ -619,6 +619,11 @@ their session offers one.
      right code until the lockout ends (`create-admin` remains). An ended
      lockout starts a fresh count.
    - "Already set up" is answered before the throttle and the code are checked.
+   - The clients ask `GET /api/v1/server/setup` before offering a sign-in. Not
+     set up, the Web Client sends the browser to `/admin/`, and the desktop and
+     mobile apps show the console's address with a button to open it; neither
+     offers a sign-in. Once set up, an anonymous client shows only a full-page
+     sign-in, never the workspace.
 3. **Day to day.** Administrators sign in to the console with their server
    account. Nobody signs in to a solution to administer the server.
 4. **Recovery.** If the only administrator loses their password or second

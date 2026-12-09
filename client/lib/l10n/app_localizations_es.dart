@@ -800,4 +800,30 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get languageNamePt => 'Portugués';
+
+  @override
+  String get gateConnecting => 'Conectando con el servidor...';
+
+  @override
+  String get setupRequiredTitle => 'Este servidor aún no está configurado';
+
+  @override
+  String get setupRequiredBody =>
+      'Nadie puede iniciar sesión hasta que el servidor tenga un administrador. Abra la consola del servidor, introduzca el código de configuración que aparece en el registro del servidor y cree el primer administrador. La configuración continúa en la consola.';
+
+  @override
+  String get setupConsoleLabel => 'Consola del servidor';
+
+  @override
+  String get setupOpenConsole => 'Abrir la consola del servidor';
+
+  @override
+  String get setupCheckAgain => 'Volver a comprobar';
+
+  @override
+  String get setupServerAddress => 'Dirección del servidor';
+
+  @override
+  String get setupRedirecting =>
+      'Este servidor aún no está configurado. Abriendo la consola del servidor...';
 }

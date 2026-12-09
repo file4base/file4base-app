@@ -269,5 +269,14 @@
   "languageNameDe": "Duits",
   "languageNameIt": "Italiaans",
   "languageNameNl": "Nederlands",
-  "languageNamePt": "Portugees"
+  "languageNamePt": "Portugees",
+
+  "gateConnecting": "Verbinding maken met de server...",
+  "setupRequiredTitle": "Deze server is nog niet ingesteld",
+  "setupRequiredBody": "Niemand kan zich aanmelden zolang de server geen beheerder heeft. Open de serverconsole, voer de installatiecode in die in het serverlogboek staat en maak de eerste beheerder aan. De installatie gaat verder in de console.",
+  "setupConsoleLabel": "Serverconsole",
+  "setupOpenConsole": "Serverconsole openen",
+  "setupCheckAgain": "Opnieuw controleren",
+  "setupServerAddress": "Serveradres",
+  "setupRedirecting": "Deze server is nog niet ingesteld. De serverconsole wordt geopend..."
 }

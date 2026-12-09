@@ -317,5 +317,22 @@
   "languageNameDe": "German",
   "languageNameIt": "Italian",
   "languageNameNl": "Dutch",
-  "languageNamePt": "Portuguese"
+  "languageNamePt": "Portuguese",
+
+  "gateConnecting": "Connecting to the server...",
+  "@gateConnecting": { "description": "Full-page message while the client checks whether the server is set up" },
+  "setupRequiredTitle": "This server has not been set up yet",
+  "@setupRequiredTitle": { "description": "Title of the full page shown when the server has no administrator yet" },
+  "setupRequiredBody": "No one can sign in until the server has an administrator. Open the server console, enter the setup code printed in the server's log, and create the first administrator. Setup continues in the console.",
+  "@setupRequiredBody": { "description": "Explains that the first administrator is created in the server console" },
+  "setupConsoleLabel": "Server console",
+  "@setupConsoleLabel": { "description": "Label of the server console address on the setup page" },
+  "setupOpenConsole": "Open the server console",
+  "@setupOpenConsole": { "description": "Button that opens the server console in the browser" },
+  "setupCheckAgain": "Check again",
+  "@setupCheckAgain": { "description": "Button that checks again whether the server is set up" },
+  "setupServerAddress": "Server address",
+  "@setupServerAddress": { "description": "Label of the server address field on the setup page (desktop and mobile)" },
+  "setupRedirecting": "This server has not been set up yet. Opening the server console...",
+  "@setupRedirecting": { "description": "Web Client: shown while the browser is sent to the server console's setup" }
 }

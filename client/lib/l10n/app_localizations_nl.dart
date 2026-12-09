@@ -792,4 +792,30 @@ class AppLocalizationsNl extends AppLocalizations {
 
   @override
   String get languageNamePt => 'Portugees';
+
+  @override
+  String get gateConnecting => 'Verbinding maken met de server...';
+
+  @override
+  String get setupRequiredTitle => 'Deze server is nog niet ingesteld';
+
+  @override
+  String get setupRequiredBody =>
+      'Niemand kan zich aanmelden zolang de server geen beheerder heeft. Open de serverconsole, voer de installatiecode in die in het serverlogboek staat en maak de eerste beheerder aan. De installatie gaat verder in de console.';
+
+  @override
+  String get setupConsoleLabel => 'Serverconsole';
+
+  @override
+  String get setupOpenConsole => 'Serverconsole openen';
+
+  @override
+  String get setupCheckAgain => 'Opnieuw controleren';
+
+  @override
+  String get setupServerAddress => 'Serveradres';
+
+  @override
+  String get setupRedirecting =>
+      'Deze server is nog niet ingesteld. De serverconsole wordt geopend...';
 }

@@ -1,8 +1,9 @@
 import 'package:file4base_client/core/system/environment_checker.dart';
 import 'package:file4base_client/main.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'app_harness.dart';
 
 void main() {
   setUp(() {
@@ -17,15 +18,8 @@ void main() {
       (tester) async {
     tester.binding.platformDispatcher.localesTestValue = const [Locale('es')];
     addTearDown(tester.binding.platformDispatcher.clearLocalesTestValue);
-    tester.view.physicalSize = const Size(1440, 900);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-
-    await tester.pumpWidget(
-      const ProviderScope(child: File4BaseApp()),
-    );
-    await tester.pump();
+    await pumpApp(tester, FakeServer());
+    await signIn(tester);
 
     final context = tester.element(find.byType(WorkspaceShell));
     expect(Localizations.localeOf(context), const Locale('en'));
@@ -35,16 +29,8 @@ void main() {
 
   testWidgets('App renders canonical menu, left status sidebar, and switches mode',
       (tester) async {
-    tester.view.physicalSize = const Size(1440, 900);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.resetPhysicalSize);
-
-    await tester.pumpWidget(
-      const ProviderScope(
-        child: File4BaseApp(),
-      ),
-    );
-    await tester.pump();
+    await pumpApp(tester, FakeServer());
+    await signIn(tester);
 
     // Verify Title and Welcome Screen
     expect(find.text('File'), findsOneWidget);

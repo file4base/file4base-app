@@ -143,6 +143,18 @@ class AutoSaveService {
     }
   }
 
+  /// Forgets the solution of a session that ended (signed out, closed or
+  /// expired): a pending save is dropped, as the session it would read the
+  /// solution through is gone. The service stays usable for the next one.
+  void endSession() {
+    _debounceTimer?.cancel();
+    _debounceTimer = null;
+    _buildSolutionBytes = null;
+    _directory = null;
+    _baseName = 'Untitled';
+    _emitStatus(AutoSaveStatus.idle);
+  }
+
   /// Dispose resources. Call when the app is closing.
   void dispose() {
     _debounceTimer?.cancel();

@@ -7,6 +7,7 @@ import { renderSetup, renderSignIn, renderAccounts, renderAccount, renderOvervie
 import { renderDashboard, renderSolutions, renderBackups, renderConfiguration, renderAccessPaths, renderLogs } from './sections.js';
 
 const main = document.getElementById('main');
+const topBar = document.getElementById('top');
 const nav = document.getElementById('nav');
 const who = document.getElementById('who');
 const whoName = document.getElementById('who-name');
@@ -43,8 +44,12 @@ const SECTIONS = [
   { hash: '#/logs', label: 'Logs & audit' },
 ];
 
+// showChrome shows the header only to a signed-in account: setup and sign-in
+// are a bare, centered form.
 function showChrome(session, current) {
   const signedIn = Boolean(session);
+  topBar.hidden = !signedIn;
+  document.body.classList.toggle('gate', !signedIn);
   nav.hidden = !signedIn;
   who.hidden = !signedIn;
   clear(nav);

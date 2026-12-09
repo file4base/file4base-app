@@ -1631,6 +1631,54 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Portuguese'**
   String get languageNamePt;
+
+  /// Full-page message while the client checks whether the server is set up
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting to the server...'**
+  String get gateConnecting;
+
+  /// Title of the full page shown when the server has no administrator yet
+  ///
+  /// In en, this message translates to:
+  /// **'This server has not been set up yet'**
+  String get setupRequiredTitle;
+
+  /// Explains that the first administrator is created in the server console
+  ///
+  /// In en, this message translates to:
+  /// **'No one can sign in until the server has an administrator. Open the server console, enter the setup code printed in the server\'s log, and create the first administrator. Setup continues in the console.'**
+  String get setupRequiredBody;
+
+  /// Label of the server console address on the setup page
+  ///
+  /// In en, this message translates to:
+  /// **'Server console'**
+  String get setupConsoleLabel;
+
+  /// Button that opens the server console in the browser
+  ///
+  /// In en, this message translates to:
+  /// **'Open the server console'**
+  String get setupOpenConsole;
+
+  /// Button that checks again whether the server is set up
+  ///
+  /// In en, this message translates to:
+  /// **'Check again'**
+  String get setupCheckAgain;
+
+  /// Label of the server address field on the setup page (desktop and mobile)
+  ///
+  /// In en, this message translates to:
+  /// **'Server address'**
+  String get setupServerAddress;
+
+  /// Web Client: shown while the browser is sent to the server console's setup
+  ///
+  /// In en, this message translates to:
+  /// **'This server has not been set up yet. Opening the server console...'**
+  String get setupRedirecting;
 }
 
 class _AppLocalizationsDelegate
