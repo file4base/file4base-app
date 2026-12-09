@@ -49,9 +49,9 @@ func importControlDatabase(ctx context.Context, mgr *dbal.MultiDatabaseManager, 
 	defer src.Close()
 	done, err := store.ImportControlDatabase(ctx, src.DB(), string(mgr.Engine())+":"+dbal.ControlDatabaseName, again)
 	if errors.Is(err, control.ErrControlMismatch) {
-		return fmt.Errorf("%w. A control file is copied from the database of 0.23.0 once, and that file is kept: "+
-			"point CONTROL_DB_PATH at it (the data volume). To copy the database of 0.23.0 into this file instead, "+
-			"which replaces its accounts, grants and schedules with those of 0.23.0, stop every other server and "+
+		return fmt.Errorf("%w. A control file is copied from the database of 0.23.0/0.24.0 once, and that file is kept: "+
+			"point CONTROL_DB_PATH at it (the data volume). To copy that database into this file instead, "+
+			"which replaces its accounts, grants and schedules with those of that database, stop every other server and "+
 			"start this one once with FILE4BASE_CONTROL_REIMPORT=1", err)
 	}
 	if err != nil {
@@ -59,9 +59,9 @@ func importControlDatabase(ctx context.Context, mgr *dbal.MultiDatabaseManager, 
 	}
 	switch done {
 	case control.ControlImported:
-		log.Printf("Copied the control store of 0.23.0 from the %s database into the control file; the database is marked as moved to it and otherwise left as it was", dbal.ControlDatabaseName)
+		log.Printf("Copied the control store of 0.23.0/0.24.0 from the %s database into the control file; the database is marked as moved to it and otherwise left as it was", dbal.ControlDatabaseName)
 	case control.ControlNotAStore:
-		log.Printf("Warning: the %s database is not a control store of 0.23.0 and was not read; it is left as it was", dbal.ControlDatabaseName)
+		log.Printf("Warning: the %s database is not a control store of 0.23.0/0.24.0 and was not read; it is left as it was", dbal.ControlDatabaseName)
 	}
 	return nil
 }

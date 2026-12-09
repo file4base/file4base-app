@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// 0.23.0 kept the control store in a file4base_control database on the
+// 0.23.0 (and 0.24.0) kept the control store in a file4base_control database on the
 // PostgreSQL or MariaDB server rather than in this file. A server upgraded
 // from it copies that database here once, before it serves anything, so its
 // server accounts, grants, schedules and the legacy cutover carry over: an
@@ -47,7 +47,7 @@ const (
 // not the pair the copy made: the database was copied into another file,
 // or the file was copied from another database, or the database holds both
 // a solution and a control store.
-var ErrControlMismatch = errors.New("the control store of 0.23.0 and this control file do not match")
+var ErrControlMismatch = errors.New("the control store of 0.23.0/0.24.0 and this control file do not match")
 
 // controlImportsTable records the copies made into the store.
 const controlImportsTable = `CREATE TABLE IF NOT EXISTS control_imports (
@@ -180,7 +180,7 @@ const (
 	mixed
 )
 
-// controlDatabaseKind says whether src holds the control store of 0.23.0
+// controlDatabaseKind says whether src holds the control store of 0.23.0/0.24.0
 // (its lock table and its accounts), a solution (its catalog), or both: a
 // solution of 0.22.0 named file4base_control, which 0.23.0 then used as its
 // control store.
@@ -242,7 +242,7 @@ func controlMovedTo(ctx context.Context, src *sql.DB) (string, error) {
 func claimControl(ctx context.Context, src *sql.DB, previous, storeID string) error {
 	if _, err := src.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS control_moved_to (
 		id INTEGER PRIMARY KEY, store_id VARCHAR(64) NOT NULL, moved_at VARCHAR(64) NOT NULL)`); err != nil {
-		return fmt.Errorf("failed claiming the control store of 0.23.0: %w", err)
+		return fmt.Errorf("failed claiming the control store of 0.23.0/0.24.0: %w", err)
 	}
 	at := time.Now().UTC().Format(time.RFC3339)
 	if previous == "" {
@@ -255,7 +255,7 @@ func claimControl(ctx context.Context, src *sql.DB, previous, storeID string) er
 	res, err := src.ExecContext(ctx, fmt.Sprintf(
 		`UPDATE control_moved_to SET store_id = '%s', moved_at = '%s' WHERE id = 1 AND store_id = '%s'`, storeID, at, previous))
 	if err != nil {
-		return fmt.Errorf("failed claiming the control store of 0.23.0: %w", err)
+		return fmt.Errorf("failed claiming the control store of 0.23.0/0.24.0: %w", err)
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return fmt.Errorf("%w: another server claimed it first", ErrControlMismatch)

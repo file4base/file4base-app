@@ -357,7 +357,7 @@ func main() {
 		err := importControlDatabase(importCtx, dbMgr, controlStore, os.Getenv("FILE4BASE_CONTROL_REIMPORT") == "1")
 		cancelImport()
 		if err != nil {
-			log.Fatalf("Failed carrying over the control store of 0.23.0 (database %s): %v. "+
+			log.Fatalf("Failed carrying over the control store of 0.23.0/0.24.0 (database %s): %v. "+
 				"The server does not start without it: its accounts, grants and schedules would be lost", dbal.ControlDatabaseName, err)
 		}
 	}
