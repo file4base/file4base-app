@@ -80,8 +80,8 @@ type relatedReader struct {
 	sums     map[string]calc.RelatedTotals
 	// sqlTables keeps the fields of each table an ExecuteSQL query reads.
 	sqlTables        map[string]*fmsql.Table
-	mariaNumberTexts map[string]sourcetext.Texts
-	mariaTextsLoaded map[string]bool
+	mariaNumberTexts map[numberTextsKey]sourcetext.Texts
+	mariaTextsLoaded map[numberTextsKey]bool
 }
 
 // readState is what the readers of every solution a request reaches share.
@@ -247,6 +247,16 @@ func (r *relatedReader) fill(ctx context.Context, tableName string, rows []map[s
 	needed := neededCalculations(calculations, want)
 	if len(needed) == 0 {
 		return nil
+	}
+	// The formulas read the numbers SQLite holds as doubles from their kept
+	// texts; the records are handed back as they were read. Related records
+	// carry theirs already, read once per table (mariaTableNumberTexts).
+	if r.depth == 0 {
+		detach, err := attachExactInputs(ctx, r.s.driver.DB(), r.s.driver.Dialect(), tableName, rows)
+		if err != nil {
+			return err
+		}
+		defer detach()
 	}
 	r.depth++
 	defer func() { r.depth-- }()
@@ -517,7 +527,7 @@ func (s *Service) refuseUnstored(ctx context.Context, tableName, what string, fi
 // its own column: an unstored calculation is sorted by the values computed
 // for the statement (unstored_find.go).
 func (s *Service) orderBy(ctx context.Context, fields fieldSet, tableName string, order []SortField, column func(string) string) (string, error) {
-	clause, err := orderByColumns(s.driver.Dialect(), fields, tableName, order, column)
+	clause, err := orderByColumns(s.driver.Dialect(), fields, tableName, order, column, nil)
 	if err != nil {
 		return "", err
 	}
@@ -526,6 +536,33 @@ func (s *Service) orderBy(ctx context.Context, fields fieldSet, tableName string
 		return "", err
 	}
 	return thenBy(s.driver.Dialect(), clause, creation, false), nil
+}
+
+// sortIndexOrder is, on SQLite, the order of a list of a table's records
+// by a text field that has its sort index (dbal.SQLiteSortIndex), and the
+// index: the sort reads it by the field's sort key, and sorts only the
+// records that tie on the field by the rest of the order. index is "" when
+// the list is sorted otherwise (orderBy). The index is named to SQLite,
+// which does not use an index for a sort by more than one field unless told.
+func (s *Service) sortIndexOrder(
+	ctx context.Context, fields fieldSet, tableName string, order []SortField,
+) (index, clause string, err error) {
+	dialect := s.driver.Dialect()
+	if dialect.Engine() != dbal.EngineSQLite || len(order) == 0 || fields[order[0].Field] != dbal.FieldTypeText {
+		return "", "", nil
+	}
+	if index = dbal.SQLiteSortIndex(ctx, s.driver.DB(), tableName, order[0].Field); index == "" {
+		return "", "", nil
+	}
+	first := order[0].Field
+	if clause, err = orderByColumns(dialect, fields, tableName, order, nil, func(f string) bool { return f == first }); err != nil {
+		return "", "", err
+	}
+	creation, err := s.creationOrder(ctx, tableName)
+	if err != nil {
+		return "", "", err
+	}
+	return index, thenBy(dialect, clause, creation, false), nil
 }
 
 func sortFields(order []SortField) []string {

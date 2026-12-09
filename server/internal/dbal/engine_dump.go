@@ -45,6 +45,7 @@ type EngineDump struct {
 const mariaSandboxLine = "/*M!999999\\- enable the sandbox mode */"
 
 // EngineDumpFor returns the command that dumps the server a base DSN names.
+// SQLite has no server to dump: its backup is one file per solution.
 func EngineDumpFor(engine EngineType, dsn string) (EngineDump, error) {
 	switch engine {
 	case EnginePostgres:
@@ -101,6 +102,8 @@ func EngineDumpFor(engine EngineType, dsn string) (EngineDump, error) {
 			d.Env = append(d.Env, "MYSQL_PWD="+cfg.Passwd)
 		}
 		return d, nil
+	case EngineSQLite:
+		return EngineDump{}, errors.New("SQLite has no server to dump: its backup is one file per solution")
 	default:
 		return EngineDump{}, fmt.Errorf("no engine dump for %s", engine)
 	}

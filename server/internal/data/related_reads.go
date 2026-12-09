@@ -170,7 +170,7 @@ func (r *relatedReader) readAlong(ctx context.Context, rt *route, row map[string
 	describe := end.reader.s.describeContainer(ctx)
 	out := make([]any, len(rows))
 	for i, rel := range rows {
-		out[i] = inSolution(typedValue(end.table, end.fields, rel, end.field, describe), end.database)
+		out[i] = inSolution(typedValue(end.reader.s.driver.Dialect().Engine(), end.table, end.fields, rel, end.field, describe), end.database)
 	}
 	return out, nil
 }
@@ -917,7 +917,7 @@ func (r *relatedReader) fetch(
 		columns,
 		func(memo string) { r.hops[memo] = nil },
 		func(pending []string, related []map[string]interface{}) {
-			if dialect.Engine() == dbal.EngineMariaDB && len(related) > 0 {
+			if losesNumbers(dialect.Engine()) && len(related) > 0 {
 				hasNum := false
 				for _, ft := range columns {
 					if ft == dbal.FieldTypeNumber {
@@ -1026,7 +1026,14 @@ func (r *relatedReader) fetchTotals(ctx context.Context, rt *route, rows []map[s
 	}
 	fields := fieldSet{totalRecords: dbal.FieldTypeNumber, totalValues: dbal.FieldTypeNumber}
 	if t == dbal.FieldTypeNumber {
-		selects = append(selects, fmt.Sprintf("SUM(%s) AS %s", column, totalSum))
+		sum := "SUM"
+		if dialect.Engine() == dbal.EngineSQLite {
+			// SQLite's SUM adds doubles; this adds the decimals the
+			// records show, which the exact texts then correct
+			// (adjustExactTotals).
+			sum = "f4b_decimal_sum"
+		}
+		selects = append(selects, fmt.Sprintf("%s(%s) AS %s", sum, column, totalSum))
 		fields[totalSum] = t
 	}
 	if ordered(t) {
@@ -1065,38 +1072,55 @@ func (r *relatedReader) fetchTotals(ctx context.Context, rt *route, rows []map[s
 	if err != nil {
 		return err
 	}
-	if dialect.Engine() == dbal.EngineMariaDB && t == dbal.FieldTypeNumber {
-		return r.adjustMariaDBTotals(ctx, h, p, end.field, missing, memos, sumText)
+	if losesNumbers(dialect.Engine()) && t == dbal.FieldTypeNumber {
+		return r.adjustExactTotals(ctx, h, p, end.field, missing, memos, sumText)
 	}
 	return nil
 }
 
+// losesNumbers reports whether an engine's number column can hold a less
+// precise value than the one written: MariaDB's DECIMAL(65,10) keeps 10
+// decimals, SQLite a double. The exact number is then in sys_source_values.
+func losesNumbers(engine dbal.EngineType) bool {
+	return engine == dbal.EngineMariaDB || engine == dbal.EngineSQLite
+}
+
 // mariaTableNumberTexts loads sys_source_values once per (relatedReader, table)
-// on MariaDB so page reads execute O(1) extra statements regardless of page size.
+// on MariaDB and SQLite so page reads execute O(1) extra statements regardless
+// of page size.
 func (r *relatedReader) mariaTableNumberTexts(ctx context.Context, s *Service, table string) sourcetext.Texts {
+	// By solution and table: one reader reads the tables of several.
+	key := numberTextsKey{s: s, table: table}
 	if r.mariaTextsLoaded == nil {
-		r.mariaTextsLoaded = map[string]bool{}
-		r.mariaNumberTexts = map[string]sourcetext.Texts{}
+		r.mariaTextsLoaded = map[numberTextsKey]bool{}
+		r.mariaNumberTexts = map[numberTextsKey]sourcetext.Texts{}
 	}
-	if r.mariaTextsLoaded[table] {
-		return r.mariaNumberTexts[table]
+	if r.mariaTextsLoaded[key] {
+		return r.mariaNumberTexts[key]
 	}
 	texts, err := sourcetext.LoadTable(ctx, s.driver.DB(), s.driver.Dialect(), table)
 	if err == nil {
-		r.mariaTextsLoaded[table] = true
-		r.mariaNumberTexts[table] = texts
+		r.mariaTextsLoaded[key] = true
+		r.mariaNumberTexts[key] = texts
 	}
-	return r.mariaNumberTexts[table]
+	return r.mariaNumberTexts[key]
 }
 
-// adjustMariaDBTotals preserves full >10-decimal precision in Sum(...) over
-// MariaDB DECIMAL(65,10) columns by folding deltas from sys_source_values.
-func (r *relatedReader) adjustMariaDBTotals(
+// numberTextsKey is a table of a solution, whose Service reads it.
+type numberTextsKey struct {
+	s     *Service
+	table string
+}
+
+// adjustExactTotals preserves the full precision of Sum(...) over MariaDB
+// DECIMAL(65,10) and SQLite columns by folding deltas from sys_source_values.
+func (r *relatedReader) adjustExactTotals(
 	ctx context.Context, h hop, p *hopPlan, field string,
 	missing []map[string]interface{}, memos []string, sumText map[string]string,
 ) error {
 	texts := r.mariaTableNumberTexts(ctx, p.to.s, p.table)
 	exactByID := map[string]decimal.Decimal{}
+	exactText := map[string]string{}
 	for id, perField := range texts {
 		txt, ok := perField[field]
 		if !ok {
@@ -1107,7 +1131,12 @@ func (r *relatedReader) adjustMariaDBTotals(
 		if err != nil {
 			continue
 		}
-		if _, frac, hasDot := strings.Cut(dbal.TrimNumericText(d.String()), "."); hasDot && len(frac) > 10 {
+		if p.to.s.driver.Dialect().Engine() == dbal.EngineSQLite {
+			// Whether the double held is a rounding of it is known once
+			// the value is read (dbal.RoundingOf).
+			exactByID[id] = d
+			exactText[id] = txt
+		} else if _, frac, hasDot := strings.Cut(dbal.TrimNumericText(d.String()), "."); hasDot && len(frac) > 10 {
 			exactByID[id] = d
 		}
 	}
@@ -1150,9 +1179,16 @@ func (r *relatedReader) adjustMariaDBTotals(
 				if !ok {
 					continue
 				}
+				if txt, onSQLite := exactText[recID]; onSQLite && !dbal.RoundingOf(dbal.EngineSQLite, txt, row[field]) {
+					continue
+				}
 				var stored decimal.Decimal
 				if row[field] != nil {
-					if sDec, err := decimal.NewFromString(fmt.Sprint(row[field])); err == nil {
+					held := row[field]
+					if b, isBytes := held.([]byte); isBytes {
+						held = string(b)
+					}
+					if sDec, err := decimal.NewFromString(fmt.Sprint(held)); err == nil {
 						stored = sDec
 					}
 				}
@@ -1166,11 +1202,12 @@ func (r *relatedReader) adjustMariaDBTotals(
 				if !ok {
 					continue
 				}
-				var base decimal.Decimal
-				if s := strings.TrimSpace(sumText[memo]); s != "" {
-					if d, err := decimal.NewFromString(s); err == nil {
-						base = d
-					}
+				// Only a finite total is corrected: an infinite one (a value
+				// past the largest double), or none (infinities that cancel
+				// out, which SQLite gives as NULL), stays as it is.
+				base, err := decimal.NewFromString(strings.TrimSpace(sumText[memo]))
+				if err != nil {
+					continue
 				}
 				cur.Sum = calc.Typed(calc.ResultNumber, base.Add(delta).String())
 				r.sums[memo] = cur

@@ -72,7 +72,9 @@ func (s *Service) ensureRecordIdentity(ctx context.Context) error {
 		if !exists || dbal.IsReservedTableName(name) {
 			continue
 		}
-		if !columns.creationOrder {
+		// Every SQLite table is created with its creation order, which SQLite
+		// cannot add to an existing table (it is the table's rowid).
+		if !columns.creationOrder && dialect.Engine() != dbal.EngineSQLite {
 			missingOrder = append(missingOrder, name)
 		}
 		if !columns.modCount {
@@ -130,7 +132,7 @@ func (s *Service) addIdentityColumn(ctx context.Context, add func(dbal.Dialect, 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	// SET LOCAL lock_timeout is PostgreSQL's.
+	// SET LOCAL lock_timeout is PostgreSQL's; SQLite has no lock wait to bound.
 	if dialect.Engine() == dbal.EnginePostgres {
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL lock_timeout = '%ds'", creationOrderLockWait)); err != nil {
 			return err

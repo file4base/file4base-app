@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,7 +13,9 @@ import (
 // administer_server account, and survives a restart.
 func TestLegacyCutover_RecordedOnceForAnAdministrator(t *testing.T) {
 	ctx := context.Background()
-	s, reopen := newTestControlStoreWithReopen(t)
+	path := filepath.Join(t.TempDir(), "control.db")
+	s, err := NewStore(path)
+	require.NoError(t, err)
 
 	rec, err := s.GetLegacyCutover(ctx)
 	require.NoError(t, err)
@@ -40,7 +43,8 @@ func TestLegacyCutover_RecordedOnceForAnAdministrator(t *testing.T) {
 	assert.Equal(t, rec.CompletedAt, again.CompletedAt)
 
 	require.NoError(t, s.Close())
-	s = reopen(t)
+	s, err = NewStore(path)
+	require.NoError(t, err)
 	defer s.Close()
 	rec, err = s.GetLegacyCutover(ctx)
 	require.NoError(t, err)
@@ -50,8 +54,9 @@ func TestLegacyCutover_RecordedOnceForAnAdministrator(t *testing.T) {
 
 // A store that cannot be read is an error, never "no cutover".
 func TestLegacyCutover_UnreadableStoreIsAnError(t *testing.T) {
-	s := newTestControlStore(t)
+	s, err := NewStore(filepath.Join(t.TempDir(), "control.db"))
+	require.NoError(t, err)
 	require.NoError(t, s.Close())
-	_, err := s.GetLegacyCutover(context.Background())
+	_, err = s.GetLegacyCutover(context.Background())
 	assert.Error(t, err)
 }

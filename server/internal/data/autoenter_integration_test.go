@@ -15,6 +15,7 @@ import (
 	"github.com/file4base/file4base-app/server/internal/data"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/schema"
+	"github.com/file4base/file4base-app/server/internal/sourcetext"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -492,6 +493,24 @@ func TestAutoEnter_LookedUpValue(t *testing.T) {
 		_, err = f.dataSvc.Relookup(ctx, f.orders, "label", []string{fmt.Sprint(row["id"])})
 		require.ErrorIs(t, err, data.ErrInvalidValue)
 	})
+	t.Run("Relookup Field Contents copies a number past a double", func(t *testing.T) {
+		if driver.Dialect().Engine() != dbal.EngineSQLite {
+			t.Skip("SQLite keeps numbers past a double beside it")
+		}
+		product := fmt.Sprint(productID(t, ctx, f, "F"))
+		ids := []string{fmt.Sprint(f.insert(t, ctx, map[string]interface{}{"code": "F"})["id"])}
+		_, err := f.dataSvc.UpdateRow(ctx, f.products, product, map[string]interface{}{"price": "1234567890123456789000"})
+		require.NoError(t, err)
+		changed, err := f.dataSvc.Relookup(ctx, f.orders, "code", ids)
+		require.NoError(t, err)
+		require.Len(t, changed, 1)
+		// The double SQLite holds for the number before is another number.
+		_, err = f.dataSvc.UpdateRow(ctx, f.products, product, map[string]interface{}{"price": "1234567890123456800000"})
+		require.NoError(t, err)
+		changed, err = f.dataSvc.Relookup(ctx, f.orders, "code", ids)
+		require.NoError(t, err)
+		require.Len(t, changed, 1, "the looked-up number changed")
+	})
 }
 
 // Copy next lower / higher value takes the nearest record among those
@@ -835,4 +854,42 @@ func TestAutoEnter_Import(t *testing.T) {
 		assert.Equal(t, serial, number(got["num"]), "an updated record keeps its serial")
 		assert.Equal(t, "synthetic.clerk", text(byNote(g)["beta"]["modified_by"]))
 	})
+}
+
+// On SQLite, data entry and auto-enter see the exact number SQLite keeps
+// beside its double: sending back the double is a change a prohibition
+// refuses, and a formula entered on edit computes with the exact number.
+func TestAutoEnter_ExactSQLiteNumbers(t *testing.T) {
+	driver, ctx := relatedTestDriver(t)
+	if driver == nil {
+		return
+	}
+	if driver.Dialect().Engine() != dbal.EngineSQLite {
+		t.Skip("SQLite keeps numbers past a double beside it")
+	}
+	f := newAutoFixture(t, ctx, driver,
+		autoColumn{name: "amount", fieldType: dbal.FieldTypeNumber, options: map[string]any{"prohibit_modification": true}},
+		autoColumn{name: "adj", fieldType: dbal.FieldTypeNumber},
+		autoColumn{name: "plus", fieldType: dbal.FieldTypeNumber, options: map[string]any{"calculated_enabled": true, "calculated_formula": "amount + adj"}},
+		autoColumn{name: "ref", fieldType: dbal.FieldTypeText, options: map[string]any{"prohibit_modification": true}},
+	)
+	script := data.AsScript(ctx)
+	row, err := f.dataSvc.InsertRow(script, f.orders, map[string]interface{}{"amount": "9.007199254740993e15", "adj": 0})
+	require.NoError(t, err)
+	id := fmt.Sprint(row["id"])
+
+	_, err = f.dataSvc.UpdateRow(ctx, f.orders, id, map[string]interface{}{"amount": "9007199254740992"})
+	require.ErrorIs(t, err, data.ErrProhibitedModification, "the double is not the value held")
+
+	got, err := f.dataSvc.UpdateRow(ctx, f.orders, id, map[string]interface{}{"adj": 1})
+	require.NoError(t, err)
+	assert.Equal(t, "9007199254740994", text(got["plus"]))
+
+	// A text kept beside a Text field never stands for its value.
+	row, err = f.dataSvc.InsertRow(script, f.orders, map[string]interface{}{"ref": "9007199254740992"})
+	require.NoError(t, err)
+	coded := fmt.Sprint(row["id"])
+	require.NoError(t, sourcetext.Put(ctx, driver.DB(), driver.Dialect(), f.orders, coded, map[string]string{"ref": "9007199254740993"}))
+	_, err = f.dataSvc.UpdateRow(ctx, f.orders, coded, map[string]interface{}{"ref": "9007199254740993"})
+	require.ErrorIs(t, err, data.ErrProhibitedModification)
 }

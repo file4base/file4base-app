@@ -1,7 +1,9 @@
 # Unified File4Base Docker Compose stack.
 #
 # Select the database engine with DB_ENGINE in `.env` or the environment:
-#   - postgres (default): PostgreSQL 16 (requires POSTGRES_PASSWORD in `.env`)
+#   - sqlite (default): embedded SQLite, one file per solution (no database
+#     container and no database password)
+#   - postgres: PostgreSQL 16 (requires POSTGRES_PASSWORD in `.env`)
 #   - mariadb: MariaDB 11 (requires MARIADB_PASSWORD and MARIADB_ROOT_PASSWORD in `.env`)
 #
 # Settings come from `.env` next to this file (see `.env.example`).
@@ -19,5 +21,5 @@
 include:
   - path:
       - deploy/compose.base.yml
-      - deploy/${DB_ENGINE:-postgres}/compose.yml
+      - deploy/${DB_ENGINE:-sqlite}/compose.yml
     project_directory: .

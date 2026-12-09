@@ -9,6 +9,7 @@ import (
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/dbal/mariadb"
 	"github.com/file4base/file4base-app/server/internal/dbal/postgres"
+	"github.com/file4base/file4base-app/server/internal/dbal/sqlite"
 	"github.com/stretchr/testify/require"
 )
 
@@ -300,6 +301,7 @@ func TestFormat(t *testing.T) {
 		{KindDate, "2026-01-05T00:00:00Z", "2026-01-05"},
 		{KindTimestamp, at, "2026-01-05 13:04:05.5"},
 		{KindTimestamp, []byte("2026-01-05 13:04:05"), "2026-01-05 13:04:05"},
+		// SQLite writes the offset of a computed timestamp (MAX of a column).
 		{KindTimestamp, "2026-01-05 13:04:05+00:00", "2026-01-05 13:04:05"},
 		{KindTimestamp, "2026-01-05 15:04:05+02:00", "2026-01-05 13:04:05"},
 		{KindTime, time.Date(1, 1, 1, 8, 30, 0, 0, time.UTC), "08:30:00"},
@@ -314,8 +316,8 @@ func TestFormat(t *testing.T) {
 	require.Error(t, err)
 }
 
-// Format reads floating-point numbers to 15 significant digits so binary float
-// noise does not change exact decimal ratios.
+// SQLite's REAL division is read to its 15 significant digits, not as the
+// binary float next to the result.
 func TestFormatReadsARealToFifteenDigits(t *testing.T) {
 	x, y := 0.3, 0.1
 	got, err := Format(KindNumber, x/y)
@@ -323,8 +325,14 @@ func TestFormatReadsARealToFifteenDigits(t *testing.T) {
 	require.Equal(t, "3", got)
 }
 
-func TestTranslateCharLength(t *testing.T) {
-	q, err := translate(t, dialects["postgres"], `SELECT CHAR_LENGTH(Name) FROM Departments`)
+// SQLite counts characters with LENGTH and has no CHAR_LENGTH; the other
+// engines keep CHAR_LENGTH.
+func TestTranslateCharLengthOnSQLite(t *testing.T) {
+	q, err := translate(t, sqlite.New(), `SELECT CHAR_LENGTH(Name), LENGTH(Name) FROM Departments`)
+	require.NoError(t, err)
+	require.NotContains(t, q.SQL, "CHAR_LENGTH")
+	require.Contains(t, q.SQL, "LENGTH(")
+	q, err = translate(t, dialects["postgres"], `SELECT CHAR_LENGTH(Name) FROM Departments`)
 	require.NoError(t, err)
 	require.Contains(t, q.SQL, "CHAR_LENGTH(")
 }
@@ -444,4 +452,20 @@ func TestTranslatePlusTypes(t *testing.T) {
 		require.Equal(t, []Kind{KindText, KindText, KindNumber}, q.Columns, name)
 		require.Contains(t, q.Args, "5", name)
 	}
+}
+
+// On SQLite, LIKE is written as GLOB, which is case-sensitive on every build.
+// The pattern's wildcards are GLOB's, and GLOB's own wildcards are matched as
+// themselves.
+func TestTranslateLikeOnSQLiteIsGlob(t *testing.T) {
+	q, err := translate(t, sqlite.New(), `SELECT ID FROM Departments WHERE Name LIKE ?`, Value{Kind: KindText, Text: `50%_*?[x]!`})
+	require.NoError(t, err)
+	require.Contains(t, q.SQL, " GLOB ")
+	require.NotContains(t, q.SQL, "ESCAPE")
+	require.Equal(t, []any{"50*?[*][?][[]x]!"}, q.Args)
+
+	q, err = translate(t, sqlite.New(), `SELECT ID FROM Departments WHERE Name NOT LIKE ?`, Value{Kind: KindText, Text: "a%"})
+	require.NoError(t, err)
+	require.Contains(t, q.SQL, " NOT GLOB ")
+	require.Equal(t, []any{"a*"}, q.Args)
 }

@@ -1044,9 +1044,17 @@ func (s *Service) RelatedRowsBatchPage(
 const batchBranch = "f4b_branch"
 
 // unionAll joins parenthesized SELECTs, each with its own ORDER BY and
-// LIMIT, with UNION ALL.
-func unionAll(_ dbal.Dialect, branches []string) string {
-	return strings.Join(branches, " UNION ALL ")
+// LIMIT, with UNION ALL. SQLite takes a SELECT of a compound only bare, so
+// there each is read from as a subquery.
+func unionAll(dialect dbal.Dialect, branches []string) string {
+	if dialect.Engine() != dbal.EngineSQLite {
+		return strings.Join(branches, " UNION ALL ")
+	}
+	wrapped := make([]string, len(branches))
+	for i, b := range branches {
+		wrapped[i] = "SELECT * FROM " + b
+	}
+	return strings.Join(wrapped, " UNION ALL ")
 }
 
 func branchOf(v interface{}) int {

@@ -614,6 +614,11 @@ func (s *Service) ImportRecords(
 			}
 		}
 		if ae != nil {
+			if current != nil {
+				if _, err := attachExactInputs(ctx, tx, dialect, tableName, []map[string]interface{}{current}); err != nil {
+					return false, fmt.Errorf("%w: row %d: %v", ErrImport, rowNumber, err)
+				}
+			}
 			if err := ae.enterModified(ctx, autoMode{overwrite: true, tx: tx}, record, current); err != nil {
 				return false, fmt.Errorf("%w: row %d: %v", ErrImport, rowNumber, err)
 			}
@@ -647,6 +652,9 @@ func (s *Service) ImportRecords(
 			updatedFields = append(updatedFields, field)
 		}
 		if err := sourcetext.ClearFields(ctx, tx, dialect, tableName, id, updatedFields); err != nil {
+			return false, fmt.Errorf("%w: row %d could not be updated: %v", ErrImport, rowNumber, err)
+		}
+		if err := keepSQLiteNumbers(ctx, tx, dialect, tableName, id, fields, record); err != nil {
 			return false, fmt.Errorf("%w: row %d could not be updated: %v", ErrImport, rowNumber, err)
 		}
 		reach(id)
@@ -830,6 +838,9 @@ func (s *Service) ImportRecords(
 			if dbal.IsRecordIDConflict(err) {
 				recoverRecordIDs(ctx, s.driver, tableName) // the next import gets free IDs
 			}
+			return nil, fmt.Errorf("%w: row %d could not be added: %v", ErrImport, rowNumber, err)
+		}
+		if err := keepSQLiteNumbers(ctx, tx, dialect, tableName, id, fields, record); err != nil {
 			return nil, fmt.Errorf("%w: row %d could not be added: %v", ErrImport, rowNumber, err)
 		}
 		reach(id)
@@ -1070,12 +1081,18 @@ func applyCalculationsForUpdate(
 		return err
 	}
 
+	// The kept texts of the numbers SQLite holds as doubles, read in the
+	// import's transaction (exact_inputs.go).
+	if _, err := attachExactInputs(ctx, tx, dialect, tableName, []map[string]interface{}{stored}); err != nil {
+		return err
+	}
 	merged := make(map[string]interface{}, len(fields)+len(record))
 	for field, value := range stored {
 		merged[field] = value
 	}
 	for field, value := range record {
 		merged[field] = value
+		forgetText(merged, field)
 	}
 
 	for _, c := range calculations {
@@ -1092,6 +1109,7 @@ func applyCalculationsForUpdate(
 		for key, answer := range answers {
 			merged[key] = answer
 			record[key] = answer
+			forgetText(merged, key)
 		}
 	}
 	return nil

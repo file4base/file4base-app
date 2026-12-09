@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/file4base/file4base-app/server/internal/dbal"
+	_ "modernc.org/sqlite"
 )
 
 // ErrProjectNotFound is returned when a project/database entry is not registered in the control store.
@@ -54,132 +57,165 @@ type LayoutPermissionRecord struct {
 	AccessLevel string `json:"access_level"` // "read_write", "read_only", "none"
 }
 
-// Store is the API control store backed by the protected file4base_control
-// database on the active SQL engine (PostgreSQL or MariaDB).
+// Store is the API's embedded SQLite control store that persists the
+// relationship between projects, databases, project options, users, and their
+// table and layout permissions.
 type Store struct {
-	engine dbal.EngineType
-	db     *sql.DB
-	driver dbal.DatabaseDriver
-	prefix string
+	db *sql.DB
 }
 
-var serverAccessSchema = []string{
-	`CREATE TABLE IF NOT EXISTS server_account_roles (
-		account_id VARCHAR(64) NOT NULL,
-		role VARCHAR(64) NOT NULL,
-		PRIMARY KEY (account_id, role)
-	);`,
-	`CREATE TABLE IF NOT EXISTS server_grants (
-		principal_type VARCHAR(32) NOT NULL,
-		principal_id VARCHAR(64) NOT NULL,
-		database_name VARCHAR(128) NOT NULL,
-		level VARCHAR(32) NOT NULL,
-		path_client INTEGER NOT NULL DEFAULT 0,
-		can_export INTEGER NOT NULL DEFAULT 0,
-		can_import INTEGER NOT NULL DEFAULT 0,
-		design INTEGER NOT NULL DEFAULT 0,
-		updated_at VARCHAR(64) NOT NULL,
-		PRIMARY KEY (principal_type, principal_id, database_name)
-	);`,
-	`CREATE INDEX IF NOT EXISTS server_grants_database ON server_grants(database_name);`,
+// NewStore opens or initializes the SQLite control store at dbPath.
+// Pass ":memory:" (or "") for an in-memory SQLite database.
+func NewStore(dbPath string) (*Store, error) {
+	cleanPath := strings.TrimSpace(dbPath)
+	if cleanPath == "" {
+		cleanPath = ":memory:"
+	}
+	file, create, err := FilePath(cleanPath)
+	if err != nil {
+		return nil, err
+	}
+	if file != "" {
+		// The store holds password hashes and grants: it is readable by
+		// its owner only, also when it was made before this rule.
+		if create {
+			if dir := filepath.Dir(file); dir != "" && dir != "." {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					return nil, fmt.Errorf("failed creating control store directory: %w", err)
+				}
+			}
+			f, err := os.OpenFile(file, os.O_RDWR|os.O_CREATE, 0o600)
+			if err != nil {
+				return nil, fmt.Errorf("failed creating control store: %w", err)
+			}
+			_ = f.Close()
+		}
+		// A file a URI opens without creating it (mode=ro, mode=rw) is left
+		// for SQLite to find, or not.
+		if err := os.Chmod(file, 0o600); err != nil && (create || !errors.Is(err, os.ErrNotExist)) {
+			return nil, fmt.Errorf("failed restricting control store permissions: %w", err)
+		}
+	}
+
+	// Transactions take the write lock when they begin, so that two
+	// processes sharing the store wait for each other (busy_timeout) rather
+	// than fail when one turns its read into a write (SQLITE_BUSY).
+	dsn := cleanPath
+	if strings.Contains(dsn, "?") {
+		dsn += "&_txlock=immediate"
+	} else {
+		dsn += "?_txlock=immediate"
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("failed opening sqlite control store: %w", err)
+	}
+	// SQLite handles concurrent writes best with a single writer connection and WAL/busy_timeout.
+	db.SetMaxOpenConns(1)
+
+	s := &Store{db: db}
+	if err := s.initSchema(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 func (s *Store) initSchema(ctx context.Context) error {
 	stmts := []string{
-		`CREATE TABLE IF NOT EXISTS control_lock (
-			id INTEGER PRIMARY KEY CHECK (id = 1)
-		);`,
+		`PRAGMA busy_timeout = 5000;`,
+		`PRAGMA foreign_keys = ON;`,
 		`CREATE TABLE IF NOT EXISTS projects (
-			database_name VARCHAR(128) PRIMARY KEY,
+			database_name TEXT PRIMARY KEY,
 			project_name TEXT NOT NULL,
-			engine VARCHAR(32) NOT NULL DEFAULT 'postgres',
+			engine TEXT NOT NULL DEFAULT 'postgres',
 			design_locked INTEGER NOT NULL DEFAULT 0,
-			file_options_json TEXT NOT NULL,
-			page_setup_json TEXT NOT NULL,
-			updated_at VARCHAR(64) NOT NULL
+			file_options_json TEXT NOT NULL DEFAULT '{}',
+			page_setup_json TEXT NOT NULL DEFAULT '{}',
+			updated_at TEXT NOT NULL
 		);`,
 		`CREATE TABLE IF NOT EXISTS project_users (
-			database_name VARCHAR(128) NOT NULL,
-			user_id VARCHAR(128) NOT NULL,
-			username VARCHAR(128) NOT NULL,
-			role VARCHAR(64) NOT NULL,
+			database_name TEXT NOT NULL,
+			user_id TEXT NOT NULL,
+			username TEXT NOT NULL,
+			role TEXT NOT NULL,
 			is_active INTEGER NOT NULL DEFAULT 1,
-			updated_at VARCHAR(64) NOT NULL,
+			updated_at TEXT NOT NULL,
 			PRIMARY KEY (database_name, user_id)
 		);`,
 		`CREATE TABLE IF NOT EXISTS project_table_permissions (
-			database_name VARCHAR(128) NOT NULL,
-			user_id VARCHAR(128) NOT NULL,
-			table_name VARCHAR(128) NOT NULL,
-			access_level VARCHAR(32) NOT NULL DEFAULT 'read_write',
+			database_name TEXT NOT NULL,
+			user_id TEXT NOT NULL,
+			table_name TEXT NOT NULL,
+			access_level TEXT NOT NULL DEFAULT 'read_write',
 			can_create INTEGER NOT NULL DEFAULT 1,
 			can_edit INTEGER NOT NULL DEFAULT 1,
 			can_delete INTEGER NOT NULL DEFAULT 1,
 			can_modify_schema INTEGER NOT NULL DEFAULT 0,
-			updated_at VARCHAR(64) NOT NULL,
+			updated_at TEXT NOT NULL,
 			PRIMARY KEY (database_name, user_id, table_name)
 		);`,
 		`CREATE TABLE IF NOT EXISTS project_layout_permissions (
-			database_name VARCHAR(128) NOT NULL,
-			user_id VARCHAR(128) NOT NULL,
-			layout_id VARCHAR(128) NOT NULL,
-			layout_name VARCHAR(255) NOT NULL DEFAULT '',
-			access_level VARCHAR(32) NOT NULL DEFAULT 'read_write',
-			updated_at VARCHAR(64) NOT NULL,
+			database_name TEXT NOT NULL,
+			user_id TEXT NOT NULL,
+			layout_id TEXT NOT NULL,
+			layout_name TEXT NOT NULL DEFAULT '',
+			access_level TEXT NOT NULL DEFAULT 'read_write',
+			updated_at TEXT NOT NULL,
 			PRIMARY KEY (database_name, user_id, layout_id)
 		);`,
+		// SMTP profiles of the Send Mail script step (#133): one per
+		// database, and the server-wide one under the empty name. The
+		// profile names the environment variable of its password and never
+		// holds the password itself.
 		`CREATE TABLE IF NOT EXISTS mail_profiles (
-			database_name VARCHAR(128) PRIMARY KEY,
+			database_name TEXT PRIMARY KEY,
 			profile_json TEXT NOT NULL,
-			updated_by VARCHAR(128) NOT NULL DEFAULT '',
-			updated_at VARCHAR(64) NOT NULL
+			updated_by TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL
 		);`,
+		// The solutions a server administrator allowed to send through the
+		// server-wide SMTP profile. None is by default: anyone may create a
+		// solution, and the server's mail account is not theirs.
 		`CREATE TABLE IF NOT EXISTS mail_server_profile_grants (
-			database_name VARCHAR(128) PRIMARY KEY,
-			granted_by VARCHAR(128) NOT NULL DEFAULT '',
-			granted_at VARCHAR(64) NOT NULL
+			database_name TEXT PRIMARY KEY,
+			granted_by TEXT NOT NULL DEFAULT '',
+			granted_at TEXT NOT NULL
 		);`,
-		`CREATE TABLE IF NOT EXISTS server_accounts (
-			id VARCHAR(64) PRIMARY KEY,
-			name_key VARCHAR(64) NOT NULL UNIQUE,
-			name VARCHAR(64) NOT NULL,
-			password_hash VARCHAR(255) NOT NULL,
-			is_active INTEGER NOT NULL DEFAULT 1,
-			revision BIGINT NOT NULL DEFAULT 0,
-			updated_at VARCHAR(64) NOT NULL,
-			must_change_password INTEGER NOT NULL DEFAULT 0
-		);`,
+		// Server accounts: identities kept at server level, unique across the
+		// server and compared without case. The name_key is the lowercase
+		// name. The password is only a bcrypt hash.
+		`CREATE TABLE IF NOT EXISTS server_accounts ` + serverAccountsTable + `;`,
+		// The legacy cutover (spec section 5): one row once it happened.
 		legacyCutoverTable,
-		s.hostEventsTableDDL(),
 	}
-	stmts = append(stmts, serverAccessSchema...)
 	for _, stmt := range stmts {
-		if _, err := s.exec(ctx, stmt); err != nil {
+		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("failed initializing control store schema: %w", err)
 		}
 	}
-	seedLock := `INSERT INTO control_lock (id) VALUES (1) ON CONFLICT (id) DO NOTHING`
-	if s.engine == dbal.EngineMariaDB {
-		seedLock = `INSERT IGNORE INTO control_lock (id) VALUES (1)`
+	// Stores written by the unreleased #187/#189/#190 versions are moved to
+	// roles and grants in place, then the access tables are made.
+	if err := s.migrateLegacyServerAccounts(ctx); err != nil {
+		return err
 	}
-	if _, err := s.exec(ctx, seedLock); err != nil {
-		return fmt.Errorf("failed initializing control store lock: %w", err)
+	if err := s.ensureServerAccountColumns(ctx); err != nil {
+		return err
+	}
+	for _, stmt := range serverAccessSchema {
+		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("failed initializing control store schema: %w", err)
+		}
 	}
 	return s.initScheduleSchema(ctx)
 }
 
-// Close closes the underlying database driver/pool.
+// Close closes the underlying SQLite connection.
 func (s *Store) Close() error {
-	if s == nil {
+	if s == nil || s.db == nil {
 		return nil
 	}
-	if s.driver != nil {
-		return s.driver.Close()
-	}
-	if s.db != nil {
-		return s.db.Close()
-	}
-	return nil
+	return s.db.Close()
 }
 
 // UpsertProject creates or updates a project ↔ database record and its options.
@@ -197,7 +233,7 @@ func (s *Store) UpsertProject(ctx context.Context, p ProjectRecord) error {
 	}
 	engine := strings.TrimSpace(p.Engine)
 	if engine == "" {
-		engine = string(dbal.DefaultEngine)
+		engine = "postgres"
 	}
 
 	// Preserve existing options if caller passed nil maps on a partial update
@@ -225,7 +261,7 @@ func (s *Store) UpsertProject(ctx context.Context, p ProjectRecord) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	lockedInt := boolToInt(p.DesignLocked)
 
-	q := `
+	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO projects (database_name, project_name, engine, design_locked, file_options_json, page_setup_json, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(database_name) DO UPDATE SET
@@ -234,20 +270,8 @@ func (s *Store) UpsertProject(ctx context.Context, p ProjectRecord) error {
 			design_locked = excluded.design_locked,
 			file_options_json = excluded.file_options_json,
 			page_setup_json = excluded.page_setup_json,
-			updated_at = excluded.updated_at`
-	if s.engine == dbal.EngineMariaDB {
-		q = `
-		INSERT INTO projects (database_name, project_name, engine, design_locked, file_options_json, page_setup_json, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON DUPLICATE KEY UPDATE
-			project_name = VALUES(project_name),
-			engine = VALUES(engine),
-			design_locked = VALUES(design_locked),
-			file_options_json = VALUES(file_options_json),
-			page_setup_json = VALUES(page_setup_json),
-			updated_at = VALUES(updated_at)`
-	}
-	_, err = s.exec(ctx, q, dbName, projName, engine, lockedInt, string(fileOptsBytes), string(pageSetupBytes), now)
+			updated_at = excluded.updated_at
+	`, dbName, projName, engine, lockedInt, string(fileOptsBytes), string(pageSetupBytes), now)
 	return err
 }
 
@@ -259,7 +283,7 @@ func (s *Store) GetProject(ctx context.Context, databaseName string) (*ProjectRe
 	var rec ProjectRecord
 	var lockedInt int
 	var fileOptsRaw, pageSetupRaw, updatedRaw string
-	err := s.queryRow(ctx, `
+	err := s.db.QueryRowContext(ctx, `
 		SELECT database_name, project_name, engine, design_locked, file_options_json, page_setup_json, updated_at
 		FROM projects
 		WHERE database_name = ?
@@ -292,7 +316,7 @@ func (s *Store) ListProjects(ctx context.Context) ([]ProjectRecord, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
-	rows, err := s.queryRows(ctx, `
+	rows, err := s.db.QueryContext(ctx, `
 		SELECT database_name, project_name, engine, design_locked, file_options_json, page_setup_json, updated_at
 		FROM projects
 		ORDER BY database_name ASC
@@ -335,25 +359,29 @@ func (s *Store) DeleteProject(ctx context.Context, databaseName string) error {
 		return nil
 	}
 	dbName := strings.TrimSpace(databaseName)
-	return s.inTx(ctx, func(tx *controlTx) error {
-		if err := removeDatabaseGrants(ctx, tx, dbName); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if err := removeDatabaseGrants(ctx, tx, dbName); err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`DELETE FROM project_table_permissions WHERE database_name = ?`,
+		`DELETE FROM project_layout_permissions WHERE database_name = ?`,
+		`DELETE FROM project_users WHERE database_name = ?`,
+		// The server-wide SMTP profile is stored under the empty name.
+		`DELETE FROM mail_profiles WHERE database_name = ? AND database_name <> ''`,
+		`DELETE FROM mail_server_profile_grants WHERE database_name = ?`,
+		`DELETE FROM projects WHERE database_name = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, dbName); err != nil {
 			return err
 		}
-		for _, q := range []string{
-			`DELETE FROM project_table_permissions WHERE database_name = ?`,
-			`DELETE FROM project_layout_permissions WHERE database_name = ?`,
-			`DELETE FROM project_users WHERE database_name = ?`,
-			// The server-wide SMTP profile is stored under the empty name.
-			`DELETE FROM mail_profiles WHERE database_name = ? AND database_name <> ''`,
-			`DELETE FROM mail_server_profile_grants WHERE database_name = ?`,
-			`DELETE FROM projects WHERE database_name = ?`,
-		} {
-			if _, err := tx.exec(ctx, q, dbName); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
+	return tx.Commit()
 }
 
 // SyncUsers replaces the user directory snapshot for databaseName in the control store.
@@ -362,24 +390,28 @@ func (s *Store) SyncUsers(ctx context.Context, databaseName string, users []User
 		return nil
 	}
 	dbName := strings.TrimSpace(databaseName)
-	return s.inTx(ctx, func(tx *controlTx) error {
-		if _, err := tx.exec(ctx, `DELETE FROM project_users WHERE database_name = ?`, dbName); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM project_users WHERE database_name = ?`, dbName); err != nil {
+		return err
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, u := range users {
+		if strings.TrimSpace(u.ID) == "" {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO project_users (database_name, user_id, username, role, is_active, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?)
+		`, dbName, u.ID, u.Username, u.Role, boolToInt(u.IsActive), now); err != nil {
 			return err
 		}
-		now := time.Now().UTC().Format(time.RFC3339Nano)
-		for _, u := range users {
-			if strings.TrimSpace(u.ID) == "" {
-				continue
-			}
-			if _, err := tx.exec(ctx, `
-				INSERT INTO project_users (database_name, user_id, username, role, is_active, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?)
-			`, dbName, u.ID, u.Username, u.Role, boolToInt(u.IsActive), now); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
+	return tx.Commit()
 }
 
 // ListUsers returns all users synced for a database in the control store.
@@ -387,7 +419,7 @@ func (s *Store) ListUsers(ctx context.Context, databaseName string) ([]UserRecor
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
-	rows, err := s.queryRows(ctx, `
+	rows, err := s.db.QueryContext(ctx, `
 		SELECT user_id, username, role, is_active
 		FROM project_users
 		WHERE database_name = ?
@@ -418,35 +450,39 @@ func (s *Store) SetTablePermissions(ctx context.Context, databaseName, userID st
 	}
 	dbName := strings.TrimSpace(databaseName)
 	uid := strings.TrimSpace(userID)
-	return s.inTx(ctx, func(tx *controlTx) error {
-		if _, err := tx.exec(ctx, `
-			DELETE FROM project_table_permissions WHERE database_name = ? AND user_id = ?
-		`, dbName, uid); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM project_table_permissions WHERE database_name = ? AND user_id = ?
+	`, dbName, uid); err != nil {
+		return err
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	seen := make(map[string]struct{}, len(perms))
+	for _, p := range perms {
+		tName := strings.TrimSpace(p.TableName)
+		if tName == "" {
+			continue
+		}
+		if _, dup := seen[tName]; dup {
+			continue
+		}
+		seen[tName] = struct{}{}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO project_table_permissions (
+				database_name, user_id, table_name, access_level,
+				can_create, can_edit, can_delete, can_modify_schema, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, dbName, uid, tName, p.AccessLevel,
+			boolToInt(p.CanCreate), boolToInt(p.CanEdit), boolToInt(p.CanDelete), boolToInt(p.CanModifySchema), now); err != nil {
 			return err
 		}
-		now := time.Now().UTC().Format(time.RFC3339Nano)
-		seen := make(map[string]struct{}, len(perms))
-		for _, p := range perms {
-			tName := strings.TrimSpace(p.TableName)
-			if tName == "" {
-				continue
-			}
-			if _, dup := seen[tName]; dup {
-				continue
-			}
-			seen[tName] = struct{}{}
-			if _, err := tx.exec(ctx, `
-				INSERT INTO project_table_permissions (
-					database_name, user_id, table_name, access_level,
-					can_create, can_edit, can_delete, can_modify_schema, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-			`, dbName, uid, tName, p.AccessLevel,
-				boolToInt(p.CanCreate), boolToInt(p.CanEdit), boolToInt(p.CanDelete), boolToInt(p.CanModifySchema), now); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
+	return tx.Commit()
 }
 
 // GetTablePermissions returns the table permissions stored for userID in databaseName.
@@ -454,7 +490,7 @@ func (s *Store) GetTablePermissions(ctx context.Context, databaseName, userID st
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
-	rows, err := s.queryRows(ctx, `
+	rows, err := s.db.QueryContext(ctx, `
 		SELECT user_id, table_name, access_level, can_create, can_edit, can_delete, can_modify_schema
 		FROM project_table_permissions
 		WHERE database_name = ? AND user_id = ?
@@ -488,33 +524,37 @@ func (s *Store) SetLayoutPermissions(ctx context.Context, databaseName, userID s
 	}
 	dbName := strings.TrimSpace(databaseName)
 	uid := strings.TrimSpace(userID)
-	return s.inTx(ctx, func(tx *controlTx) error {
-		if _, err := tx.exec(ctx, `
-			DELETE FROM project_layout_permissions WHERE database_name = ? AND user_id = ?
-		`, dbName, uid); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM project_layout_permissions WHERE database_name = ? AND user_id = ?
+	`, dbName, uid); err != nil {
+		return err
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	seen := make(map[string]struct{}, len(perms))
+	for _, p := range perms {
+		lid := strings.TrimSpace(p.LayoutID)
+		if lid == "" {
+			continue
+		}
+		if _, dup := seen[lid]; dup {
+			continue
+		}
+		seen[lid] = struct{}{}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO project_layout_permissions (
+				database_name, user_id, layout_id, layout_name, access_level, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?)
+		`, dbName, uid, lid, p.LayoutName, p.AccessLevel, now); err != nil {
 			return err
 		}
-		now := time.Now().UTC().Format(time.RFC3339Nano)
-		seen := make(map[string]struct{}, len(perms))
-		for _, p := range perms {
-			lid := strings.TrimSpace(p.LayoutID)
-			if lid == "" {
-				continue
-			}
-			if _, dup := seen[lid]; dup {
-				continue
-			}
-			seen[lid] = struct{}{}
-			if _, err := tx.exec(ctx, `
-				INSERT INTO project_layout_permissions (
-					database_name, user_id, layout_id, layout_name, access_level, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?)
-			`, dbName, uid, lid, p.LayoutName, p.AccessLevel, now); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
+	return tx.Commit()
 }
 
 // GetLayoutPermissions returns the layout permissions stored for userID in databaseName.
@@ -522,7 +562,7 @@ func (s *Store) GetLayoutPermissions(ctx context.Context, databaseName, userID s
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
-	rows, err := s.queryRows(ctx, `
+	rows, err := s.db.QueryContext(ctx, `
 		SELECT user_id, layout_id, layout_name, access_level
 		FROM project_layout_permissions
 		WHERE database_name = ? AND user_id = ?
@@ -589,24 +629,14 @@ func (s *Store) PutMailProfile(ctx context.Context, rec MailProfileRecord) error
 	if s == nil || s.db == nil {
 		return errors.New("no control store")
 	}
-	q := `
+	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO mail_profiles (database_name, profile_json, updated_by, updated_at)
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT(database_name) DO UPDATE SET
 			profile_json = excluded.profile_json,
 			updated_by = excluded.updated_by,
-			updated_at = excluded.updated_at`
-	if s.engine == dbal.EngineMariaDB {
-		q = `
-		INSERT INTO mail_profiles (database_name, profile_json, updated_by, updated_at)
-		VALUES (?, ?, ?, ?)
-		ON DUPLICATE KEY UPDATE
-			profile_json = VALUES(profile_json),
-			updated_by = VALUES(updated_by),
-			updated_at = VALUES(updated_at)`
-	}
-	_, err := s.exec(ctx, q,
-		strings.TrimSpace(rec.Database), string(rec.Profile), rec.UpdatedBy, time.Now().UTC().Format(time.RFC3339Nano))
+			updated_at = excluded.updated_at
+	`, strings.TrimSpace(rec.Database), string(rec.Profile), rec.UpdatedBy, time.Now().UTC().Format(time.RFC3339Nano))
 	return err
 }
 
@@ -618,7 +648,7 @@ func (s *Store) GetMailProfile(ctx context.Context, databaseName string) (*MailP
 	}
 	var rec MailProfileRecord
 	var raw, updated string
-	err := s.queryRow(ctx, `
+	err := s.db.QueryRowContext(ctx, `
 		SELECT database_name, profile_json, updated_by, updated_at FROM mail_profiles WHERE database_name = ?
 	`, strings.TrimSpace(databaseName)).Scan(&rec.Database, &raw, &rec.UpdatedBy, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -640,7 +670,7 @@ func (s *Store) ListMailProfiles(ctx context.Context) ([]MailProfileRecord, erro
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
-	rows, err := s.queryRows(ctx, `
+	rows, err := s.db.QueryContext(ctx, `
 		SELECT database_name, profile_json, updated_by, updated_at FROM mail_profiles ORDER BY database_name ASC
 	`)
 	if err != nil {
@@ -669,7 +699,7 @@ func (s *Store) DeleteMailProfile(ctx context.Context, databaseName string) erro
 	if s == nil || s.db == nil {
 		return nil
 	}
-	_, err := s.exec(ctx, `DELETE FROM mail_profiles WHERE database_name = ?`, strings.TrimSpace(databaseName))
+	_, err := s.db.ExecContext(ctx, `DELETE FROM mail_profiles WHERE database_name = ?`, strings.TrimSpace(databaseName))
 	return err
 }
 
@@ -684,20 +714,14 @@ func (s *Store) SetServerMailGrant(ctx context.Context, databaseName, by string,
 		return errors.New("a database name is required")
 	}
 	if !allowed {
-		_, err := s.exec(ctx, `DELETE FROM mail_server_profile_grants WHERE database_name = ?`, name)
+		_, err := s.db.ExecContext(ctx, `DELETE FROM mail_server_profile_grants WHERE database_name = ?`, name)
 		return err
 	}
-	q := `
+	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO mail_server_profile_grants (database_name, granted_by, granted_at)
 		VALUES (?, ?, ?)
-		ON CONFLICT(database_name) DO UPDATE SET granted_by = excluded.granted_by, granted_at = excluded.granted_at`
-	if s.engine == dbal.EngineMariaDB {
-		q = `
-		INSERT INTO mail_server_profile_grants (database_name, granted_by, granted_at)
-		VALUES (?, ?, ?)
-		ON DUPLICATE KEY UPDATE granted_by = VALUES(granted_by), granted_at = VALUES(granted_at)`
-	}
-	_, err := s.exec(ctx, q, name, by, time.Now().UTC().Format(time.RFC3339))
+		ON CONFLICT(database_name) DO UPDATE SET granted_by = excluded.granted_by, granted_at = excluded.granted_at
+	`, name, by, time.Now().UTC().Format(time.RFC3339))
 	return err
 }
 
@@ -708,7 +732,7 @@ func (s *Store) ServerMailGranted(ctx context.Context, databaseName string) (boo
 		return false, nil
 	}
 	var n int
-	err := s.queryRow(ctx,
+	err := s.db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM mail_server_profile_grants WHERE database_name = ?`, strings.TrimSpace(databaseName)).Scan(&n)
 	return n > 0, err
 }
@@ -719,7 +743,7 @@ func (s *Store) ListServerMailGrants(ctx context.Context) ([]string, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
-	rows, err := s.queryRows(ctx, `SELECT database_name FROM mail_server_profile_grants ORDER BY database_name ASC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT database_name FROM mail_server_profile_grants ORDER BY database_name ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -733,4 +757,64 @@ func (s *Store) ListServerMailGrants(ctx context.Context) ([]string, error) {
 		out = append(out, name)
 	}
 	return out, rows.Err()
+}
+
+// The options a control store path may have.
+var (
+	controlOptions = map[string]struct{}{"mode": {}, "cache": {}, "_pragma": {}}
+	controlModes   = map[string]struct{}{"": {}, "ro": {}, "rw": {}, "rwc": {}, "memory": {}}
+)
+
+// FilePath returns the file a control store path names, as SQLite opens
+// it: a path, whose options after "?" do not change the file, or a "file:"
+// URI. It returns "" for a store held in memory (":memory:", or a URI with
+// mode=memory), and create false for a URI that opens the file without
+// creating it (mode=ro or mode=rw). A URI naming another host than this one
+// is an error.
+func FilePath(dsn string) (path string, create bool, err error) {
+	dsn = strings.TrimSpace(dsn)
+	file, query, _ := strings.Cut(dsn, "?")
+	if strings.HasPrefix(file, "file:") && strings.Contains(dsn, "#") {
+		// SQLite and the driver do not read a fragment the same way.
+		return "", false, fmt.Errorf("CONTROL_DB_PATH %q: a URI fragment is not supported for the control store", dsn)
+	}
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return "", false, fmt.Errorf("CONTROL_DB_PATH %q: %w", dsn, err)
+	}
+	// Other options can keep the store elsewhere than the file named (vfs),
+	// or let two servers write it at once (nolock, immutable, _txlock).
+	for key, given := range values {
+		if _, ok := controlOptions[key]; !ok {
+			return "", false, fmt.Errorf("CONTROL_DB_PATH %q: option %q is not supported for the control store", dsn, key)
+		}
+		if len(given) > 1 && key != "_pragma" {
+			return "", false, fmt.Errorf("CONTROL_DB_PATH %q: option %q is given twice", dsn, key)
+		}
+	}
+	mode := values.Get("mode")
+	if _, ok := controlModes[mode]; !ok {
+		return "", false, fmt.Errorf("CONTROL_DB_PATH %q: mode %q is not supported for the control store", dsn, mode)
+	}
+	rest, isURI := strings.CutPrefix(file, "file:")
+	if !isURI {
+		if file == "" || file == ":memory:" {
+			return "", false, nil
+		}
+		return file, true, nil
+	}
+	if after, ok := strings.CutPrefix(rest, "//"); ok {
+		host, p, _ := strings.Cut(after, "/")
+		if host != "" && !strings.EqualFold(host, "localhost") {
+			return "", false, fmt.Errorf("CONTROL_DB_PATH %q names a file on another host", dsn)
+		}
+		rest = "/" + p
+	}
+	if rest, err = url.PathUnescape(rest); err != nil {
+		return "", false, fmt.Errorf("CONTROL_DB_PATH %q: %w", dsn, err)
+	}
+	if rest == "" || rest == ":memory:" || mode == "memory" {
+		return "", false, nil
+	}
+	return rest, mode != "ro" && mode != "rw", nil
 }

@@ -57,15 +57,14 @@ func (s *Service) validationCalculator(tableName string) validation.Calculator {
 			case err != nil:
 				return false, err
 			}
+			// The formulas read the numbers SQLite holds as doubles from
+			// their kept texts.
+			if _, err := attachExactInputs(ctx, s.driver.DB(), s.driver.Dialect(), tableName, []map[string]interface{}{row}); err != nil {
+				return false, err
+			}
 			stored, storeID = row, recordID
 		}
-		row := make(map[string]interface{}, len(stored)+len(values))
-		for k, v := range stored {
-			row[k] = v
-		}
-		for k, v := range values {
-			row[k] = v
-		}
+		row := withEdit(stored, values)
 		// The unstored calculations the formula reads were computed from
 		// the record as stored: they are computed again from the edit.
 		reader := s.newRelatedReader()
@@ -75,7 +74,10 @@ func (s *Service) validationCalculator(tableName string) validation.Calculator {
 		describe := s.describeContainer(ctx)
 		record := make(calc.Record, len(row))
 		for name := range row {
-			record[name] = typedValue(tableName, fields, row, name, describe)
+			if !formulaKey(name) {
+				continue
+			}
+			record[name] = typedValue(s.driver.Dialect().Engine(), tableName, fields, row, name, describe)
 		}
 		env := &selfContext{
 			unstoredContext: unstoredContext{RecordContext: calc.RecordContext{Record: record, Repeats: fields.repeating()},

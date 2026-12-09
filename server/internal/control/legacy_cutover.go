@@ -31,15 +31,15 @@ type LegacyCutover struct {
 // legacyCutoverTable holds at most one row: the cutover, once it happened.
 const legacyCutoverTable = `CREATE TABLE IF NOT EXISTS legacy_cutover (
 	id INTEGER PRIMARY KEY CHECK (id = 1),
-	account_id VARCHAR(64) NOT NULL,
-	account_name VARCHAR(64) NOT NULL,
-	completed_at VARCHAR(64) NOT NULL
+	account_id TEXT NOT NULL,
+	account_name TEXT NOT NULL,
+	completed_at TEXT NOT NULL
 );`
 
 // GetLegacyCutover returns the cutover, or nil when it has not happened. An
 // error means the store could not be read; callers must then fail closed.
 func (s *Store) GetLegacyCutover(ctx context.Context) (*LegacyCutover, error) {
-	return readLegacyCutover(ctx, s)
+	return readLegacyCutover(ctx, s.db)
 }
 
 // CompleteLegacyCutover records the cutover on behalf of accountID, which
@@ -51,7 +51,7 @@ func (s *Store) CompleteLegacyCutover(ctx context.Context, accountID string) (*L
 		rec     *LegacyCutover
 		created bool
 	)
-	err := s.inTx(ctx, func(tx *controlTx) error {
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		existing, err := readLegacyCutover(ctx, tx)
 		if err != nil || existing != nil {
 			rec = existing
@@ -68,7 +68,7 @@ func (s *Store) CompleteLegacyCutover(ctx context.Context, accountID string) (*L
 			return ErrCutoverNotAdministrator
 		}
 		now := serverAccountNowText()
-		if _, err := tx.exec(ctx, `INSERT INTO legacy_cutover (id, account_id, account_name, completed_at) VALUES (1, ?, ?, ?)`,
+		if _, err := tx.ExecContext(ctx, `INSERT INTO legacy_cutover (id, account_id, account_name, completed_at) VALUES (1, ?, ?, ?)`,
 			acc.ID, acc.Name, now); err != nil {
 			return err
 		}
@@ -84,7 +84,7 @@ func (s *Store) CompleteLegacyCutover(ctx context.Context, accountID string) (*L
 func readLegacyCutover(ctx context.Context, q queryer) (*LegacyCutover, error) {
 	var rec LegacyCutover
 	var at string
-	err := q.queryRow(ctx, `SELECT account_id, account_name, completed_at FROM legacy_cutover WHERE id = 1`).
+	err := q.QueryRowContext(ctx, `SELECT account_id, account_name, completed_at FROM legacy_cutover WHERE id = 1`).
 		Scan(&rec.AccountID, &rec.AccountName, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

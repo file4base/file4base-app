@@ -2404,6 +2404,9 @@ func (s *Service) exportTableRows(ctx context.Context, tbl TableMetadata, emit f
 		one := []map[string]interface{}{row}
 		sourcetext.Attach(one, texts)
 		containermeta.Attach(one, cMeta)
+		if dialect.Engine() == dbal.EngineSQLite {
+			exportExactSQLiteNumbers(row, tbl.Columns)
+		}
 		if err := emit(row); err != nil {
 			rows.Close()
 			return err
@@ -2528,6 +2531,9 @@ func (s *Service) ImportDatabaseData(ctx context.Context, file []byte) (*DataImp
 			texts, err := sourcetext.FromRecord(row, cols)
 			if err != nil {
 				return nil, fmt.Errorf("record %d of table %s: %w", i+1, tableName, err)
+			}
+			if dialect.Engine() == dbal.EngineSQLite {
+				texts = sourcetext.KeepSQLiteNumbers(row, storedTypes[tableName], texts)
 			}
 			if len(texts) > 0 {
 				if originals[tableName] == nil {

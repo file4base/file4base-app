@@ -631,7 +631,7 @@ Choose **File > Manage > Security...**:
 - **Extended Privileges**: Toggle `Bulk record export` (`fmpexport`) and
   `Bulk record import` (`fmpimport`) per role.
 - All project-to-database mappings, options, and account/table/layout
-  permissions are persisted in the server's `file4base_control` control store and
+  permissions are persisted in the server's embedded SQLite control store and
   bundled inside `.f4p` solution files.
 
 ---

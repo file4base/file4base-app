@@ -36,6 +36,7 @@ func formatFieldValue(
 	rep int,
 	row map[string]interface{},
 	dateFmt int,
+	roundsNumbers bool,
 	evalFn func(schema.LayoutField, int, map[string]interface{}) (any, bool),
 	summaryFn func(schema.LayoutField) (any, bool),
 ) any {
@@ -78,6 +79,14 @@ func formatFieldValue(
 			}
 		}
 		return h.containerURL(req, database, f.TableName, rowID, repKey, filename, mimeType)
+	}
+
+	// A calculation whose column holds a rounding of its number (SQLite's
+	// double) is written as PostgreSQL's exact
+	// column gives it, through the same formatting. PostgreSQL's column is
+	// exact: what it keeps beside it is a display text, written as it is.
+	if roundsNumbers && hasSrc && kind == "calculation" && result == "number" && dbal.RoundingOf(dbal.EngineSQLite, srcText, rawVal) {
+		rawVal, hasSrc = strings.TrimSpace(srcText), false
 	}
 
 	if hasSrc {

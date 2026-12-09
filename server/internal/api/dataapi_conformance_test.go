@@ -30,10 +30,12 @@ import (
 	"time"
 
 	"github.com/file4base/file4base-app/server/internal/api"
+	"github.com/file4base/file4base-app/server/internal/control"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/fmdapi"
 	"github.com/file4base/file4base-app/server/internal/schema"
 	"github.com/file4base/file4base-app/server/internal/testdb"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -456,7 +458,9 @@ func TestDataAPIConformance(t *testing.T) {
 	expected := loadExpectedFailures(t, fixtures)
 	engine := string(testdb.Engine())
 
-	store := newTestControlStore(t)
+	store, err := control.NewStore(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, store.Close()) })
 	h := newAPIHarness(t, api.Options{
 		AllowPublicDatabaseCreation: true,
 		ControlStore:                store,

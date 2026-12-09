@@ -36,6 +36,9 @@ type calculation struct {
 	// formula reads the name or type of.
 	table    string
 	describe func(*calc.Container)
+	// engine is the engine the record was read from: its number columns
+	// may round the number written.
+	engine dbal.EngineType
 	// identify is the identity of the record the formula is computed for,
 	// read when the formula asks for it (Get ( RecordID )).
 	identify func(record map[string]interface{}) (*Identity, error)
@@ -45,7 +48,10 @@ type calculation struct {
 func (c calculation) typedRecord(record map[string]interface{}) calc.Record {
 	typed := make(calc.Record, len(record))
 	for name := range record {
-		typed[name] = typedValue(c.table, c.types, record, name, c.describe)
+		if !formulaKey(name) {
+			continue
+		}
+		typed[name] = typedValue(c.engine, c.table, c.types, record, name, c.describe)
 	}
 	return typed
 }
@@ -195,7 +201,7 @@ func (s *Service) tableCalculations(ctx context.Context, tableName string) ([]ca
 		}
 		c := calculation{field: name, expr: expr, result: calc.ParseResultType(stored.ResultType),
 			types: types, unstored: !stored.IsStored(), occurrence: stored.Context, skipIfEmpty: stored.SkipIfEmpty, reps: types.maxRepetitions(name),
-			table: tableName, describe: s.describeContainer(ctx)}
+			table: tableName, describe: s.describeContainer(ctx), engine: s.driver.Dialect().Engine()}
 		// Read when asked, so Evaluate can ask too.
 		c.identify = func(record map[string]interface{}) (*Identity, error) { return s.identityOf(ctx, tableName, record) }
 		parsed[name] = c
@@ -273,6 +279,13 @@ func (s *Service) recalculateForUpdate(ctx context.Context, tableName, id string
 	if err != nil {
 		return err
 	}
+	// The kept texts of the numbers SQLite holds as doubles (exact_inputs.go).
+	if _, err := attachExactInputs(ctx, s.driver.DB(), s.driver.Dialect(), tableName, []map[string]interface{}{current}); err != nil {
+		return err
+	}
+	for col := range updates {
+		forgetText(current, col)
+	}
 	merged := make(map[string]interface{}, len(current)+len(updates))
 	for col, val := range current {
 		merged[col] = val
@@ -294,6 +307,7 @@ func (s *Service) recalculateForUpdate(ctx context.Context, tableName, id string
 		for key, answer := range answers {
 			merged[key] = answer
 			updates[key] = answer
+			forgetText(merged, key)
 		}
 	}
 	return nil
@@ -332,6 +346,11 @@ func (s *Service) RecalculateTable(ctx context.Context, tableName string) (int, 
 		// What is known of the page's containers, read once rather than
 		// once for each formula that names one.
 		if err := containermeta.AttachFromDB(ctx, s.driver.DB(), s.driver.Dialect(), tableName, page); err != nil {
+			return written, err
+		}
+		// On SQLite, a number past what a double holds exactly is read from
+		// its kept text, so the formulas compute with the number as written.
+		if _, err := attachExactInputs(ctx, s.driver.DB(), s.driver.Dialect(), tableName, page); err != nil {
 			return written, err
 		}
 		scope.forget() // the previous page's
@@ -374,6 +393,7 @@ func (s *Service) recalculateRow(
 		for key, answer := range answers {
 			row[key] = answer
 			updates[key] = answer
+			forgetText(row, key)
 		}
 	}
 	// A recalculation is no modification: it enters no auto-enter value.

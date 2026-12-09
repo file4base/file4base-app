@@ -78,6 +78,11 @@ func TestSchedules_MaintenanceDoesNotWaitForALockForEver(t *testing.T) {
 		_, err = conn.ExecContext(ctx, "LOCK TABLE sys_users IN ACCESS EXCLUSIVE MODE")
 		require.NoError(t, err)
 		defer func() { _, _ = conn.ExecContext(ctx, "ROLLBACK") }()
+	case dbal.EngineSQLite:
+		// A write transaction holds the database's one writer lock.
+		tx, err := conn.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
 	default:
 		_, err = conn.ExecContext(ctx, "LOCK TABLES sys_users WRITE")
 		require.NoError(t, err)
@@ -92,7 +97,8 @@ func TestSchedules_MaintenanceDoesNotWaitForALockForEver(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
 	runs := h.waitRuns(t, sc.ID, 1)
 	assert.Equal(t, control.RunFailed, runs[0].Status)
-	// PostgreSQL: "canceling statement due to lock timeout"; MariaDB: "Lock wait timeout exceeded".
+	// PostgreSQL: "canceling statement due to lock timeout"; MariaDB and
+	// SQLite: "Lock wait timeout exceeded".
 	assert.Contains(t, strings.ToLower(runs[0].Error), "lock", runs[0].Error)
 	assert.Contains(t, strings.ToLower(runs[0].Error), "timeout", runs[0].Error)
 	assert.Less(t, time.Since(started), 30*time.Second, "it gave up at its lock wait limit")
@@ -193,7 +199,9 @@ func TestSchedules_AFailedRunNowDoesNotCancelTheOccurrence(t *testing.T) {
 // takes the lease over once it lapses: the run the first process left as
 // running is then recorded as failed, and the run now runs.
 func TestSchedules_OneProcessRunsThemUnderALease(t *testing.T) {
-	store := newTestControlStore(t)
+	store, err := control.NewStore(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
 	ctx := context.Background()
 	start := time.Date(2026, 11, 27, 9, 0, 1, 0, time.UTC)
 	due := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
@@ -201,7 +209,7 @@ func TestSchedules_OneProcessRunsThemUnderALease(t *testing.T) {
 		ID: "elsewhere", Name: "Elsewhere", Type: control.ScheduleBackup, Databases: []string{"f4b_not_there"},
 		Cron: "0 * * * *", Keep: 3, Enabled: true,
 	}))
-	_, err := store.StartScheduleRun(ctx, control.ScheduleRun{ScheduleID: "elsewhere", Trigger: "schedule", StartedAt: due})
+	_, err = store.StartScheduleRun(ctx, control.ScheduleRun{ScheduleID: "elsewhere", Trigger: "schedule", StartedAt: due})
 	require.NoError(t, err)
 	// The other process holds the lease, and renews it until it stops.
 	held, _, err := store.AcquireSchedulerLease(ctx, "another process", time.Now(), time.Second)
@@ -329,7 +337,9 @@ func TestSchedules_TimeZoneName(t *testing.T) {
 // A Run Now still waiting when the server stopped is recorded as skipped
 // when the server starts again, not run hours later.
 func TestSchedules_ARunNowFromBeforeAStopIsNotRunLate(t *testing.T) {
-	store := newTestControlStore(t)
+	store, err := control.NewStore(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
 	ctx := context.Background()
 	asked := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
 	require.NoError(t, store.CreateSchedule(ctx, control.ServerSchedule{

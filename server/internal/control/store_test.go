@@ -2,6 +2,9 @@ package control
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,11 +13,14 @@ import (
 
 func TestStore_ProjectsUsersAndPermissions(t *testing.T) {
 	ctx := context.Background()
-	store := newTestControlStore(t)
+	dbFile := filepath.Join(t.TempDir(), "control_test.db")
+
+	store, err := NewStore(dbFile)
+	require.NoError(t, err)
 	defer store.Close()
 
 	// 1. Upsert & Get Project
-	err := store.UpsertProject(ctx, ProjectRecord{
+	err = store.UpsertProject(ctx, ProjectRecord{
 		Database:     "invoices_db",
 		Name:         "Invoices Solution",
 		Engine:       "postgres",
@@ -119,4 +125,88 @@ func TestStore_ProjectsUsersAndPermissions(t *testing.T) {
 	require.NoError(t, store.DeleteProject(ctx, "invoices_db"))
 	_, err = store.GetProject(ctx, "invoices_db")
 	assert.ErrorIs(t, err, ErrProjectNotFound)
+}
+
+// The control file and the directory made for it are readable by their
+// owner only: the store holds password hashes.
+func TestNewStore_ControlFileIsPrivate(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	path := filepath.Join(dir, "control.db")
+	s, err := NewStore(path)
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+	for want, p := range map[os.FileMode]string{0o700: dir, 0o600: path} {
+		info, err := os.Stat(p)
+		require.NoError(t, err)
+		assert.Equal(t, want, info.Mode().Perm(), p)
+	}
+
+	// A file an earlier version left readable is restricted.
+	require.NoError(t, os.Chmod(path, 0o644))
+	s, err = NewStore(path)
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+}
+
+// The control file is private also when its path is a "file:" URI or has
+// options after "?".
+func TestNewStore_ControlFileIsPrivateWhateverItsSpelling(t *testing.T) {
+	dir := t.TempDir()
+	for _, spelling := range []func(string) string{
+		func(p string) string { return "file:" + p },
+		func(p string) string { return "file:" + p + "?cache=shared" },
+		func(p string) string { return p + "?_pragma=busy_timeout(1000)" },
+	} {
+		path := filepath.Join(dir, fmt.Sprintf("control-%d.db", len(spelling(""))))
+		s, err := NewStore(spelling(path))
+		require.NoError(t, err, spelling(path))
+		require.NoError(t, s.Close())
+		info, err := os.Stat(path)
+		require.NoError(t, err, spelling(path))
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), spelling(path))
+	}
+	for _, c := range []struct {
+		dsn, file string
+		create    bool
+	}{
+		{":memory:", "", false},
+		{"file::memory:?cache=shared", "", false},
+		{"file:held?mode=memory", "", false},
+		{"control.db?mode=memory", "control.db", true}, // options of a path change no file
+		{"file:///data/control.db", "/data/control.db", true},
+		{"file://localhost/data/control.db", "/data/control.db", true},
+		{"file:/data/control.db?mode=rw", "/data/control.db", false},
+		{"file:/data/my%20control.db", "/data/my control.db", true},
+	} {
+		file, create, err := FilePath(c.dsn)
+		require.NoError(t, err, c.dsn)
+		assert.Equal(t, c.file, file, c.dsn)
+		assert.Equal(t, c.create, create, c.dsn)
+	}
+	for _, refused := range []string{
+		"file://elsewhere/data/control.db",
+		"file:/data/control.db?vfs=memdb",
+		"control.db?vfs=memdb",
+		"file:/data/control.db#part",
+		"file:/data/control.db?cache=shared#anchor&vfs=memdb",
+		"file:/data/control.db?mode=rwc&mode=memory",
+		"file:/data/control.db?nolock=1",
+		"file:/data/control.db?immutable=1",
+		"control.db?_txlock=deferred",
+		"file:/data/control.db?mode=readonly",
+	} {
+		_, _, err := FilePath(refused)
+		assert.Error(t, err, refused)
+	}
+	_, err := NewStore("file:" + filepath.Join(dir, "nolock.db") + "?nolock=1")
+	assert.Error(t, err, "a store refused by FilePath is not opened")
+
+	// A URI that does not create the file does not make one.
+	missing := filepath.Join(dir, "missing.db")
+	_, _ = NewStore("file:" + missing + "?mode=rw")
+	_, err = os.Stat(missing)
+	assert.ErrorIs(t, err, os.ErrNotExist)
 }

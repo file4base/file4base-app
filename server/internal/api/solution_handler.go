@@ -34,8 +34,8 @@ type SolutionHandlerOptions struct {
 	// databases (the desktop "New Database" flow happens before sign-in).
 	// When false, only a signed-in owner can create databases.
 	AllowPublicDatabaseCreation bool
-	// ControlStore persists project <-> database mappings, options, and server
-	// access state in file4base_control.
+	// ControlStore persists project ↔ database mappings, options, and user
+	// table/layout permissions in SQLite.
 	ControlStore *control.Store
 	// MaxMigrationUploadBytes bounds a multipart FileMaker migration request
 	// from a signed-in session (MIGRATION_MAX_UPLOAD_BYTES). Zero means
@@ -207,7 +207,7 @@ func (h *SolutionHandler) ListDatabases(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-// ListProjects returns the project <-> database registry stored in the control store.
+// ListProjects returns the project ↔ database registry stored in the API's SQLite control store.
 func (h *SolutionHandler) ListProjects(w http.ResponseWriter, r *http.Request) {
 	h.ListDatabases(w, r)
 }
@@ -593,8 +593,11 @@ func (h *SolutionHandler) ExportSolution(w http.ResponseWriter, r *http.Request)
 	}
 
 	port := 5432
-	if h.dbMgr.Engine() == dbal.EngineMariaDB {
+	switch h.dbMgr.Engine() {
+	case dbal.EngineMariaDB:
 		port = 3306
+	case dbal.EngineSQLite:
+		port = 0 // a file, reached through the API only
 	}
 	opts := schema.ExportOptions{
 		SolutionName: solutionName,
@@ -806,7 +809,8 @@ func (h *SolutionHandler) GetSolutionMeta(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// SolutionOptionsPayload describes the project options stored in the control store.
+// SolutionOptionsPayload describes the project options stored in the API's
+// SQLite control store.
 type SolutionOptionsPayload struct {
 	SolutionName string                 `json:"solution_name,omitempty"`
 	FileOptions  map[string]interface{} `json:"file_options,omitempty"`
@@ -814,7 +818,7 @@ type SolutionOptionsPayload struct {
 }
 
 // GetSolutionOptions returns the project options (solution_name, file_options,
-// page_setup) stored in the control store for the active database.
+// page_setup) stored in the API's SQLite control store for the active database.
 func (h *SolutionHandler) GetSolutionOptions(w http.ResponseWriter, r *http.Request) {
 	dbName := sessionDatabase(r)
 	svc := schemaService(r)
@@ -840,7 +844,7 @@ func (h *SolutionHandler) GetSolutionOptions(w http.ResponseWriter, r *http.Requ
 }
 
 // UpdateSolutionOptions persists updated project options (file_options,
-// page_setup, and optional solution_name) in the control store.
+// page_setup, and optional solution_name) in the API's SQLite control store.
 func (h *SolutionHandler) UpdateSolutionOptions(w http.ResponseWriter, r *http.Request) {
 	var req SolutionOptionsPayload
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {

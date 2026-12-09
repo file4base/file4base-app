@@ -4921,7 +4921,7 @@ class ApiClient {
   }
 
   /// Reads the project options (`file_options`, `page_setup`) stored by the API
-  /// in the server control store (`file4base_control`) for the active database.
+  /// in its SQLite control store for the active database.
   Future<SolutionMetaModel> getSolutionOptions({String? database}) async {
     final response = await _httpClient.get(
       Uri.parse('$baseUrl/api/v1/solutions/options'),
@@ -4934,7 +4934,7 @@ class ApiClient {
   }
 
   /// Persists project options (`file_options`, `page_setup`, `solution_name`)
-  /// in the server control store (`file4base_control`).
+  /// in the API's SQLite control store.
   Future<SolutionMetaModel> updateSolutionOptions({
     String? solutionName,
     Map<String, dynamic>? fileOptions,
@@ -4959,8 +4959,8 @@ class ApiClient {
     );
   }
 
-  /// Lists the projects and database relationships registered in the server
-  /// control store (`GET /api/v1/projects`).
+  /// Lists the projects and database relationships registered in the API's
+  /// SQLite control store (`GET /api/v1/projects`).
   Future<Map<String, dynamic>> listProjects() async {
     final response = await _httpClient.get(
       Uri.parse('$baseUrl/api/v1/projects'),

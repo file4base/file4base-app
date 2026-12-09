@@ -538,8 +538,8 @@ func (s *Service) EnsureSystemTablesWithCredentials(ctx context.Context, initial
 	// Privilege sets and the account column that points at one (see
 	// privilege_sets.go and docs/specs/privilege_sets.md).
 	queries = append(queries, privilegeSetDDL(ts, s.driver.Dialect().Engine())...)
-	// The record ID allocator on MariaDB (see dbal.RecordIDsTable).
-	if s.driver.Dialect().Engine() == dbal.EngineMariaDB {
+	// The record ID allocators of MariaDB and SQLite (see dbal.RecordIDsTable).
+	if e := s.driver.Dialect().Engine(); e == dbal.EngineMariaDB || e == dbal.EngineSQLite {
 		queries = append(queries, dbal.RecordIDsTableSQL)
 	}
 

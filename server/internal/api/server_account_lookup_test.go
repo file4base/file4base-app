@@ -2,12 +2,14 @@ package api_test
 
 import (
 	"net/http"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/file4base/file4base-app/server/internal/api"
+	"github.com/file4base/file4base-app/server/internal/control"
 )
 
 // #190, finding 3: when the control store cannot be read, a sign-in cannot
@@ -16,7 +18,8 @@ import (
 // accounts do not sign in to, the answer does not depend on the control
 // store, which is not read.
 func TestServerAccountLookup_FailsClosed(t *testing.T) {
-	store := newTestControlStore(t)
+	store, err := control.NewStore(filepath.Join(t.TempDir(), "control.db"))
+	require.NoError(t, err)
 	s := newServerToolsHarnessWith(t, true, func(o *api.Options) { o.ControlStore = store })
 
 	code, _ := signIn(t, s, s.aliceDB, "alice", "alice-pass-1")
@@ -31,7 +34,8 @@ func TestServerAccountLookup_FailsClosed(t *testing.T) {
 // is dropped. When that cannot be written, the database is not dropped, so
 // its name never stays in a scope for a database created later under it.
 func TestServerAccountScope_DropStopsWhenTheScopeCannotBeCleared(t *testing.T) {
-	store := newTestControlStore(t)
+	store, err := control.NewStore(filepath.Join(t.TempDir(), "control.db"))
+	require.NoError(t, err)
 	s := newServerToolsHarnessWith(t, true, func(o *api.Options) { o.ControlStore = store })
 
 	require.NoError(t, store.Close())
