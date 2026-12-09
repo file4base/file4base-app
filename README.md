@@ -395,7 +395,7 @@ Native builds target macOS (Apple Silicon & Intel), Windows, Linux, Android, and
 ---
 
 ## Documentation
-- **[Complete File4Base Manual](docs/manual-file4base-0.19.2.md)** — User, Visual Designer, Schema & Scripting, and Server Administrator guide.
+- **[File4Base User & Operations Manual (v0.24.0)](docs/manual-file4base-0.24.0.md)** — First-time server bootstrap, standard-user provisioning, daily Web Client workflows, screenshots, and basic-usage video walkthrough (supersedes the [v0.19.2 manual](docs/manual-file4base-0.19.2.md)).
 - **[Architecture Specification](docs/specs/ARCHITECTURE.md)** & **[Implementation Roadmap](docs/specs/ROADMAP.md)**
 - **[REST API Reference](docs/api/API_REFERENCE.md)** & **[API Best Practices & Telemetry](docs/specs/API_BEST_PRACTICES.md)**
 - **[Database Abstraction Layer (DBAL)](docs/specs/DBAL_SPECIFICATION.md)** & **[SQLite Engine Spec](docs/specs/sqlite_engine.md)**
