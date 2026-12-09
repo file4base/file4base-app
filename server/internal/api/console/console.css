@@ -60,6 +60,12 @@ code, .mono, pre { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas,
 /* Layout */
 main { max-width: 1240px; margin: 0 auto; padding: 24px; outline: none; }
 h1 { font-size: 22px; margin: 0 0 16px; }
+/* Signed out: no header, the form alone in the middle of the page. */
+body.gate main {
+  min-height: 100vh; display: flex; flex-direction: column; justify-content: center; align-items: center;
+}
+body.gate main > * { width: 100%; max-width: 520px; }
+body.gate h1 { text-align: center; }
 h2 { font-size: 17px; margin: 0 0 8px; }
 .card {
   background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
