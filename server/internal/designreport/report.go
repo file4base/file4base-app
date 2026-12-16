@@ -442,6 +442,21 @@ func (v JSONValue) MarshalJSON() ([]byte, error) {
 	return json.Marshal(v.Value)
 }
 
+// UnmarshalJSON restores the embedded JSON value during declarative design decoding.
+func (v *JSONValue) UnmarshalJSON(data []byte) error {
+	raw := strings.TrimSpace(string(data))
+	if raw == "" || raw == "null" {
+		v.Value = nil
+		return nil
+	}
+	var parsed interface{}
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return err
+	}
+	v.Value = parsed
+	return nil
+}
+
 // Text is the canonical text of the document: JSON with its keys in order,
 // which is what makes a diff of two reports readable.
 func (v JSONValue) Text() string {

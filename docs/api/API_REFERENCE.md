@@ -1665,6 +1665,16 @@ and nothing to fetch, and shows the moment it was made.
 
 ---
 
+### `POST /api/v1/solutions/design-plan`
+Computes a deterministic dry-run diff (`plan.changes` and `plan.summary` with `creates`, `updates`, `deletes`, `destructive`) comparing the active database against a submitted `file4base_design` JSON report (`#257`). Requires `owner` or `admin` with full database access (`RequireFullAccess`). Does not mutate the database.
+
+---
+
+### `POST /api/v1/solutions/design-apply`
+Converges the active solution's tables, fields, occurrences, relationships, value lists, layouts, and scripts to match a declarative `file4base_design` JSON report (`#257`). Requires `owner` with `RequireFullAccess`, fails with `403` when design lock is enabled, and returns `409 Conflict` with the computed `plan` if destructive deletions are present without `allow_delete: true`. Supports `"dry_run": true`. See `docs/specs/AGENTIC_TOOLING.md`.
+
+---
+
 ### `GET /api/v1/solutions/export-data`
 Dumps all records and table rows from the active database into a binary MessagePack data file (`.f4data`). Requires the `owner` or `admin` role and the `bulk_export` privilege (#39).
 

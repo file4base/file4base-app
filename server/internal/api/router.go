@@ -215,6 +215,7 @@ func Mount(r chi.Router, dbMgr *dbal.MultiDatabaseManager, sessions *auth.Store,
 	solutionHandler.bootstrap.logStartup(dbMgr)
 	setup.logStartup(controlStore)
 	serverAdminHandler := NewServerAdminHandler(dbMgr, sessions, controlStore, opts.Version)
+	solutionHandler.auditLog = serverAdminHandler.recordAudit
 	serverAdminHandler.ConfigureAccess(opts.AdminDatabase, opts.BackupsDir)
 	serverAdminHandler.ConfigureRuntime(opts)
 	serverAdminHandler.cutover = cutover

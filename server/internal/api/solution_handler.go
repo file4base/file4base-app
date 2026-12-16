@@ -64,6 +64,7 @@ type SolutionHandler struct {
 	// bootstrap reserves the databases whose owners become server
 	// administrators (#236).
 	bootstrap *bootstrapReservation
+	auditLog  func(category, action, actor, database, target, status, details string)
 }
 
 func NewSolutionHandler(dbMgr *dbal.MultiDatabaseManager, sessions *auth.Store, opts SolutionHandlerOptions) *SolutionHandler {
@@ -141,6 +142,9 @@ func (h *SolutionHandler) RegisterRoutes(r chi.Router) {
 		// The design as a report to read, or as text for version control
 		// (#49). It carries no records and no secrets.
 		r.With(RequireAdmin).Get("/design-report", h.DesignReport)
+		// Declarative design plan/apply (#257).
+		r.With(RequireAdmin, RequireFullAccess).Post("/design-plan", h.DesignPlan)
+		r.With(RequireOwner, RequireDesignUnlocked, RequireFullAccess).Post("/design-apply", h.DesignApply)
 		// The data file carries every record, so it needs the same bulk
 		// capability as a record export or import (#39).
 		r.With(RequireAdmin, RequireFullAccess, RequireCapability(schema.CapabilityBulkExport)).Get("/export-data", h.ExportDatabaseData)
@@ -1500,4 +1504,110 @@ func (h *SolutionHandler) MigrateApply(w http.ResponseWriter, r *http.Request) {
 		ImportReport:    importReport,
 		Report:          converted.Report,
 	})
+}
+
+type designApplyPayload struct {
+	Design      *designreport.Report `json:"design"`
+	DryRun      bool                 `json:"dry_run"`
+	AllowDelete bool                 `json:"allow_delete"`
+}
+
+func decodeDesignRequest(r *http.Request) (*designreport.Report, bool, bool, error) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	if err != nil {
+		return nil, false, false, err
+	}
+	var env designApplyPayload
+	if err := json.Unmarshal(raw, &env); err == nil && env.Design != nil {
+		return env.Design, env.DryRun, env.AllowDelete, nil
+	}
+	var direct designreport.Report
+	if err := json.Unmarshal(raw, &direct); err != nil {
+		return nil, false, false, err
+	}
+	if direct.Format == "" && len(direct.Tables) == 0 && len(direct.Layouts) == 0 && len(direct.Scripts) == 0 {
+		return nil, false, false, errors.New("request body must hold a design report or {\"design\": ...}")
+	}
+	return &direct, false, false, nil
+}
+
+// DesignPlan computes a deterministic dry-run diff between the active database's
+// current catalog and a submitted design report (#257).
+//
+//	POST /api/v1/solutions/design-plan
+func (h *SolutionHandler) DesignPlan(w http.ResponseWriter, r *http.Request) {
+	desired, _, _, err := decodeDesignRequest(r)
+	if err != nil {
+		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Invalid Design Report", err.Error())
+		return
+	}
+	dbName := sessionDatabase(r)
+	res, err := schemaService(r).ApplyDesign(r.Context(), desired, schema.ApplyDesignOptions{
+		DryRun:       true,
+		SolutionName: desired.Solution,
+		Database:     dbName,
+	})
+	if err != nil {
+		telemetry.WriteProblem(w, r, http.StatusUnprocessableEntity, "Invalid Design Plan", err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		Valid bool              `json:"valid"`
+		Plan  designreport.Plan `json:"plan"`
+	}{
+		Valid: true,
+		Plan:  res.Plan,
+	})
+}
+
+// DesignApply converges the active solution's catalog to a declarative design
+// report (#257). Destructive changes (deletes) are refused unless allow_delete is true.
+//
+//	POST /api/v1/solutions/design-apply
+func (h *SolutionHandler) DesignApply(w http.ResponseWriter, r *http.Request) {
+	desired, dryRun, allowDelete, err := decodeDesignRequest(r)
+	if err != nil {
+		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Invalid Design Report", err.Error())
+		return
+	}
+	dbName := sessionDatabase(r)
+	svc := schemaService(r)
+	res, err := svc.ApplyDesign(r.Context(), desired, schema.ApplyDesignOptions{
+		DryRun:       dryRun,
+		AllowDelete:  allowDelete,
+		SolutionName: desired.Solution,
+		Database:     dbName,
+	})
+	if errors.Is(err, schema.ErrDestructiveDesignChange) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(struct {
+			Detail  string            `json:"detail"`
+			Applied bool              `json:"applied"`
+			Plan    designreport.Plan `json:"plan"`
+		}{
+			Detail:  err.Error(),
+			Applied: false,
+			Plan:    res.Plan,
+		})
+		return
+	}
+	if err != nil {
+		telemetry.WriteProblem(w, r, http.StatusUnprocessableEntity, "Design Apply Failed", err.Error())
+		return
+	}
+	if res.Applied {
+		h.syncProjectRecord(r.Context(), dbName, svc, nil, nil)
+		if h.auditLog != nil {
+			actor := ""
+			if sess, ok := auth.FromContext(r.Context()); ok {
+				actor = sess.Username
+			}
+			h.auditLog("design", "Apply Design", actor, dbName, dbName, "success",
+				fmt.Sprintf("creates=%d updates=%d deletes=%d", res.Plan.Summary.Creates, res.Plan.Summary.Updates, res.Plan.Summary.Deletes))
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(res)
 }
