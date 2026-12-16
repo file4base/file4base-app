@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha1"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base32"
 	"encoding/binary"
@@ -12,6 +13,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/file4base/file4base-app/server/internal/dbal"
@@ -92,20 +94,99 @@ func ComputeTOTPCode(secret string, at time.Time) (string, error) {
 	return fmt.Sprintf("%06d", otp), nil
 }
 
+type totpReplayKey struct {
+	db         *sql.DB
+	userID     string
+	secretHash [32]byte
+}
+
+type totpReplayEntry struct {
+	lastStep int64
+	seenAt   time.Time
+}
+
+var totpReplayGuard = struct {
+	mu      sync.Mutex
+	entries map[totpReplayKey]totpReplayEntry
+}{
+	entries: make(map[totpReplayKey]totpReplayEntry),
+}
+
+func init() {
+	dbal.RegisterPoolCloseHook(func(db *sql.DB) {
+		if db == nil {
+			return
+		}
+		totpReplayGuard.mu.Lock()
+		for k := range totpReplayGuard.entries {
+			if k.db == db {
+				delete(totpReplayGuard.entries, k)
+			}
+		}
+		totpReplayGuard.mu.Unlock()
+	})
+}
+
+// VerifyTOTPStep validates a 6-digit TOTP code against the Base32 secret
+// allowing ±1 30-second step for clock drift and returning the matched step.
+func VerifyTOTPStep(secret, code string, now time.Time) (int64, bool) {
+	trimmedCode := strings.ReplaceAll(strings.TrimSpace(code), " ", "")
+	if len(trimmedCode) != 6 {
+		return 0, false
+	}
+	baseStep := now.Unix() / 30
+	for _, offsetSteps := range []int64{0, -1, 1} {
+		step := baseStep + offsetSteps
+		expected, err := ComputeTOTPCode(secret, time.Unix(step*30, 0).UTC())
+		if err == nil && hmac.Equal([]byte(expected), []byte(trimmedCode)) {
+			return step, true
+		}
+	}
+	return 0, false
+}
+
 // VerifyTOTP validates a 6-digit TOTP code against the Base32 secret allowing
 // ±1 30-second step for clock drift.
 func VerifyTOTP(secret, code string, now time.Time) bool {
-	trimmedCode := strings.ReplaceAll(strings.TrimSpace(code), " ", "")
-	if len(trimmedCode) != 6 {
+	_, ok := VerifyTOTPStep(secret, code, now)
+	return ok
+}
+
+func verifyAndConsumeTOTP(db *sql.DB, userID, secret, code string, now time.Time) bool {
+	step, ok := VerifyTOTPStep(secret, code, now)
+	if !ok {
 		return false
 	}
-	for _, offsetSec := range []int64{0, -30, 30} {
-		expected, err := ComputeTOTPCode(secret, now.Add(time.Duration(offsetSec)*time.Second))
-		if err == nil && hmac.Equal([]byte(expected), []byte(trimmedCode)) {
-			return true
+	key := totpReplayKey{
+		db:         db,
+		userID:     userID,
+		secretHash: sha256.Sum256([]byte(strings.TrimSpace(secret))),
+	}
+	totpReplayGuard.mu.Lock()
+	defer totpReplayGuard.mu.Unlock()
+	if len(totpReplayGuard.entries) > 1024 {
+		cutoff := now.Add(-5 * time.Minute)
+		for k, entry := range totpReplayGuard.entries {
+			if entry.seenAt.Before(cutoff) {
+				delete(totpReplayGuard.entries, k)
+			}
 		}
 	}
-	return false
+	if prev, exists := totpReplayGuard.entries[key]; exists && step <= prev.lastStep {
+		return false
+	}
+	totpReplayGuard.entries[key] = totpReplayEntry{lastStep: step, seenAt: now}
+	return true
+}
+
+func clearTOTPReplay(db *sql.DB, userID string) {
+	totpReplayGuard.mu.Lock()
+	for k := range totpReplayGuard.entries {
+		if k.db == db && k.userID == userID {
+			delete(totpReplayGuard.entries, k)
+		}
+	}
+	totpReplayGuard.mu.Unlock()
 }
 
 // SetupUserMFA generates (or retrieves) a TOTP secret for the user so it can
@@ -165,7 +246,7 @@ func (s *Service) EnableUserMFA(ctx context.Context, userID, secret, code string
 		return errors.New("MFA secret has not been initialized; run MFA setup first")
 	}
 
-	if !VerifyTOTP(effectiveSecret, code, time.Now().UTC()) {
+	if !verifyAndConsumeTOTP(s.driver.DB(), userID, effectiveSecret, code, time.Now().UTC()) {
 		return ErrInvalidMFACode
 	}
 
@@ -195,6 +276,30 @@ func (s *Service) UserMFAEnabled(ctx context.Context, userID string) (bool, erro
 	return enabled, nil
 }
 
+// VerifyUserTOTP validates a live, single-use TOTP code against the user's
+// currently active MFA secret.
+func (s *Service) VerifyUserTOTP(ctx context.Context, userID, code string) error {
+	q := `SELECT COALESCE(mfa_enabled, FALSE), COALESCE(mfa_secret, '') FROM sys_users WHERE id = $1`
+	if s.driver.Dialect().Engine() != dbal.EnginePostgres {
+		q = `SELECT COALESCE(mfa_enabled, FALSE), COALESCE(mfa_secret, '') FROM sys_users WHERE id = ?`
+	}
+	var enabled bool
+	var secret string
+	if err := s.driver.DB().QueryRowContext(ctx, q, userID).Scan(&enabled, &secret); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrAccountNotFound
+		}
+		return err
+	}
+	if !enabled || strings.TrimSpace(secret) == "" {
+		return errors.New("MFA is not active for this user")
+	}
+	if !verifyAndConsumeTOTP(s.driver.DB(), userID, secret, code, time.Now().UTC()) {
+		return ErrInvalidMFACode
+	}
+	return nil
+}
+
 // DisableUserMFA turns off MFA and clears the stored TOTP secret for the user.
 func (s *Service) DisableUserMFA(ctx context.Context, userID string) error {
 	if _, err := s.GetUser(ctx, userID); err != nil {
@@ -204,6 +309,9 @@ func (s *Service) DisableUserMFA(ctx context.Context, userID string) error {
 	if s.driver.Dialect().Engine() != dbal.EnginePostgres {
 		q = `UPDATE sys_users SET mfa_enabled = FALSE, mfa_secret = '', updated_at = ? WHERE id = ?`
 	}
-	_, err := s.driver.DB().ExecContext(ctx, q, time.Now().UTC(), userID)
-	return err
+	if _, err := s.driver.DB().ExecContext(ctx, q, time.Now().UTC(), userID); err != nil {
+		return err
+	}
+	clearTOTPReplay(s.driver.DB(), userID)
+	return nil
 }

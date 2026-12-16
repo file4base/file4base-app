@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -1089,14 +1090,19 @@ func (h *SecurityHandler) SetupUserMFA(w http.ResponseWriter, r *http.Request) {
 }
 
 type enableMFARequest struct {
-	Code   string `json:"code"`
-	Secret string `json:"secret,omitempty"`
+	Code            string `json:"code"`
+	Secret          string `json:"secret,omitempty"`
+	CurrentPassword string `json:"current_password,omitempty"`
+	CurrentCode     string `json:"current_code,omitempty"`
 }
 
 // EnableUserMFA verifies a 6-digit TOTP code and enables MFA on the account.
+// Re-enrolling one's own already-active MFA requires the current password and
+// a live TOTP code from the currently active secret.
 func (h *SecurityHandler) EnableUserMFA(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if _, ok := h.canManageUserMFA(w, r, id); !ok {
+	target, ok := h.canManageUserMFA(w, r, id)
+	if !ok {
 		return
 	}
 	var req enableMFARequest
@@ -1105,6 +1111,20 @@ func (h *SecurityHandler) EnableUserMFA(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	svc := schemaService(r)
+	isSelf := currentSession(r).UserID == target.ID
+	if isSelf && target.MFAEnabled {
+		if !h.checkCurrentPassword(w, r, svc, target, req.CurrentPassword) {
+			return
+		}
+		if strings.TrimSpace(req.CurrentCode) == "" {
+			writeForbidden(w, r, "enter your current 6-digit authenticator code to change MFA")
+			return
+		}
+		if err := svc.VerifyUserTOTP(r.Context(), id, req.CurrentCode); err != nil {
+			writeForbidden(w, r, "invalid current authenticator code")
+			return
+		}
+	}
 	if err := svc.EnableUserMFA(r.Context(), id, req.Secret, req.Code); err != nil {
 		telemetry.WriteProblem(w, r, http.StatusBadRequest, "MFA Verification Failed", err.Error())
 		return
@@ -1120,13 +1140,42 @@ func (h *SecurityHandler) EnableUserMFA(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
+type disableMFARequest struct {
+	CurrentPassword string `json:"current_password,omitempty"`
+	Code            string `json:"code,omitempty"`
+}
+
 // DisableUserMFA turns off MFA and clears the TOTP secret on the account.
+// Disabling one's own active MFA requires the current password and a live TOTP
+// code so a stolen bearer session alone cannot strip the second factor.
 func (h *SecurityHandler) DisableUserMFA(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if _, ok := h.canManageUserMFA(w, r, id); !ok {
+	target, ok := h.canManageUserMFA(w, r, id)
+	if !ok {
 		return
 	}
+	var req disableMFARequest
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			telemetry.WriteProblem(w, r, http.StatusBadRequest, "Invalid JSON", "Request body contains invalid JSON format")
+			return
+		}
+	}
 	svc := schemaService(r)
+	isSelf := currentSession(r).UserID == target.ID
+	if isSelf && target.MFAEnabled {
+		if !h.checkCurrentPassword(w, r, svc, target, req.CurrentPassword) {
+			return
+		}
+		if strings.TrimSpace(req.Code) == "" {
+			writeForbidden(w, r, "enter your 6-digit authenticator code to disable MFA")
+			return
+		}
+		if err := svc.VerifyUserTOTP(r.Context(), id, req.Code); err != nil {
+			writeForbidden(w, r, "invalid 6-digit authenticator code")
+			return
+		}
+	}
 	if err := svc.DisableUserMFA(r.Context(), id); err != nil {
 		telemetry.WriteProblem(w, r, http.StatusBadRequest, "MFA Disable Error", err.Error())
 		return

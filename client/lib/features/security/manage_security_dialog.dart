@@ -2259,6 +2259,9 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
     if (!mounted) return;
 
     final codeCtrl = TextEditingController();
+    final currentPasswordCtrl = TextEditingController();
+    final currentCodeCtrl = TextEditingController();
+    final isSelf = _isCurrentUser(user);
     var errorText = loadError;
     var busy = false;
 
@@ -2387,7 +2390,7 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
                       const SizedBox(height: 14),
                       TextField(
                         controller: codeCtrl,
-                        autofocus: true,
+                        autofocus: !(isSelf && isEnabled),
                         keyboardType: TextInputType.number,
                         maxLength: 6,
                         style: const TextStyle(
@@ -2396,10 +2399,42 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
                           letterSpacing: 6,
                         ),
                         decoration: InputDecoration(
-                          labelText: '6-Digit Verification Code',
+                          labelText: isEnabled ? 'New 6-Digit Verification Code' : '6-Digit Verification Code',
                           hintText: '123456',
                           counterText: '',
                           prefixIcon: const Icon(Icons.pin_outlined),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                      ),
+                    ],
+                    if (isSelf && isEnabled) ...[
+                      const SizedBox(height: 14),
+                      const Divider(),
+                      const SizedBox(height: 10),
+                      const Text(
+                        'Verify your identity to disable or replace your active MFA:',
+                        style: TextStyle(fontSize: 12, color: Colors.amberAccent),
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: currentPasswordCtrl,
+                        obscureText: true,
+                        decoration: InputDecoration(
+                          labelText: 'Current Password',
+                          prefixIcon: const Icon(Icons.lock_outline),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: currentCodeCtrl,
+                        keyboardType: TextInputType.number,
+                        maxLength: 6,
+                        decoration: InputDecoration(
+                          labelText: 'Current 6-Digit Authenticator Code',
+                          hintText: '123456',
+                          counterText: '',
+                          prefixIcon: const Icon(Icons.security_outlined),
                           border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                         ),
                       ),
@@ -2429,12 +2464,24 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
                   onPressed: busy
                       ? null
                       : () async {
+                          final currPw = currentPasswordCtrl.text;
+                          final currCode = currentCodeCtrl.text.trim();
+                          if (isSelf && (currPw.isEmpty || currCode.length != 6)) {
+                            setDialogState(() {
+                              errorText = 'Enter your current password and active 6-digit code to disable MFA.';
+                            });
+                            return;
+                          }
                           setDialogState(() {
                             busy = true;
                             errorText = null;
                           });
                           try {
-                            await widget.apiClient.disableUserMfa(user.id);
+                            await widget.apiClient.disableUserMfa(
+                              user.id,
+                              currentPassword: isSelf ? currPw : null,
+                              code: isSelf ? currCode : null,
+                            );
                             if (!ctx.mounted) return;
                             Navigator.of(ctx).pop();
                             await _loadData();
@@ -2470,6 +2517,14 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
                           });
                           return;
                         }
+                        final currPw = currentPasswordCtrl.text;
+                        final currCode = currentCodeCtrl.text.trim();
+                        if (isSelf && isEnabled && (currPw.isEmpty || currCode.length != 6)) {
+                          setDialogState(() {
+                            errorText = 'Enter your current password and current 6-digit code to update MFA.';
+                          });
+                          return;
+                        }
                         setDialogState(() {
                           busy = true;
                           errorText = null;
@@ -2479,6 +2534,8 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
                             user.id,
                             code: code,
                             secret: secret,
+                            currentPassword: isSelf && isEnabled ? currPw : null,
+                            currentCode: isSelf && isEnabled ? currCode : null,
                           );
                           if (!ctx.mounted) return;
                           Navigator.of(ctx).pop();
@@ -2505,6 +2562,9 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
         },
       ),
     );
+    codeCtrl.dispose();
+    currentPasswordCtrl.dispose();
+    currentCodeCtrl.dispose();
   }
 }
 

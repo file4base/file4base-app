@@ -3565,10 +3565,14 @@ class ApiClient {
   }
 
   /// Verifies [code] (6 digits from Google Authenticator) and enables MFA on [userId].
+  /// Self-service re-enrollment over active MFA also supplies [currentPassword]
+  /// and [currentCode].
   Future<void> enableUserMfa(
     String userId, {
     required String code,
     String? secret,
+    String? currentPassword,
+    String? currentCode,
   }) async {
     final response = await _httpClient.post(
       Uri.parse('$baseUrl/api/v1/security/users/$userId/mfa/enable'),
@@ -3576,17 +3580,27 @@ class ApiClient {
       body: jsonEncode({
         'code': code.trim(),
         if (secret != null && secret.trim().isNotEmpty) 'secret': secret.trim(),
+        if (currentPassword != null && currentPassword.isNotEmpty) 'current_password': currentPassword,
+        if (currentCode != null && currentCode.trim().isNotEmpty) 'current_code': currentCode.trim(),
       }),
     );
     _checkResponse(response);
   }
 
   /// Disables MFA and clears the TOTP secret on [userId].
-  Future<void> disableUserMfa(String userId) async {
+  /// Self-service deactivation requires [currentPassword] and [code].
+  Future<void> disableUserMfa(
+    String userId, {
+    String? currentPassword,
+    String? code,
+  }) async {
     final response = await _httpClient.post(
       Uri.parse('$baseUrl/api/v1/security/users/$userId/mfa/disable'),
       headers: _headers(contentType: 'application/json'),
-      body: jsonEncode(const <String, dynamic>{}),
+      body: jsonEncode({
+        if (currentPassword != null && currentPassword.isNotEmpty) 'current_password': currentPassword,
+        if (code != null && code.trim().isNotEmpty) 'code': code.trim(),
+      }),
     );
     _checkResponse(response);
   }

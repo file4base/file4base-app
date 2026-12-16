@@ -200,7 +200,7 @@ func (s *Service) Authenticate(ctx context.Context, username, password string, t
 		if code == "" {
 			return nil, ErrMFARequired
 		}
-		if !VerifyTOTP(mfaSecret, code, time.Now().UTC()) {
+		if !verifyAndConsumeTOTP(s.driver.DB(), id, mfaSecret, code, time.Now().UTC()) {
 			return nil, ErrInvalidMFACode
 		}
 	}

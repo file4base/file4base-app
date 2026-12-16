@@ -11,11 +11,13 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/file4base/file4base-app/server/internal/api"
 	"github.com/file4base/file4base-app/server/internal/auth"
 	"github.com/file4base/file4base-app/server/internal/crypto"
 	"github.com/file4base/file4base-app/server/internal/fmdapi"
+	"github.com/file4base/file4base-app/server/internal/schema"
 	"github.com/file4base/file4base-app/server/internal/telemetry"
 	"github.com/stretchr/testify/require"
 )
@@ -427,4 +429,111 @@ func TestSecurity_ListDatabasesRedactsAnonymousMetadata(t *testing.T) {
 	_, hasDesignLocked := foundAuth["design_locked"]
 	require.True(t, hasEngine)
 	require.True(t, hasDesignLocked)
+}
+
+func TestSecurity_MFAReplayAndSelfChangeGuards(t *testing.T) {
+	// Keep all {-30s, 0, +30s} steps within the server's ±1 drift window.
+	if rem := time.Now().UTC().Unix() % 30; rem >= 27 {
+		time.Sleep(time.Duration(30-rem)*time.Second + 50*time.Millisecond)
+	}
+	baseNow := time.Now().UTC()
+
+	h := newAPIHarness(t, api.Options{AllowPublicDatabaseCreation: true})
+	db := uniqueDB("f4b_mfa_guard")
+	const ownerPw = "owner-secret-pw-1"
+	const alicePw = "alice-secret-pw-1"
+	h.createDatabase(db, "owner", ownerPw)
+	ownerTok := h.login(db, "owner", ownerPw)
+
+	var created struct {
+		ID string `json:"id"`
+	}
+	rec := h.do(http.MethodPost, "/api/v1/security/users", ownerTok, map[string]string{
+		"username": "alice",
+		"password": alicePw,
+		"role":     "user",
+	}, &created)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	aliceTok := h.login(db, "alice", alicePw)
+
+	// 1. Setup + enable MFA as self using step T-1.
+	var setup1 schema.MFASetupInfo
+	rec = h.do(http.MethodPost, "/api/v1/security/users/"+created.ID+"/mfa/setup", aliceTok, nil, &setup1)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	codePrev, err := schema.ComputeTOTPCode(setup1.Secret, baseNow.Add(-30*time.Second))
+	require.NoError(t, err)
+	rec = h.do(http.MethodPost, "/api/v1/security/users/"+created.ID+"/mfa/enable", aliceTok, map[string]string{
+		"code":   codePrev,
+		"secret": setup1.Secret,
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// 2. Login using step T succeeds once, then replaying step T is rejected.
+	codeCurr, err := schema.ComputeTOTPCode(setup1.Secret, baseNow)
+	require.NoError(t, err)
+	rec = h.do(http.MethodPost, "/api/v1/auth/login", "", map[string]string{
+		"database": db, "username": "alice", "password": alicePw, "totp_code": codeCurr,
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = h.do(http.MethodPost, "/api/v1/auth/login", "", map[string]string{
+		"database": db, "username": "alice", "password": alicePw, "totp_code": codeCurr,
+	}, nil)
+	require.Equal(t, http.StatusUnauthorized, rec.Code, "TOTP code replay must be rejected")
+
+	// 3. Re-enrolling MFA as self without current_password + current_code is refused (403).
+	var setup2 schema.MFASetupInfo
+	rec = h.do(http.MethodPost, "/api/v1/security/users/"+created.ID+"/mfa/setup", aliceTok, nil, &setup2)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	codeNew, err := schema.ComputeTOTPCode(setup2.Secret, baseNow)
+	require.NoError(t, err)
+	rec = h.do(http.MethodPost, "/api/v1/security/users/"+created.ID+"/mfa/enable", aliceTok, map[string]string{
+		"code":   codeNew,
+		"secret": setup2.Secret,
+	}, nil)
+	require.Equal(t, http.StatusForbidden, rec.Code, "self re-enroll without current password/TOTP must fail")
+
+	// With current_password + step T+1 of setup1, self re-enroll succeeds.
+	codeNext1, err := schema.ComputeTOTPCode(setup1.Secret, baseNow.Add(30*time.Second))
+	require.NoError(t, err)
+	rec = h.do(http.MethodPost, "/api/v1/security/users/"+created.ID+"/mfa/enable", aliceTok, map[string]string{
+		"code":             codeNew,
+		"secret":           setup2.Secret,
+		"current_password": alicePw,
+		"current_code":     codeNext1,
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// 4. Self-disable without password/code or with wrong password is refused (403);
+	// with valid current_password + fresh TOTP code on setup2 it succeeds.
+	rec = h.do(http.MethodPost, "/api/v1/security/users/"+created.ID+"/mfa/disable", aliceTok, nil, nil)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+
+	codeNext2, err := schema.ComputeTOTPCode(setup2.Secret, baseNow.Add(30*time.Second))
+	require.NoError(t, err)
+	rec = h.do(http.MethodPost, "/api/v1/security/users/"+created.ID+"/mfa/disable", aliceTok, map[string]string{
+		"current_password": "wrong-password",
+		"code":             codeNext2,
+	}, nil)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+
+	rec = h.do(http.MethodPost, "/api/v1/security/users/"+created.ID+"/mfa/disable", aliceTok, map[string]string{
+		"current_password": alicePw,
+		"code":             codeNext2,
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// 5. Re-enable Alice's MFA, then confirm an owner can still disable another user's MFA with empty body.
+	var setup3 schema.MFASetupInfo
+	rec = h.do(http.MethodPost, "/api/v1/security/users/"+created.ID+"/mfa/setup", aliceTok, nil, &setup3)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	code3, err := schema.ComputeTOTPCode(setup3.Secret, baseNow)
+	require.NoError(t, err)
+	rec = h.do(http.MethodPost, "/api/v1/security/users/"+created.ID+"/mfa/enable", aliceTok, map[string]string{
+		"code":   code3,
+		"secret": setup3.Secret,
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	rec = h.do(http.MethodPost, "/api/v1/security/users/"+created.ID+"/mfa/disable", ownerTok, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 }
