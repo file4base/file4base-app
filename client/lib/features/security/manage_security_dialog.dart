@@ -944,13 +944,11 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
 
                           // Save table permissions
                           if (tablePerms.isNotEmpty) {
-                            try {
-                              await widget.apiClient.setUserTablePermissions(
-                                targetId,
-                                tablePerms.values.toList(),
-                                database: widget.databaseName,
-                              );
-                            } catch (_) {}
+                            await widget.apiClient.setUserTablePermissions(
+                              targetId,
+                              tablePerms.values.toList(),
+                              database: widget.databaseName,
+                            );
                           }
 
                           widget.onModified?.call();
@@ -1078,13 +1076,11 @@ class _ManageSecurityDialogState extends State<ManageSecurityDialog> with Single
                   // Copy table permissions from original
                   final originalTablePerms = _userTablePermissionsMap[user.id] ?? [];
                   if (originalTablePerms.isNotEmpty) {
-                    try {
-                      await widget.apiClient.setUserTablePermissions(
-                        newUser.id,
-                        originalTablePerms,
-                        database: widget.databaseName,
-                      );
-                    } catch (_) {}
+                    await widget.apiClient.setUserTablePermissions(
+                      newUser.id,
+                      originalTablePerms,
+                      database: widget.databaseName,
+                    );
                   }
 
                   widget.onModified?.call();

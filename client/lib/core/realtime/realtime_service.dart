@@ -143,6 +143,8 @@ class RealtimeService {
     _reconnect = null;
     unawaited(_sub?.cancel());
     _sub = null;
+    _token = null;
+    _baseUrl = null;
     _ownOrigin = null;
     try {
       unawaited(_channel?.sink.close());

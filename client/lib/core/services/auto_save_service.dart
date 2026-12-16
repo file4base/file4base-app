@@ -5,24 +5,39 @@ import 'package:flutter/foundation.dart';
 
 /// Status of the auto-save process for display in the status bar.
 enum AutoSaveStatus {
-  idle,    // No pending changes
-  dirty,   // Has unsaved structural changes (waiting for debounce)
-  saving,  // Currently writing to disk
-  saved,   // Successfully persisted
-  error,   // Write failed
+  idle, // No pending changes
+  dirty, // Has unsaved structural changes (waiting for debounce)
+  saving, // Currently writing to disk
+  saved, // Successfully persisted
+  error, // Write failed
 }
 
 /// Callback type: builds MessagePack bytes for the .f4p solution file.
 typedef SolutionBytesBuilder = Future<Uint8List> Function();
 
-/// AutoSaveService: debounced auto-save of structural solution data.
+/// Callback type: writes a .f4p file and returns whether persistence succeeded.
+typedef SolutionFileWriter = Future<bool> Function({
+  required String filename,
+  required Uint8List bytes,
+  required StorageDirectoryRef directoryRef,
+});
+
+/// AutoSaveService: serialized, debounced auto-save of structural solution data.
 ///
 /// - Structural data (layouts, schemas, tables, occurrences) is saved automatically
 ///   to the local .f4p file within [debounceDelay] after the last change.
 /// - Database row data is NEVER auto-saved; use explicit Export Data instead.
 class AutoSaveService {
-  AutoSaveService._();
+  AutoSaveService._({SolutionFileWriter? saveWriter})
+      : _saveWriter = saveWriter ?? SolutionStorageService.saveSolutionFile;
+
+  @visibleForTesting
+  factory AutoSaveService.forTest({SolutionFileWriter? saveWriter}) =>
+      AutoSaveService._(saveWriter: saveWriter);
+
   static final AutoSaveService instance = AutoSaveService._();
+
+  final SolutionFileWriter _saveWriter;
 
   // ─── Configuration ────────────────────────────────────────────────────────
 
@@ -31,8 +46,17 @@ class AutoSaveService {
   String _baseName = 'Untitled';
   Duration _debounceDelay = const Duration(seconds: 3);
 
+  bool _isDirty = false;
+  bool _isSaving = false;
+  bool _dirtyWhileSaving = false;
+  int _sessionGen = 0;
+  Completer<bool>? _activeSave;
+
   /// True if auto-save is configured and a directory is known.
   bool get isConfigured => _buildSolutionBytes != null && _directory != null;
+
+  /// True if there are unsaved changes or the last save failed.
+  bool get isDirty => _isDirty;
 
   /// Configure the service. Call after the user selects a directory or loads a solution.
   void configure({
@@ -41,10 +65,17 @@ class AutoSaveService {
     required String baseName,
     Duration debounceDelay = const Duration(seconds: 3),
   }) {
+    _sessionGen++;
+    _debounceTimer?.cancel();
+    _debounceTimer = null;
+    _isDirty = false;
+    _dirtyWhileSaving = false;
+    _lastError = null;
     _buildSolutionBytes = buildSolutionBytes;
     _directory = directory;
     _baseName = baseName.replaceAll(RegExp(r'\.(f4p|f4b|f4data)$'), '');
     _debounceDelay = debounceDelay;
+    _emitStatus(AutoSaveStatus.idle);
   }
 
   /// Update directory and base name (called after Save As or first save).
@@ -86,7 +117,15 @@ class AutoSaveService {
   void markDirty() {
     if (_buildSolutionBytes == null) return;
 
+    _isDirty = true;
     _debounceTimer?.cancel();
+    _debounceTimer = null;
+
+    if (_isSaving) {
+      _dirtyWhileSaving = true;
+      return;
+    }
+
     _emitStatus(AutoSaveStatus.dirty);
 
     if (_directory == null) {
@@ -94,17 +133,31 @@ class AutoSaveService {
       return;
     }
 
-    _debounceTimer = Timer(_debounceDelay, _performAutoSave);
+    final gen = _sessionGen;
+    _debounceTimer = Timer(_debounceDelay, () {
+      if (gen == _sessionGen) {
+        unawaited(_performAutoSave());
+      }
+    });
   }
 
   /// Flush any pending dirty state immediately (e.g., on Cmd+S).
-  /// Returns true on success, false on error or if nothing to flush.
+  /// Returns true on success, false on error or if nothing can be flushed.
   Future<bool> flushNow() async {
     _debounceTimer?.cancel();
     _debounceTimer = null;
 
-    if (_currentStatus == AutoSaveStatus.idle ||
-        _currentStatus == AutoSaveStatus.saved) {
+    final inFlight = _activeSave;
+    if (inFlight != null) {
+      final priorOk = await inFlight.future;
+      if (!_isDirty) {
+        return priorOk;
+      }
+    }
+
+    if (!_isDirty &&
+        (_currentStatus == AutoSaveStatus.idle ||
+            _currentStatus == AutoSaveStatus.saved)) {
       return true;
     }
 
@@ -116,30 +169,88 @@ class AutoSaveService {
   }
 
   Future<bool> _performAutoSave() async {
-    if (_buildSolutionBytes == null || _directory == null) return false;
+    if (_activeSave != null) {
+      return _activeSave!.future;
+    }
+    final builder = _buildSolutionBytes;
+    final dir = _directory;
+    if (builder == null || dir == null) return false;
 
+    final gen = _sessionGen;
+    final fileName = '$_baseName.f4p';
+    final completer = Completer<bool>();
+    _activeSave = completer;
+    _isSaving = true;
+    _dirtyWhileSaving = false;
     _emitStatus(AutoSaveStatus.saving);
 
+    var succeeded = false;
     try {
-      final bytes = await _buildSolutionBytes!();
-      final fileName = '$_baseName.f4p';
+      final bytes = await builder();
+      if (gen != _sessionGen) {
+        completer.complete(false);
+        return false;
+      }
 
-      await SolutionStorageService.saveSolutionFile(
+      final ok = await _saveWriter(
         filename: fileName,
         bytes: bytes,
-        directoryRef: _directory!,
+        directoryRef: dir,
       );
+      if (gen != _sessionGen) {
+        completer.complete(false);
+        return false;
+      }
+
+      if (!ok) {
+        _isDirty = true;
+        _lastError = 'Failed to save "$fileName"';
+        _emitStatus(AutoSaveStatus.error);
+        completer.complete(false);
+        return false;
+      }
 
       _lastSavedAt = DateTime.now();
       _lastError = null;
-      _emitStatus(AutoSaveStatus.saved);
+      if (_dirtyWhileSaving) {
+        _isDirty = true;
+        _emitStatus(AutoSaveStatus.dirty);
+      } else {
+        _isDirty = false;
+        _emitStatus(AutoSaveStatus.saved);
+      }
       debugPrint('[AutoSave] Saved "$fileName" at $_lastSavedAt');
+      succeeded = true;
+      completer.complete(true);
       return true;
-    } catch (e) {
-      _lastError = e.toString();
-      _emitStatus(AutoSaveStatus.error);
+    } on Object catch (e) {
+      if (gen == _sessionGen) {
+        _isDirty = true;
+        _lastError = e.toString();
+        _emitStatus(AutoSaveStatus.error);
+      }
       debugPrint('[AutoSave] Error: $e');
+      if (!completer.isCompleted) {
+        completer.complete(false);
+      }
       return false;
+    } finally {
+      _isSaving = false;
+      if (identical(_activeSave, completer)) {
+        _activeSave = null;
+      }
+      if (gen == _sessionGen && _dirtyWhileSaving && _directory != null) {
+        _dirtyWhileSaving = false;
+        _debounceTimer?.cancel();
+        _debounceTimer = Timer(_debounceDelay, () {
+          if (gen == _sessionGen) {
+            unawaited(_performAutoSave());
+          }
+        });
+      }
+      if (!succeeded && !completer.isCompleted) {
+        completer.complete(false);
+      }
     }
   }
 
@@ -147,8 +258,12 @@ class AutoSaveService {
   /// expired): a pending save is dropped, as the session it would read the
   /// solution through is gone. The service stays usable for the next one.
   void endSession() {
+    _sessionGen++;
     _debounceTimer?.cancel();
     _debounceTimer = null;
+    _isDirty = false;
+    _dirtyWhileSaving = false;
+    _lastError = null;
     _buildSolutionBytes = null;
     _directory = null;
     _baseName = 'Untitled';
@@ -157,6 +272,7 @@ class AutoSaveService {
 
   /// Dispose resources. Call when the app is closing.
   void dispose() {
+    _sessionGen++;
     _debounceTimer?.cancel();
     unawaited(_statusController.close());
   }

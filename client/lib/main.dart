@@ -459,6 +459,7 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
     // Whatever of this workspace still answers late (a dialog closing, a
     // request coming back) finds no session and does nothing.
     _currentUser = null;
+    ref.read(apiClientProvider).clearSession();
     _realtime.disconnect();
     _stopUpdateCheckTimer();
     widget.onSignedOut();
@@ -772,8 +773,10 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
     try {
       final tables = await client.listTables();
       var layouts = <LayoutModel>[];
+      var layoutsLoaded = false;
       try {
         layouts = await client.listLayouts();
+        layoutsLoaded = true;
       } catch (_) {}
       var occurrences = <TableOccurrenceModel>[];
       try {
@@ -786,7 +789,9 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
       // Ensure every table has at least one layout on server, and if its
       // auto-created default Form layout still has 0 field objects after the
       // user added columns in Manage > Database, populate its fields automatically.
-      if (tables.isNotEmpty) {
+      // Guard on [layoutsLoaded] so a transient listLayouts() failure does not
+      // treat an existing solution as having zero layouts and duplicate forms.
+      if (layoutsLoaded && tables.isNotEmpty) {
         for (final table in tables) {
           final matchingLayouts = layouts.where((l) {
             final toName = l.definition['table_occurrence']?.toString().toLowerCase();

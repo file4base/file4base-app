@@ -4073,12 +4073,23 @@ class ApiClient {
     return body is Map && body['sent'] is int ? body['sent'] as int : messages.length;
   }
 
-  /// Signs out: closes the server session and forgets the token.
+  /// Signs out: closes the server session and any linked-solution sessions,
+  /// then forgets all session tokens.
   Future<void> logout() async {
     final token = _authToken;
+    final linkedTokens = _linkedOfSession?.values
+            .map((l) => l.token)
+            .whereType<String>()
+            .where((t) => t.isNotEmpty)
+            .toSet() ??
+        const <String>{};
     clearSession();
-    if (token != null && token.isNotEmpty) {
-      await _revokeToken(token);
+    final tokensToRevoke = <String>{
+      if (token != null && token.isNotEmpty) token,
+      ...linkedTokens,
+    };
+    for (final tok in tokensToRevoke) {
+      await _revokeToken(tok);
     }
   }
 
