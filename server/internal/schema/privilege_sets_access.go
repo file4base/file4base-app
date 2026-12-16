@@ -289,3 +289,78 @@ func (s *Service) RestrictedFields(ctx context.Context, userID, tableName string
 	}
 	return out, nil
 }
+
+// AccountPrivilegeSetName returns the display name of the privilege set assigned
+// to userID, falling back to "[Full Access]" for owner accounts or mirrors.
+func (s *Service) AccountPrivilegeSetName(ctx context.Context, userID string) (string, error) {
+	if IsServerAccountMirror(userID) {
+		return privilegeSetFullAccess, nil
+	}
+	st := s.privilegeSetStore()
+	var role string
+	var setID sql.NullString
+	if err := st.queryRow(ctx, `SELECT role, privilege_set_id FROM sys_users WHERE id = ?`, userID).
+		Scan(&role, &setID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		return "", fmt.Errorf("failed reading account privilege set: %w", err)
+	}
+	if setID.Valid && setID.String != "" {
+		var name string
+		err := st.queryRow(ctx, `SELECT name FROM sys_privilege_sets WHERE id = ?`, setID.String).Scan(&name)
+		if err == nil && name != "" {
+			return name, nil
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", fmt.Errorf("failed reading privilege set name: %w", err)
+		}
+	}
+	if role == roleOwner {
+		return privilegeSetFullAccess, nil
+	}
+	if role == roleAdmin {
+		return privilegeSetAdministrators, nil
+	}
+	return privilegeSetUsers, nil
+}
+
+// ScriptAccess returns the privilege access ("modifiable", "executable", or
+// "none") that userID has on scriptID.
+func (s *Service) ScriptAccess(ctx context.Context, userID, scriptID string) (string, error) {
+	if IsServerAccountMirror(userID) {
+		return "modifiable", nil
+	}
+	st := s.privilegeSetStore()
+	setID, err := st.accountSetID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, errNoPrivilegeSet) {
+			return "executable", nil
+		}
+		return "none", err
+	}
+	var fullAccess bool
+	var scriptsDefault string
+	if err := st.queryRow(ctx, `SELECT full_access, scripts_default FROM sys_privilege_sets WHERE id = ?`, setID).
+		Scan(&fullAccess, &scriptsDefault); err != nil {
+		return "none", fmt.Errorf("failed reading script default privilege: %w", err)
+	}
+	if fullAccess {
+		return "modifiable", nil
+	}
+	if scriptID != "" {
+		var access string
+		err := st.queryRow(ctx, `SELECT access FROM sys_privilege_set_scripts WHERE set_id = ? AND script_id = ?`, setID, scriptID).
+			Scan(&access)
+		if err == nil && access != "" {
+			return access, nil
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "none", fmt.Errorf("failed reading script override: %w", err)
+		}
+	}
+	if scriptsDefault == "" {
+		return "executable", nil
+	}
+	return scriptsDefault, nil
+}

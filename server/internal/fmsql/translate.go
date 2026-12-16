@@ -22,6 +22,9 @@ type Field struct {
 	// Unreadable says why a query cannot read the field (an unstored
 	// calculation, a summary field, a container), empty when it can.
 	Unreadable string
+	// NullCheckOnly allows IS [NOT] NULL predicates on a field that cannot
+	// be read directly (such as a container field in WHERE Photo IS NOT NULL).
+	NullCheckOnly bool
 	// Key is the record's own id, read by its column name only, and left
 	// out of *.
 	Key bool
@@ -32,6 +35,11 @@ type Field struct {
 type Table struct {
 	Name   string
 	Fields []Field
+}
+
+// FieldByName resolves a field by display name, column name, or key name.
+func (t *Table) FieldByName(name string) ([]Field, bool) {
+	return t.field(name)
 }
 
 // Catalog resolves the table occurrences a query names. Occurrence answers
@@ -445,6 +453,10 @@ func (tb *Table) field(name string) ([]Field, bool) {
 
 // resolve is the table and field a column names.
 func (t *translator) resolve(c *Column) (*bound, Field, error) {
+	return t.resolveAccess(c, false)
+}
+
+func (t *translator) resolveAccess(c *Column, forNullCheck bool) (*bound, Field, error) {
 	if c.star != nil {
 		return c.star.table, c.star.field, nil
 	}
@@ -476,7 +488,7 @@ func (t *translator) resolve(c *Column) (*bound, Field, error) {
 		}
 		return nil, Field{}, t.fail(c.pos, codeNoColumn, "The column named %q does not exist in any table in the column reference's scope.", c.Name)
 	}
-	if field.Unreadable != "" {
+	if field.Unreadable != "" && !(forNullCheck && field.NullCheckOnly) {
 		return nil, Field{}, t.fail(c.pos, codeNoColumn, "The column named %q cannot be read by ExecuteSQL: %s.", c.Name, field.Unreadable)
 	}
 	return found, field, nil
@@ -736,6 +748,11 @@ func (t *translator) findKind(e Expr) (Kind, error) {
 		}
 		return kindCondition, nil
 	case *IsNull:
+		if col, ok := x.X.(*Column); ok {
+			if _, f, rerr := t.resolveAccess(col, true); rerr == nil && f.NullCheckOnly {
+				return kindCondition, nil
+			}
+		}
 		k, err := t.kindOf(x.X)
 		if err != nil {
 			return 0, err
@@ -1016,6 +1033,16 @@ func (t *translator) emit(e Expr, want Kind, how int) (string, error) {
 		}
 		return "(" + left + op + strings.Join(items, ", ") + "))", nil
 	case *IsNull:
+		if col, ok := x.X.(*Column); ok {
+			if b, f, rerr := t.resolveAccess(col, true); rerr == nil && f.NullCheckOnly {
+				colRef := t.d.QuoteIdentifier(b.sql) + "." + t.d.QuoteIdentifier(f.Name)
+				checkExpr := "NULLIF(LENGTH(" + colRef + "), 0)"
+				if x.Negated {
+					return "(" + checkExpr + " IS NOT NULL)", nil
+				}
+				return "(" + checkExpr + " IS NULL)", nil
+			}
+		}
 		k, err := t.kindOf(x.X)
 		if err != nil {
 			return "", err

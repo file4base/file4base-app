@@ -516,6 +516,12 @@ func (v value) store(at int, result ResultType, loc *Locale) (any, error) {
 		}
 		return ISOLocale.formatTime(secs), nil
 	case ResultTimestamp:
+		if v.kind == kindTime {
+			if v.num.IsNegative() || v.num.GreaterThanOrEqual(decimal.NewFromInt(secondsPerDay)) {
+				return nil, nil
+			}
+			return toTime(v.num).Format(time.RFC3339Nano), nil
+		}
 		secs, ok := v.asTimestampSeconds(loc)
 		if !ok {
 			return nil, errorAt(at, "the result of the formula is not a timestamp: %q", v.asText(loc))

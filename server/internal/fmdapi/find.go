@@ -47,12 +47,7 @@ func (h *Handler) findRecords(w http.ResponseWriter, req *request) {
 	if req.body != nil {
 		body = *req.body
 	}
-	for _, sp := range []string{"script", "script.prerequest", "script.presort"} {
-		if v, ok := body.Get(sp); ok && strings.TrimSpace(v.Text) != "" {
-			writeError(w, engineError("3"))
-			return
-		}
-	}
+	hooks := parseScriptHooks(body)
 
 	ctx := req.Context()
 	driver, derr := h.deps.Databases.DriverFor(ctx, sess.Database)
@@ -159,6 +154,18 @@ func (h *Handler) findRecords(w http.ResponseWriter, req *request) {
 		return
 	}
 
+	var preOut, presortOut, postOut scriptOutcome
+	var runner *scriptRunner
+	if hooks.prerequest.present {
+		runner = newScriptRunner(rc, rc.reqLayout, ds, ds.rows, 0, nil, nil)
+		var serr *Error
+		preOut, serr = runner.runInvocation(ctx, hooks.prerequest)
+		if serr != nil {
+			writeError(w, serr)
+			return
+		}
+	}
+
 	foundRows, err := rc.executeFindRequests(ctx, ds, reqs)
 	if err != nil {
 		writeError(w, err)
@@ -169,7 +176,7 @@ func (h *Handler) findRecords(w http.ResponseWriter, req *request) {
 	totalCount := len(ds.rows)
 	foundCount := len(foundRows)
 	if foundCount == 0 {
-		resp := Object{
+		resp := prependScriptOutcomes(preOut, scriptOutcome{}, scriptOutcome{}, Object{
 			{"dataInfo", Object{
 				{"database", rc.sess.DataAPIName},
 				{"layout", targetLayout.Layout.Name},
@@ -179,7 +186,7 @@ func (h *Handler) findRecords(w http.ResponseWriter, req *request) {
 				{"returnedCount", 0},
 			}},
 			{"data", []Object{}},
-		}
+		})
 		w.Header().Set("Cache-Control", "no-cache")
 		writeBody(w, http.StatusOK, jsonContentType, Marshal(Object{
 			{"response", resp},
@@ -188,16 +195,64 @@ func (h *Handler) findRecords(w http.ResponseWriter, req *request) {
 		return
 	}
 
+	if hooks.presort.present || hooks.post.present {
+		if runner == nil {
+			runner = newScriptRunner(rc, rc.reqLayout, ds, foundRows, 0, nil, nil)
+		} else {
+			runner.layout = rc.reqLayout
+			runner.foundSet = foundRows
+			runner.currentIdx = 0
+		}
+		if err := runner.ensureScriptCatalog(ctx); err != nil {
+			writeError(w, engineError("-1"))
+			return
+		}
+		if err := hooks.presort.resolve(ctx, rc.svc, rc.sess, runner.allScripts, runner.scriptMenu); err != nil {
+			writeError(w, err)
+			return
+		}
+		if err := hooks.post.resolve(ctx, rc.svc, rc.sess, runner.allScripts, runner.scriptMenu); err != nil {
+			writeError(w, err)
+			return
+		}
+		if hooks.presort.present {
+			var serr *Error
+			presortOut, serr = runner.runInvocation(ctx, hooks.presort)
+			if serr != nil {
+				writeError(w, serr)
+				return
+			}
+			foundRows = runner.foundSet
+		}
+	}
+
 	if len(sortLevels) > 0 {
 		foundRows, err = rc.sortRows(ctx, targetLayout, foundRows, sortLevels)
 		if err != nil {
 			writeError(w, err)
 			return
 		}
+		if runner != nil {
+			runner.foundSet = foundRows
+			runner.currentIdx = 0
+		}
 	}
 
+	if hooks.post.present {
+		var serr *Error
+		postOut, serr = runner.runInvocation(ctx, hooks.post)
+		if serr != nil {
+			writeError(w, serr)
+			return
+		}
+		foundRows = runner.foundSet
+	}
+
+	foundCount = len(foundRows)
+	rc.overlaySessionGlobals(targetLayout.Table, foundRows)
+
 	var pageRows []map[string]interface{}
-	if offset <= int64(foundCount) {
+	if foundCount > 0 && offset <= int64(foundCount) {
 		startIdx := int(offset - 1)
 		endIdx := foundCount
 		if limit < int64(foundCount-startIdx) {
@@ -206,13 +261,17 @@ func (h *Handler) findRecords(w http.ResponseWriter, req *request) {
 		pageRows = foundRows[startIdx:endIdx]
 	}
 
-	dataObjs, apiErr := rc.buildRecordObjects(ctx, targetLayout, foundRows, ds.identities, pageRows, portals)
-	if apiErr != nil {
-		writeError(w, apiErr)
-		return
+	dataObjs := []Object{}
+	if len(pageRows) > 0 {
+		var apiErr *Error
+		dataObjs, apiErr = rc.buildRecordObjects(ctx, targetLayout, foundRows, ds.identities, pageRows, portals)
+		if apiErr != nil {
+			writeError(w, apiErr)
+			return
+		}
 	}
 
-	resp := Object{
+	resp := prependScriptOutcomes(preOut, presortOut, postOut, Object{
 		{"dataInfo", Object{
 			{"database", rc.sess.DataAPIName},
 			{"layout", targetLayout.Layout.Name},
@@ -222,7 +281,7 @@ func (h *Handler) findRecords(w http.ResponseWriter, req *request) {
 			{"returnedCount", len(dataObjs)},
 		}},
 		{"data", dataObjs},
-	}
+	})
 	writeOK(w, resp, true)
 }
 
@@ -448,6 +507,82 @@ func (rc *recordCtx) parseFindRequests(ctx context.Context, body Value) ([]compi
 		reqs = append(reqs, req)
 	}
 
+	return reqs, nil
+}
+
+func (rc *recordCtx) compileFindMaps(ctx context.Context, layout *schema.ResolvedLayout, rawMaps []map[string]string) ([]compiledFindRequest, *Error) {
+	if err := rc.ensureCatalog(ctx); err != nil {
+		return nil, engineError("-1")
+	}
+	fieldIdx := map[string]indexedFindField{}
+	add := func(k string, f schema.LayoutField) {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk != "" {
+			if _, exists := fieldIdx[lk]; !exists {
+				fieldIdx[lk] = indexedFindField{field: f, canonical: f.DataAPIName()}
+			}
+		}
+	}
+	for _, f := range layout.Fields {
+		add(f.DataAPIName(), f)
+		if !f.Related && layout.Occurrence != "" {
+			add(layout.Occurrence+"::"+f.Column.Name, f)
+		}
+	}
+	if tbl := rc.tableMeta[strings.ToLower(layout.Table)]; tbl != nil {
+		for _, c := range tbl.Columns {
+			lf := schema.LayoutField{
+				OccurrenceName: layout.Occurrence,
+				TableName:      tbl.Name,
+				Column:         c,
+			}
+			name := c.DisplayName
+			if name == "" {
+				name = c.Name
+			}
+			add(name, lf)
+			add(c.Name, lf)
+			if layout.Occurrence != "" {
+				add(layout.Occurrence+"::"+name, lf)
+				add(layout.Occurrence+"::"+c.Name, lf)
+			}
+		}
+	}
+
+	reqs := make([]compiledFindRequest, 0, len(rawMaps))
+	for _, m := range rawMaps {
+		var req compiledFindRequest
+		if ov, hasOmit := m["omit"]; hasOmit {
+			req.omit = strings.EqualFold(strings.TrimSpace(ov), "true")
+		}
+		for k, rawCrit := range m {
+			if strings.EqualFold(k, "omit") || rawCrit == "" {
+				continue
+			}
+			baseName, rep, repValid := splitFindFieldKey(k)
+			entry, found := fieldIdx[strings.ToLower(strings.TrimSpace(baseName))]
+			if !found {
+				return nil, engineError("102")
+			}
+			if !repValid {
+				return nil, engineError("102")
+			}
+			op, err := compileFindCriterion(entry.field, rawCrit, rc.handler.now())
+			if err != nil {
+				return nil, err
+			}
+			req.criteria = append(req.criteria, compiledCriterion{
+				field: entry.field,
+				rep:   rep,
+				raw:   rawCrit,
+				op:    op,
+			})
+		}
+		if len(req.criteria) == 0 {
+			return nil, engineError("400")
+		}
+		reqs = append(reqs, req)
+	}
 	return reqs, nil
 }
 

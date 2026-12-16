@@ -521,6 +521,23 @@ func (s *Service) ListValueLists(ctx context.Context) ([]ValueList, error) {
 	return lists, nil
 }
 
+// ValueListNamesInOrder returns value list names in catalog creation order.
+func (s *Service) ValueListNamesInOrder(ctx context.Context) ([]string, error) {
+	clause := `ORDER BY created_at ASC, name ASC`
+	if s.driver.Dialect().Engine() == dbal.EngineSQLite {
+		clause = `ORDER BY rowid ASC`
+	}
+	lists, err := s.readValueLists(ctx, clause)
+	if err != nil {
+		return nil, fmt.Errorf("failed reading the value lists: %w", err)
+	}
+	names := make([]string, 0, len(lists))
+	for _, l := range lists {
+		names = append(names, l.Name)
+	}
+	return names, nil
+}
+
 // readValueLists reads the lists a clause selects. A database created before
 // a list had field options gets their columns the first time one is read.
 func (s *Service) readValueLists(ctx context.Context, clause string, args ...interface{}) ([]ValueList, error) {

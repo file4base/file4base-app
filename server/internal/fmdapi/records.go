@@ -106,25 +106,112 @@ func (h *Handler) records(w http.ResponseWriter, req *request) {
 	}
 
 	targetLayout := rc.respLayout
-	ds, derr := rc.loadDataset(ctx, targetLayout.Table)
+	ds, derr := rc.loadDataset(ctx, rc.reqLayout.Table)
 	if derr != nil {
 		writeError(w, engineError("-1"))
 		return
 	}
 
+	hooks := parseScriptHooks(rc.query)
+	if err := hooks.resolveAll(ctx, rc.svc, rc.sess); err != nil {
+		writeError(w, err)
+		return
+	}
+
 	totalCount := len(ds.rows)
 	rows := ds.rows
+	var preOut, presortOut, postOut scriptOutcome
+	var runner *scriptRunner
+	if hooks.hasAny() {
+		runner = newScriptRunner(rc, rc.reqLayout, ds, rows, 0, nil, nil)
+		if hooks.prerequest.present {
+			var serr *Error
+			preOut, serr = runner.runInvocation(ctx, hooks.prerequest)
+			if serr != nil {
+				writeError(w, serr)
+				return
+			}
+			rows = runner.foundSet
+		}
+		if hooks.presort.present {
+			var serr *Error
+			presortOut, serr = runner.runInvocation(ctx, hooks.presort)
+			if serr != nil {
+				writeError(w, serr)
+				return
+			}
+			rows = runner.foundSet
+		}
+	}
+
 	if len(sortLevels) > 0 {
 		var err *Error
-		rows, err = rc.sortRows(ctx, targetLayout, rows, sortLevels)
+		sortLayout := targetLayout
+		if runner != nil {
+			sortLayout = runner.layout
+		}
+		rows, err = rc.sortRows(ctx, sortLayout, rows, sortLevels)
 		if err != nil {
 			writeError(w, err)
 			return
 		}
+		if runner != nil {
+			runner.foundSet = rows
+			runner.currentIdx = 0
+		}
 	}
+
+	if runner != nil && hooks.post.present {
+		var serr *Error
+		postOut, serr = runner.runInvocation(ctx, hooks.post)
+		if serr != nil {
+			writeError(w, serr)
+			return
+		}
+		rows = runner.foundSet
+	}
+
+	allRows := ds.rows
+	allIDs := ds.identities
+	if targetLayout.Table != rc.reqLayout.Table {
+		respDS, err := rc.loadDataset(ctx, targetLayout.Table)
+		if err != nil {
+			writeError(w, engineError("-1"))
+			return
+		}
+		allRows = respDS.rows
+		allIDs = respDS.identities
+		totalCount = len(respDS.rows)
+		if !hooks.hasAny() {
+			rows = respDS.rows
+			if len(sortLevels) > 0 {
+				rows, apiErr = rc.sortRows(ctx, targetLayout, rows, sortLevels)
+				if apiErr != nil {
+					writeError(w, apiErr)
+					return
+				}
+			}
+		}
+	}
+	rc.overlaySessionGlobals(targetLayout.Table, rows)
 
 	foundCount := len(rows)
 	if foundCount == 0 {
+		if hooks.hasAny() {
+			resp := prependScriptOutcomes(preOut, presortOut, postOut, Object{
+				{"dataInfo", Object{
+					{"database", rc.sess.DataAPIName},
+					{"layout", targetLayout.Layout.Name},
+					{"table", targetLayout.Occurrence},
+					{"totalRecordCount", totalCount},
+					{"foundCount", 0},
+					{"returnedCount", 0},
+				}},
+				{"data", []Object{}},
+			})
+			writeOK(w, resp, true)
+			return
+		}
 		writeError(w, engineError("401"))
 		return
 	}
@@ -139,13 +226,13 @@ func (h *Handler) records(w http.ResponseWriter, req *request) {
 	}
 	pageRows := rows[startIdx:endIdx]
 
-	dataObjs, apiErr := rc.buildRecordObjects(ctx, targetLayout, ds.rows, ds.identities, pageRows, portals)
+	dataObjs, apiErr := rc.buildRecordObjects(ctx, targetLayout, allRows, allIDs, pageRows, portals)
 	if apiErr != nil {
 		writeError(w, apiErr)
 		return
 	}
 
-	resp := Object{
+	resp := prependScriptOutcomes(preOut, presortOut, postOut, Object{
 		{"dataInfo", Object{
 			{"database", rc.sess.DataAPIName},
 			{"layout", targetLayout.Layout.Name},
@@ -155,7 +242,7 @@ func (h *Handler) records(w http.ResponseWriter, req *request) {
 			{"returnedCount", len(dataObjs)},
 		}},
 		{"data", dataObjs},
-	}
+	})
 	writeOK(w, resp, true)
 }
 
@@ -195,16 +282,52 @@ func (h *Handler) record(w http.ResponseWriter, req *request) {
 	}
 	totalCount := len(ds.rows)
 	var foundRow map[string]interface{}
-	for _, r := range ds.rows {
+	foundIdx := 0
+	for i, r := range ds.rows {
 		id := ds.identities[fmt.Sprint(r["id"])]
 		if id.RecordID == targetRecordID {
 			foundRow = r
+			foundIdx = i
 			break
 		}
 	}
 	if foundRow == nil {
 		writeError(w, engineError("101"))
 		return
+	}
+
+	hooks := parseScriptHooks(rc.query)
+	if err := hooks.resolveAll(ctx, rc.svc, rc.sess); err != nil {
+		writeError(w, err)
+		return
+	}
+	var preOut, presortOut, postOut scriptOutcome
+	if hooks.hasAny() {
+		runner := newScriptRunner(rc, rc.reqLayout, ds, ds.rows, foundIdx, nil, nil)
+		if hooks.prerequest.present {
+			var serr *Error
+			preOut, serr = runner.runInvocation(ctx, hooks.prerequest)
+			if serr != nil {
+				writeError(w, serr)
+				return
+			}
+		}
+		if hooks.presort.present {
+			var serr *Error
+			presortOut, serr = runner.runInvocation(ctx, hooks.presort)
+			if serr != nil {
+				writeError(w, serr)
+				return
+			}
+		}
+		if hooks.post.present {
+			var serr *Error
+			postOut, serr = runner.runInvocation(ctx, hooks.post)
+			if serr != nil {
+				writeError(w, serr)
+				return
+			}
+		}
 	}
 
 	// If layout.response is another layout on a different table (uncommon on single-record),
@@ -232,6 +355,7 @@ func (h *Handler) record(w http.ResponseWriter, req *request) {
 			return
 		}
 	}
+	rc.overlaySessionGlobals(rc.respLayout.Table, []map[string]interface{}{foundRow})
 
 	dataObjs, apiErr := rc.buildRecordObjects(ctx, rc.respLayout, summaryRows, summaryIDs, []map[string]interface{}{foundRow}, portals)
 	if apiErr != nil {
@@ -239,7 +363,7 @@ func (h *Handler) record(w http.ResponseWriter, req *request) {
 		return
 	}
 
-	resp := Object{
+	resp := prependScriptOutcomes(preOut, presortOut, postOut, Object{
 		{"dataInfo", Object{
 			{"database", rc.sess.DataAPIName},
 			{"layout", rc.respLayout.Layout.Name},
@@ -249,7 +373,7 @@ func (h *Handler) record(w http.ResponseWriter, req *request) {
 			{"returnedCount", len(dataObjs)},
 		}},
 		{"data", dataObjs},
-	}
+	})
 	writeOK(w, resp, true)
 }
 
@@ -272,11 +396,6 @@ func (h *Handler) prepareRecordCtx(req *request, spec endpointSpec) (*recordCtx,
 		return nil, err
 	}
 	q := parseQuery(req.URL.RawQuery)
-	for _, sp := range []string{"script", "script.prerequest", "script.presort"} {
-		if v, ok := q.Get(sp); ok && strings.TrimSpace(v.Text) != "" {
-			return nil, engineError("3")
-		}
-	}
 
 	ctx := req.Context()
 	driver, derr := h.deps.Databases.DriverFor(ctx, sess.Database)

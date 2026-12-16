@@ -292,6 +292,14 @@ func checkRangeQuery(req *request) *Error {
 	return checkPagingAndFormats(q, queryPortalPaging)
 }
 
+// checkScriptQuery is the front end's check of GET .../script/{script}.
+func checkScriptQuery(req *request) *Error {
+	q := parseQuery(req.URL.RawQuery)
+	return unknownParameters(q.Keys(), func(k string) bool {
+		return k == "script.param"
+	})
+}
+
 // checkRecordQuery is the front end's check of a record read,
 // GET .../layouts/{layout}/records/{recordId}.
 func checkRecordQuery(req *request) *Error {

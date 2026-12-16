@@ -72,6 +72,9 @@ type EvaluationEnv struct {
 	// PortalRow is, for a layout's record, the active portal row (see
 	// PortalRow); nil when no portal row is active. Not with a Context.
 	PortalRow *PortalRow
+	// Design answers FileMaker design functions (FieldNames, LayoutNames,
+	// ScriptNames, ValueListNames, TableNames) when provided.
+	Design calc.Design
 }
 
 // PortalRow is the active row of a portal on a layout, by the portal's
@@ -109,8 +112,61 @@ type ContextRecord struct {
 // others as the record's context does.
 type envContext struct {
 	*unstoredContext
-	get  map[string]any
-	self *SelfField
+	get    map[string]any
+	self   *SelfField
+	design calc.Design
+}
+
+func (c *envContext) Field(name string, rep int) (any, error) {
+	if c.RecordContext.Record != nil {
+		key := name
+		if rep > 1 {
+			key = name + "[" + strconv.Itoa(rep) + "]"
+		}
+		if _, exists := c.RecordContext.Record[key]; !exists {
+			if _, colKnown := c.RecordContext.Record[name]; !colKnown && c.unstoredContext != nil && c.ownReader != nil && c.ownTable != "" {
+				if resolved, ok := c.ownReader.resolveFieldByDisplay(c.ctx, c.ownTable, name); ok {
+					name = resolved
+				}
+			}
+		}
+	}
+	return c.unstoredContext.Field(name, rep)
+}
+
+func (c *envContext) FieldNames(fileName, layoutName string) ([]string, error) {
+	if c.design == nil {
+		return nil, nil
+	}
+	return c.design.FieldNames(fileName, layoutName)
+}
+
+func (c *envContext) LayoutNames(fileName string) ([]string, error) {
+	if c.design == nil {
+		return nil, nil
+	}
+	return c.design.LayoutNames(fileName)
+}
+
+func (c *envContext) ScriptNames(fileName string) ([]string, error) {
+	if c.design == nil {
+		return nil, nil
+	}
+	return c.design.ScriptNames(fileName)
+}
+
+func (c *envContext) ValueListNames(fileName string) ([]string, error) {
+	if c.design == nil {
+		return nil, nil
+	}
+	return c.design.ValueListNames(fileName)
+}
+
+func (c *envContext) TableNames(fileName string) ([]string, error) {
+	if c.design == nil {
+		return nil, nil
+	}
+	return c.design.TableNames(fileName)
 }
 
 func (c *envContext) Get(selector string) (any, error) {
@@ -398,7 +454,7 @@ func (e *evaluator) evaluate(ctx context.Context, recordID string) ([]Expression
 			checkOwnFields: true,
 			ownReader:      at.rows,
 			ownTable:       at.table,
-		}, get: e.get}
+		}, get: e.get, design: e.in.Design}
 		if i < len(e.in.Self) && e.in.Self[i].bound() {
 			env.self = e.in.Self[i]
 		}

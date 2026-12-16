@@ -226,7 +226,13 @@ func decodeSortOrder(n *xmlNode) []map[string]interface{} {
 				order = "ascending"
 			}
 			entry := map[string]interface{}{"order": order}
-			if fn := findFirstChild(cur, "Field", "FieldReference"); fn != nil {
+			fn := findFirstChild(cur, "Field", "FieldReference")
+			if fn == nil {
+				if pf := findFirstChild(cur, "PrimaryField"); pf != nil {
+					fn = findFirstChild(pf, "Field", "FieldReference")
+				}
+			}
+			if fn != nil {
 				if fname := firstAttr(fn, "name", "Name"); fname != "" {
 					entry["field"] = sanitizeIdentifier(fname)
 					entry["field_label"] = fname

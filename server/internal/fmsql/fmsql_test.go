@@ -453,3 +453,35 @@ func TestTranslateLikeOnSQLiteIsGlob(t *testing.T) {
 	require.Contains(t, q.SQL, " NOT GLOB ")
 	require.Equal(t, []any{"a*"}, q.Args)
 }
+
+func TestTranslateNullCheckOnlyContainer(t *testing.T) {
+	cat := catalog{
+		"Assets": {
+			Name: "assets",
+			Fields: []Field{
+				{Name: "id", DisplayName: "ID", Type: dbal.FieldTypeText, Key: true},
+				{Name: "photo", DisplayName: "Photo", Type: dbal.FieldTypeContainer, NullCheckOnly: true},
+			},
+		},
+	}
+	for name, d := range dialects {
+		stmt, err := Parse(`SELECT COUNT(*) FROM Assets WHERE Photo IS NOT NULL`)
+		require.NoError(t, err, name)
+		q, err := Translate(stmt, cat, d, nil, Options{MaxRows: 100})
+		require.NoError(t, err, name)
+		require.Contains(t, q.SQL, "NULLIF(", name)
+		require.Contains(t, q.SQL, "IS NOT NULL", name)
+
+		stmtNull, err := Parse(`SELECT COUNT(*) FROM Assets WHERE Photo IS NULL`)
+		require.NoError(t, err, name)
+		qNull, err := Translate(stmtNull, cat, d, nil, Options{MaxRows: 100})
+		require.NoError(t, err, name)
+		require.Contains(t, qNull.SQL, "IS NULL", name)
+
+		// Reading or comparing container column value directly remains disallowed.
+		stmtVal, err := Parse(`SELECT Photo FROM Assets`)
+		require.NoError(t, err, name)
+		_, err = Translate(stmtVal, cat, d, nil, Options{MaxRows: 100})
+		require.Error(t, err, name)
+	}
+}

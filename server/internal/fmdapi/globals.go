@@ -37,13 +37,20 @@ func hashToken(token string) string {
 }
 
 func (h *Handler) clearSessionGlobals(token string) {
-	if token == "" || h.globals == nil {
+	if token == "" {
 		return
 	}
 	key := hashToken(token)
-	h.globalsMu.Lock()
-	delete(h.globals, key)
-	h.globalsMu.Unlock()
+	if h.globals != nil {
+		h.globalsMu.Lock()
+		delete(h.globals, key)
+		h.globalsMu.Unlock()
+	}
+	if h.vars != nil {
+		h.varsMu.Lock()
+		delete(h.vars, key)
+		h.varsMu.Unlock()
+	}
 }
 
 func (h *Handler) patchGlobals(w http.ResponseWriter, req *request) {

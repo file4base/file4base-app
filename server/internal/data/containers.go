@@ -6,13 +6,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/file4base/file4base-app/server/internal/calc"
 	"github.com/file4base/file4base-app/server/internal/containermeta"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/repetition"
 	"github.com/file4base/file4base-app/server/internal/sourcetext"
+	"github.com/shopspring/decimal"
 )
 
 // Containers in calculations.
@@ -128,8 +131,89 @@ func typedValue(engine dbal.EngineType, table string, fields fieldSet, record ma
 				return calc.Typed(calc.ResultNumber, raw)
 			}
 		}
+	case dbal.FieldTypeTimestamp:
+		if texts, ok := record[sourcetext.Key].(map[string]string); ok {
+			if raw := strings.TrimSpace(texts[key]); raw != "" {
+				if v, ok := parseSourceTemporal(raw); ok {
+					return v
+				}
+			}
+		}
 	}
 	return calc.Typed(resultTypeOf(fields.typeOf(key)), record[key])
+}
+
+// parseSourceTemporal parses a time duration ("25:30:15") or timestamp
+// ("1999-12-31 23:59:59.5" / "12/31/1999 11:59:59.5 PM") kept in sys_source_values.
+func parseSourceTemporal(raw string) (any, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, false
+	}
+	// If it has a date part (contains '-' after index 0 or '/' separator), normalize to ISO timestamp.
+	if !strings.ContainsAny(s, " -") && !strings.Contains(s, "/") && strings.Contains(s, ":") {
+		return parseSourceDuration(s)
+	}
+	if strings.HasPrefix(s, "-") && !strings.Contains(s, " ") && strings.Contains(s, ":") {
+		return parseSourceDuration(s)
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05.999999999",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02T15:04:05",
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04",
+		"2006-01-02 15:04",
+		"01/02/2006 03:04:05.999999999 PM",
+		"01/02/2006 03:04:05 PM",
+		"01/02/2006 03:04 PM",
+		"1/2/2006 3:04:05.999999999 PM",
+		"1/2/2006 3:04:05 PM",
+		"1/2/2006 3:04 PM",
+		"01/02/2006 15:04:05.999999999",
+		"01/02/2006 15:04:05",
+		"01/02/2006 15:04",
+		"1/2/2006 15:04:05.999999999",
+		"1/2/2006 15:04:05",
+		"1/2/2006 15:04",
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return calc.Typed(calc.ResultTimestamp, t.UTC()), true
+		}
+	}
+	v := calc.Typed(calc.ResultTimestamp, s)
+	if _, isStr := v.(string); !isStr {
+		return v, true
+	}
+	return nil, false
+}
+
+func parseSourceDuration(s string) (any, bool) {
+	neg := strings.HasPrefix(s, "-")
+	rest := strings.TrimPrefix(s, "-")
+	parts := strings.Split(rest, ":")
+	if len(parts) < 2 || len(parts) > 3 {
+		return nil, false
+	}
+	h, err1 := strconv.Atoi(parts[0])
+	m, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil || h < 0 || m < 0 {
+		return nil, false
+	}
+	secs := decimal.NewFromInt(int64(h)*3600 + int64(m)*60)
+	if len(parts) == 3 {
+		sec, err := decimal.NewFromString(parts[2])
+		if err != nil || sec.IsNegative() {
+			return nil, false
+		}
+		secs = secs.Add(sec)
+	}
+	if neg {
+		secs = secs.Neg()
+	}
+	return calc.TimeValue(secs), true
 }
 
 // loadedContainer is a container's bytes and stored metadata.

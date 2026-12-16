@@ -61,6 +61,7 @@ var endpointSpecs = map[endpoint]endpointSpec{
 	epUpload:           {consumes: consumesMultipart},
 	epUploadRepetition: {consumes: consumesMultipart},
 	epFind:             {consumes: consumesJSON, body: checkFindBody},
+	epScript:           {params: checkScriptQuery},
 	epGlobals:          {consumes: consumesJSON},
 }
 

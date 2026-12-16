@@ -47,6 +47,8 @@ type Handler struct {
 	streamKey []byte
 	globalsMu sync.RWMutex
 	globals   map[string]map[globalKey]sessionGlobalValue
+	varsMu    sync.RWMutex
+	vars      map[string]map[string]string
 }
 
 // New returns the Data API handler for cfg.
@@ -65,6 +67,7 @@ func New(cfg Config, deps Deps) *Handler {
 		deps:      deps,
 		streamKey: newStreamKey(),
 		globals:   make(map[string]map[globalKey]sessionGlobalValue),
+		vars:      make(map[string]map[string]string),
 	}
 }
 
@@ -191,6 +194,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.uploadContainer(w, req)
 	case epFind:
 		h.findRecords(w, req)
+	case epScript:
+		h.executeScript(w, req)
 	case epValidateSession:
 		if _, err := h.bearer(req, false); err != nil {
 			writeError(w, err)

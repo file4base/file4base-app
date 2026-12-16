@@ -32,10 +32,7 @@ func (h *Handler) createRecord(w http.ResponseWriter, req *request) {
 	if req.body != nil {
 		body = *req.body
 	}
-	if err := checkWriteScripts(body); err != nil {
-		writeError(w, err)
-		return
-	}
+	hooks := parseScriptHooks(body)
 
 	ctx := req.Context()
 	rc, apiErr := h.newWriteRecordCtx(ctx, req, token, sess, body)
@@ -44,6 +41,10 @@ func (h *Handler) createRecord(w http.ResponseWriter, req *request) {
 		return
 	}
 	if err := rc.checkTableCreate(ctx, rc.reqLayout.Table); err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := hooks.resolveAll(ctx, rc.svc, rc.sess); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -162,6 +163,25 @@ func (h *Handler) createRecord(w http.ResponseWriter, req *request) {
 
 	globalMeta := rc.copySeedGlobals(ctx, dataSvc, ownRecord, ownTexts)
 
+	var preOut, presortOut, postOut scriptOutcome
+	if hooks.prerequest.present {
+		preDS, ldErr := rc.loadDataset(ctx, rc.reqLayout.Table)
+		if ldErr != nil {
+			reserveFailed()
+			writeError(w, engineError("-1"))
+			return
+		}
+		preRunner := newScriptRunner(rc, rc.reqLayout, preDS, preDS.rows, 0, nil, nil)
+		var serr *Error
+		preOut, serr = preRunner.runInvocation(ctx, hooks.prerequest)
+		if serr != nil {
+			reserveFailed()
+			writeError(w, serr)
+			return
+		}
+		delete(rc.allRowsCache, strings.ToLower(rc.reqLayout.Table))
+	}
+
 	inserted, insErr := dataSvc.InsertRow(ctx, rc.reqLayout.Table, ownRecord)
 	if insErr != nil {
 		writeError(w, mapWriteError(insErr, false))
@@ -230,16 +250,44 @@ func (h *Handler) createRecord(w http.ResponseWriter, req *request) {
 		}
 	}
 
+	if hooks.presort.present || hooks.post.present {
+		delete(rc.allRowsCache, strings.ToLower(rc.reqLayout.Table))
+		postDS, ldErr := rc.loadDataset(ctx, rc.reqLayout.Table)
+		if ldErr != nil {
+			writeError(w, engineError("-1"))
+			return
+		}
+		idx := rowIndexByID(postDS.rows, parentRowID)
+		postRunner := newScriptRunner(rc, rc.reqLayout, postDS, postDS.rows, idx, nil, nil)
+		if hooks.presort.present {
+			var serr *Error
+			presortOut, serr = postRunner.runInvocation(ctx, hooks.presort)
+			if serr != nil {
+				writeError(w, serr)
+				return
+			}
+		}
+		if hooks.post.present {
+			var serr *Error
+			postOut, serr = postRunner.runInvocation(ctx, hooks.post)
+			if serr != nil {
+				writeError(w, serr)
+				return
+			}
+		}
+	}
+
 	identities, idErr := dataSvc.RecordIdentities(ctx, rc.reqLayout.Table, []string{parentRowID})
 	if idErr != nil {
 		writeError(w, engineError("-1"))
 		return
 	}
 	ident := identities[parentRowID]
-	writeOK(w, Object{
+	resp := prependScriptOutcomes(preOut, presortOut, postOut, Object{
 		{"recordId", strconv.FormatInt(ident.RecordID, 10)},
 		{"modId", strconv.FormatInt(ident.ModID, 10)},
-	}, true)
+	})
+	writeOK(w, resp, true)
 }
 
 func (h *Handler) editRecord(w http.ResponseWriter, req *request) {
@@ -252,10 +300,7 @@ func (h *Handler) editRecord(w http.ResponseWriter, req *request) {
 	if req.body != nil {
 		body = *req.body
 	}
-	if err := checkWriteScripts(body); err != nil {
-		writeError(w, err)
-		return
-	}
+	hooks := parseScriptHooks(body)
 
 	ctx := req.Context()
 	rc, apiErr := h.newWriteRecordCtx(ctx, req, token, sess, body)
@@ -264,6 +309,10 @@ func (h *Handler) editRecord(w http.ResponseWriter, req *request) {
 		return
 	}
 	if err := rc.checkTableEdit(ctx, rc.reqLayout.Table); err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := hooks.resolveAll(ctx, rc.svc, rc.sess); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -306,6 +355,23 @@ func (h *Handler) editRecord(w http.ResponseWriter, req *request) {
 	if hasExpectModID && curIdent.ModID != expectModID {
 		writeError(w, engineError("306"))
 		return
+	}
+
+	var preOut, presortOut, postOut scriptOutcome
+	if hooks.prerequest.present {
+		preDS, ldErr := rc.loadDataset(ctx, rc.reqLayout.Table)
+		if ldErr != nil {
+			writeError(w, engineError("-1"))
+			return
+		}
+		preRunner := newScriptRunner(rc, rc.reqLayout, preDS, preDS.rows, rowIndexByID(preDS.rows, rowID), nil, nil)
+		var serr *Error
+		preOut, serr = preRunner.runInvocation(ctx, hooks.prerequest)
+		if serr != nil {
+			writeError(w, serr)
+			return
+		}
+		delete(rc.allRowsCache, strings.ToLower(rc.reqLayout.Table))
 	}
 
 	entryScript, prohibitScript := writeOptionsScriptMode(body)
@@ -475,6 +541,32 @@ func (h *Handler) editRecord(w http.ResponseWriter, req *request) {
 		}
 	}
 
+	if hooks.presort.present || hooks.post.present {
+		delete(rc.allRowsCache, strings.ToLower(rc.reqLayout.Table))
+		postDS, ldErr := rc.loadDataset(ctx, rc.reqLayout.Table)
+		if ldErr != nil {
+			writeError(w, engineError("-1"))
+			return
+		}
+		postRunner := newScriptRunner(rc, rc.reqLayout, postDS, postDS.rows, rowIndexByID(postDS.rows, rowID), nil, nil)
+		if hooks.presort.present {
+			var serr *Error
+			presortOut, serr = postRunner.runInvocation(ctx, hooks.presort)
+			if serr != nil {
+				writeError(w, serr)
+				return
+			}
+		}
+		if hooks.post.present {
+			var serr *Error
+			postOut, serr = postRunner.runInvocation(ctx, hooks.post)
+			if serr != nil {
+				writeError(w, serr)
+				return
+			}
+		}
+	}
+
 	finalIDs, err := dataSvc.RecordIdentities(ctx, rc.reqLayout.Table, []string{rowID})
 	if err != nil {
 		writeError(w, engineError("-1"))
@@ -486,7 +578,7 @@ func (h *Handler) editRecord(w http.ResponseWriter, req *request) {
 	if len(newPortalInfo) > 0 {
 		resp = append(resp, Field{"newPortalRecordInfo", newPortalInfo})
 	}
-	writeOK(w, resp, true)
+	writeOK(w, prependScriptOutcomes(preOut, presortOut, postOut, resp), true)
 }
 
 func (h *Handler) deleteRecord(w http.ResponseWriter, req *request) {
@@ -496,10 +588,7 @@ func (h *Handler) deleteRecord(w http.ResponseWriter, req *request) {
 		return
 	}
 	q := parseQuery(req.URL.RawQuery)
-	if err := checkWriteScripts(q); err != nil {
-		writeError(w, err)
-		return
-	}
+	hooks := parseScriptHooks(q)
 
 	ctx := req.Context()
 	rc, apiErr := h.newWriteRecordCtx(ctx, req, token, sess, Value{Kind: KindObject})
@@ -508,6 +597,10 @@ func (h *Handler) deleteRecord(w http.ResponseWriter, req *request) {
 		return
 	}
 	if err := rc.checkTableDelete(ctx, rc.reqLayout.Table); err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := hooks.resolveAll(ctx, rc.svc, rc.sess); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -528,11 +621,54 @@ func (h *Handler) deleteRecord(w http.ResponseWriter, req *request) {
 		return
 	}
 
+	var preOut, presortOut, postOut scriptOutcome
+	if hooks.prerequest.present {
+		preDS, ldErr := rc.loadDataset(ctx, rc.reqLayout.Table)
+		if ldErr != nil {
+			writeError(w, engineError("-1"))
+			return
+		}
+		preRunner := newScriptRunner(rc, rc.reqLayout, preDS, preDS.rows, rowIndexByID(preDS.rows, rowID), nil, nil)
+		var serr *Error
+		preOut, serr = preRunner.runInvocation(ctx, hooks.prerequest)
+		if serr != nil {
+			writeError(w, serr)
+			return
+		}
+		delete(rc.allRowsCache, strings.ToLower(rc.reqLayout.Table))
+	}
+
 	if derr := dataSvc.DeleteRow(ctx, rc.reqLayout.Table, rowID); derr != nil {
 		writeError(w, mapWriteError(derr, false))
 		return
 	}
-	writeOK(w, Object{}, true)
+
+	if hooks.presort.present || hooks.post.present {
+		delete(rc.allRowsCache, strings.ToLower(rc.reqLayout.Table))
+		postDS, ldErr := rc.loadDataset(ctx, rc.reqLayout.Table)
+		if ldErr != nil {
+			writeError(w, engineError("-1"))
+			return
+		}
+		postRunner := newScriptRunner(rc, rc.reqLayout, postDS, postDS.rows, 0, nil, nil)
+		if hooks.presort.present {
+			var serr *Error
+			presortOut, serr = postRunner.runInvocation(ctx, hooks.presort)
+			if serr != nil {
+				writeError(w, serr)
+				return
+			}
+		}
+		if hooks.post.present {
+			var serr *Error
+			postOut, serr = postRunner.runInvocation(ctx, hooks.post)
+			if serr != nil {
+				writeError(w, serr)
+				return
+			}
+		}
+	}
+	writeOK(w, prependScriptOutcomes(preOut, presortOut, postOut, Object{}), true)
 }
 
 func (h *Handler) duplicateRecord(w http.ResponseWriter, req *request) {
@@ -545,10 +681,7 @@ func (h *Handler) duplicateRecord(w http.ResponseWriter, req *request) {
 	if req.body != nil {
 		body = *req.body
 	}
-	if err := checkWriteScripts(body); err != nil {
-		writeError(w, err)
-		return
-	}
+	hooks := parseScriptHooks(body)
 
 	ctx := req.Context()
 	rc, apiErr := h.newWriteRecordCtx(ctx, req, token, sess, body)
@@ -557,6 +690,10 @@ func (h *Handler) duplicateRecord(w http.ResponseWriter, req *request) {
 		return
 	}
 	if err := rc.checkTableCreate(ctx, rc.reqLayout.Table); err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := hooks.resolveAll(ctx, rc.svc, rc.sess); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -577,22 +714,68 @@ func (h *Handler) duplicateRecord(w http.ResponseWriter, req *request) {
 		return
 	}
 
+	var preOut, presortOut, postOut scriptOutcome
+	if hooks.prerequest.present {
+		preDS, ldErr := rc.loadDataset(ctx, rc.reqLayout.Table)
+		if ldErr != nil {
+			writeError(w, engineError("-1"))
+			return
+		}
+		preRunner := newScriptRunner(rc, rc.reqLayout, preDS, preDS.rows, rowIndexByID(preDS.rows, rowID), nil, nil)
+		var serr *Error
+		preOut, serr = preRunner.runInvocation(ctx, hooks.prerequest)
+		if serr != nil {
+			writeError(w, serr)
+			return
+		}
+		delete(rc.allRowsCache, strings.ToLower(rc.reqLayout.Table))
+	}
+
 	dup, dupErr := dataSvc.DuplicateRow(ctx, rc.reqLayout.Table, rowID)
 	if dupErr != nil {
 		writeError(w, mapWriteError(dupErr, true))
 		return
 	}
 	newRowID := fmt.Sprint(dup["id"])
+
+	if hooks.presort.present || hooks.post.present {
+		delete(rc.allRowsCache, strings.ToLower(rc.reqLayout.Table))
+		postDS, ldErr := rc.loadDataset(ctx, rc.reqLayout.Table)
+		if ldErr != nil {
+			writeError(w, engineError("-1"))
+			return
+		}
+		idx := rowIndexByID(postDS.rows, newRowID)
+		postRunner := newScriptRunner(rc, rc.reqLayout, postDS, postDS.rows, idx, nil, nil)
+		if hooks.presort.present {
+			var serr *Error
+			presortOut, serr = postRunner.runInvocation(ctx, hooks.presort)
+			if serr != nil {
+				writeError(w, serr)
+				return
+			}
+		}
+		if hooks.post.present {
+			var serr *Error
+			postOut, serr = postRunner.runInvocation(ctx, hooks.post)
+			if serr != nil {
+				writeError(w, serr)
+				return
+			}
+		}
+	}
+
 	identities, idErr := dataSvc.RecordIdentities(ctx, rc.reqLayout.Table, []string{newRowID})
 	if idErr != nil {
 		writeError(w, engineError("-1"))
 		return
 	}
 	ident := identities[newRowID]
-	writeOK(w, Object{
+	resp := prependScriptOutcomes(preOut, presortOut, postOut, Object{
 		{"recordId", strconv.FormatInt(ident.RecordID, 10)},
 		{"modId", strconv.FormatInt(ident.ModID, 10)},
-	}, true)
+	})
+	writeOK(w, resp, true)
 }
 
 // ------------------------------------------------------------ shared helpers
@@ -616,15 +799,6 @@ func (h *Handler) prepareWriteSession(req *request, spec endpointSpec) (string, 
 		return "", auth.Session{}, err
 	}
 	return token, sess, nil
-}
-
-func checkWriteScripts(v Value) *Error {
-	for _, sp := range []string{"script", "script.prerequest", "script.presort"} {
-		if sv, ok := v.Get(sp); ok && strings.TrimSpace(sv.Text) != "" {
-			return engineError("3")
-		}
-	}
-	return nil
 }
 
 func writeOptionsScriptMode(body Value) (entryScript, prohibitScript bool) {

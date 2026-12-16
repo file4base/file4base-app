@@ -460,7 +460,11 @@ func (r *relatedReader) endpoint(ctx context.Context, o occurrence, field string
 		return end, wrap(err)
 	}
 	if err := checkValueKey(fields, end.table, end.field); err != nil {
-		return end, wrap(err)
+		if resolved, ok := end.reader.resolveFieldByDisplay(ctx, end.table, end.field); ok {
+			end.field = resolved
+		} else {
+			return end, wrap(err)
+		}
 	}
 	end.fields = fields
 	if err := end.reader.checkFieldRead(ctx, end.table, end.base()); err != nil {

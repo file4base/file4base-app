@@ -222,6 +222,37 @@ func (r *relatedReader) tableCalculations(ctx context.Context, tableName string)
 	return c, nil
 }
 
+func (r *relatedReader) resolveFieldByDisplay(ctx context.Context, tableName, key string) (string, bool) {
+	base, rep, hasRep := repetition.Split(key)
+	if !hasRep {
+		base = key
+	}
+	fields, err := r.tableFields(ctx, tableName)
+	if err == nil {
+		for colName := range fields {
+			if strings.EqualFold(colName, base) && !fields.isInternal(colName) {
+				if hasRep {
+					return repetition.Key(colName, rep), true
+				}
+				return colName, true
+			}
+		}
+	}
+	dialect := r.s.driver.Dialect()
+	q := `SELECT c.name FROM sys_columns c JOIN sys_tables t ON t.id = c.table_id
+		WHERE t.name = ` + dialect.Placeholder(1) + ` AND (LOWER(c.display_name) = LOWER(` + dialect.Placeholder(2) + `) OR LOWER(c.name) = LOWER(` + dialect.Placeholder(3) + `)) LIMIT 1`
+	var colName string
+	if err := r.s.driver.DB().QueryRowContext(ctx, q, tableName, base, base).Scan(&colName); err == nil && colName != "" {
+		if hasRep {
+			colName = repetition.Key(colName, rep)
+		}
+		if checkValueKey(fields, tableName, colName) == nil {
+			return colName, true
+		}
+	}
+	return "", false
+}
+
 func (r *relatedReader) tableFields(ctx context.Context, tableName string) (fieldSet, error) {
 	if f, ok := r.fields[tableName]; ok {
 		return f, nil
