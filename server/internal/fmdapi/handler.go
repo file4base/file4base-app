@@ -171,6 +171,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.record(w, req)
 	case epGlobals:
 		h.patchGlobals(w, req)
+	case epUpload, epUploadRepetition:
+		h.uploadContainer(w, req)
 	case epValidateSession:
 		if _, err := h.bearer(req, false); err != nil {
 			writeError(w, err)

@@ -557,7 +557,7 @@ func (rc *recordCtx) buildRecordObjects(
 					setFD(f.DataAPIName(), "")
 					continue
 				}
-				val := formatFieldValue(rc.httpReq, rc.handler, rc.sess.Database, srcRowID, f, 1, srcRow, rc.dateFmt, rc.roundsNumbers(), evalFn, summaryFn)
+				val := formatFieldValueWithSession(rc.httpReq, rc.handler, rc.sess.Database, srcRowID, f, 1, srcRow, rc.dateFmt, rc.roundsNumbers(), evalFn, summaryFn, rc.tokenHash)
 				setFD(f.DataAPIName(), val)
 				continue
 			}
@@ -571,7 +571,7 @@ func (rc *recordCtx) buildRecordObjects(
 					setFD(key, "")
 					continue
 				}
-				val := formatFieldValue(rc.httpReq, rc.handler, rc.sess.Database, srcRowID, f, r, srcRow, rc.dateFmt, rc.roundsNumbers(), evalFn, summaryFn)
+				val := formatFieldValueWithSession(rc.httpReq, rc.handler, rc.sess.Database, srcRowID, f, r, srcRow, rc.dateFmt, rc.roundsNumbers(), evalFn, summaryFn, rc.tokenHash)
 				setFD(key, val)
 			}
 		}
@@ -718,7 +718,7 @@ func (rc *recordCtx) buildPortalData(
 					if hidden {
 						obj = append(obj, Field{key, "<No Access>"})
 					} else {
-						val := formatFieldValue(rc.httpReq, rc.handler, rc.sess.Database, prID, f, 1, pr, rc.dateFmt, rc.roundsNumbers(), evalFn, nil)
+						val := formatFieldValueWithSession(rc.httpReq, rc.handler, rc.sess.Database, prID, f, 1, pr, rc.dateFmt, rc.roundsNumbers(), evalFn, nil, rc.tokenHash)
 						obj = append(obj, Field{key, val})
 					}
 					continue
@@ -728,7 +728,7 @@ func (rc *recordCtx) buildPortalData(
 					if hidden {
 						obj = append(obj, Field{key, "<No Access>"})
 					} else {
-						val := formatFieldValue(rc.httpReq, rc.handler, rc.sess.Database, prID, f, r, pr, rc.dateFmt, rc.roundsNumbers(), evalFn, nil)
+						val := formatFieldValueWithSession(rc.httpReq, rc.handler, rc.sess.Database, prID, f, r, pr, rc.dateFmt, rc.roundsNumbers(), evalFn, nil, rc.tokenHash)
 						obj = append(obj, Field{key, val})
 					}
 				}

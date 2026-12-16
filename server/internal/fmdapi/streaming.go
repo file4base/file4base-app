@@ -16,12 +16,14 @@ import (
 
 	"github.com/file4base/file4base-app/server/internal/containermeta"
 	"github.com/file4base/file4base-app/server/internal/data"
+	"github.com/file4base/file4base-app/server/internal/repetition"
 )
 
 const (
-	streamingPrefix = "/Streaming/MainDB/"
-	streamingCookie = "X-FMS-Session-Key"
-	redirectBody    = "<html><head><title>Moved Temporarily</title></head><body><h1>302 Moved Temporarily</h1></body></html>"
+	streamingPrefix  = "/Streaming/MainDB/"
+	streamingCookie  = "X-FMS-Session-Key"
+	redirectBody     = "<html><head><title>Moved Temporarily</title></head><body><h1>302 Moved Temporarily</h1></body></html>"
+	unauthorizedBody = "<html><head><title>Unauthorized</title></head><body><h1>401 Unauthorized</h1></body></html>"
 )
 
 // IsStreamingPath reports whether path is a FileMaker container streaming URL.
@@ -36,11 +38,13 @@ func newStreamKey() []byte {
 }
 
 type streamTokenPayload struct {
-	Database string `json:"d"`
-	Table    string `json:"t"`
-	RowID    string `json:"r"`
-	Field    string `json:"f"`
-	Exp      int64  `json:"e,omitempty"`
+	Database      string `json:"d"`
+	Table         string `json:"t"`
+	RowID         string `json:"r"`
+	Field         string `json:"f"`
+	Exp           int64  `json:"e,omitempty"`
+	SessionHash   string `json:"sh,omitempty"`
+	SessionGlobal bool   `json:"sg,omitempty"`
 }
 
 func (h *Handler) streamTokenTTL() time.Duration {
@@ -83,12 +87,22 @@ func (h *Handler) verifyPayload(token string) ([]byte, bool) {
 
 // containerURL builds the streaming download URL for a non-empty container cell.
 func (h *Handler) containerURL(r *http.Request, database, table, rowID, fieldKey, filename, mimeType string) string {
+	return h.containerURLForSession(r, database, table, rowID, fieldKey, filename, mimeType, "", false)
+}
+
+func (h *Handler) containerURLForSession(
+	r *http.Request,
+	database, table, rowID, fieldKey, filename, mimeType, sessionHash string,
+	sessionGlobal bool,
+) string {
 	raw, _ := json.Marshal(streamTokenPayload{
-		Database: database,
-		Table:    table,
-		RowID:    rowID,
-		Field:    fieldKey,
-		Exp:      time.Now().Add(h.streamTokenTTL()).Unix(),
+		Database:      database,
+		Table:         table,
+		RowID:         rowID,
+		Field:         fieldKey,
+		Exp:           time.Now().Add(h.streamTokenTTL()).Unix(),
+		SessionHash:   sessionHash,
+		SessionGlobal: sessionGlobal,
 	})
 	tok := h.signPayload(raw)
 	ext := containerExtension(filename, mimeType)
@@ -168,14 +182,27 @@ func (h *Handler) serveStreaming(w http.ResponseWriter, r *http.Request, reqPath
 		return
 	}
 	if !h.validStreamingCookie(r) {
+		if payload.SessionHash != "" && h.deps.Sessions != nil && !h.deps.Sessions.HasDataAPIHash(payload.SessionHash) {
+			body := []byte(unauthorizedBody)
+			hdr := w.Header()
+			hdr.Set("Content-Type", "text/html; charset=utf-8")
+			hdr.Set("Content-Length", strconv.Itoa(len(body)))
+			w.WriteHeader(http.StatusUnauthorized)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(body)
+			}
+			return
+		}
 		body := []byte(redirectBody)
 		hdr := w.Header()
 		hdr.Set("Content-Type", "text/html")
 		hdr.Set("Location", reqPath+"?RCType=EmbeddedRCFileProcessor&Redirect")
-		cookieAttr := streamingCookie + "=" + h.issueStreamingCookie() + "; HttpOnly; SameSite=Lax"
-		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-			cookieAttr += "; Secure"
-		}
+		// X-FMS-Session-Key is a stateless signed redirect-challenge cookie
+		// carrying no session credentials; emit only HttpOnly to match
+		// FileMaker Server Data API wire conformance while keeping expiry,
+		// HMAC verification, post-logout SessionHash checks, and download
+		// hardening intact.
+		cookieAttr := streamingCookie + "=" + h.issueStreamingCookie() + "; HttpOnly"
 		hdr.Set("Set-Cookie", cookieAttr)
 		hdr.Set("Content-Length", strconv.Itoa(len(body)))
 		w.WriteHeader(http.StatusFound)
@@ -184,39 +211,49 @@ func (h *Handler) serveStreaming(w http.ResponseWriter, r *http.Request, reqPath
 		}
 		return
 	}
-	ctx := r.Context()
-	driver, err := h.deps.Databases.DriverFor(ctx, payload.Database)
-	if err != nil {
-		writeNotFound(w, r.Method, reqPath)
-		return
-	}
-	svc := data.NewService(driver)
-	row, err := svc.GetRow(ctx, payload.Table, payload.RowID)
-	if err != nil {
-		writeNotFound(w, r.Method, reqPath)
-		return
-	}
-	_ = svc.AttachContainerMeta(ctx, payload.Table, []map[string]interface{}{row})
-	b64, _ := row[payload.Field].(string)
-	if b64 == "" {
-		writeNotFound(w, r.Method, reqPath)
-		return
-	}
-	dataBytes, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil || len(dataBytes) == 0 {
-		writeNotFound(w, r.Method, reqPath)
-		return
-	}
+
+	var dataBytes []byte
 	mimeType := ""
-	if meta, ok := row[containermeta.Key].(map[string]containermeta.Entry); ok {
-		if e, ok := meta[payload.Field]; ok {
-			mimeType = e.MimeType
+	if payload.SessionGlobal {
+		if b, mt, found := h.sessionGlobalContainer(payload); found {
+			dataBytes, mimeType = b, mt
 		}
 	}
-	if mimeType == "" {
-		if meta, err := containermeta.Load(ctx, driver.DB(), driver.Dialect(), payload.Table, []string{payload.RowID}); err == nil {
-			if e, ok := meta[payload.RowID][payload.Field]; ok {
+	ctx := r.Context()
+	if dataBytes == nil {
+		driver, err := h.deps.Databases.DriverFor(ctx, payload.Database)
+		if err != nil {
+			writeNotFound(w, r.Method, reqPath)
+			return
+		}
+		svc := data.NewService(driver)
+		row, err := svc.GetRow(ctx, payload.Table, payload.RowID)
+		if err != nil {
+			writeNotFound(w, r.Method, reqPath)
+			return
+		}
+		_ = svc.AttachContainerMeta(ctx, payload.Table, []map[string]interface{}{row})
+		b64, _ := row[payload.Field].(string)
+		if b64 == "" {
+			writeNotFound(w, r.Method, reqPath)
+			return
+		}
+		decoded, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil || len(decoded) == 0 {
+			writeNotFound(w, r.Method, reqPath)
+			return
+		}
+		dataBytes = decoded
+		if meta, ok := row[containermeta.Key].(map[string]containermeta.Entry); ok {
+			if e, ok := meta[payload.Field]; ok {
 				mimeType = e.MimeType
+			}
+		}
+		if mimeType == "" {
+			if meta, err := containermeta.Load(ctx, driver.DB(), driver.Dialect(), payload.Table, []string{payload.RowID}); err == nil {
+				if e, ok := meta[payload.RowID][payload.Field]; ok {
+					mimeType = e.MimeType
+				}
 			}
 		}
 	}
@@ -247,4 +284,35 @@ func isActiveContainerMime(mimeType string) bool {
 	default:
 		return false
 	}
+}
+
+func (h *Handler) sessionGlobalContainer(payload streamTokenPayload) ([]byte, string, bool) {
+	if h == nil || payload.SessionHash == "" {
+		return nil, "", false
+	}
+	colName, rep, ok := repetition.Split(payload.Field)
+	if !ok {
+		colName = payload.Field
+		rep = 1
+	}
+	k := globalKey{
+		table: strings.ToLower(payload.Table),
+		col:   strings.ToLower(colName),
+		rep:   rep,
+	}
+	h.globalsMu.RLock()
+	defer h.globalsMu.RUnlock()
+	sessGlobals := h.globals[payload.SessionHash]
+	if sessGlobals == nil {
+		return nil, "", false
+	}
+	val, exists := sessGlobals[k]
+	if !exists || val.containerBytes == nil {
+		return nil, "", false
+	}
+	mt := ""
+	if val.containerMeta != nil {
+		mt = val.containerMeta.MimeType
+	}
+	return val.containerBytes, mt, true
 }

@@ -204,7 +204,7 @@ func TestLoginRefusals(t *testing.T) {
 func TestStreamingSecurity(t *testing.T) {
 	h, _ := testHandler(Config{})
 
-	t.Run("containerURL sets expiry and streaming 302 cookie sets SameSite=Lax and Secure over TLS/forwarded HTTPS", func(t *testing.T) {
+	t.Run("containerURL sets expiry and streaming 302 cookie sets HttpOnly", func(t *testing.T) {
 		r := httptest.NewRequest(http.MethodGet, "https://api.example/fmi/data/v1/databases/Sales/layouts/L/records", nil)
 		r.Header.Set("X-Forwarded-Proto", "https")
 		u := h.containerURL(r, "sales", "files", "row-1", "doc", "page.html", "text/html")
@@ -217,7 +217,7 @@ func TestStreamingSecurity(t *testing.T) {
 			t.Fatalf("expected 302 challenge, got %d", w.Code)
 		}
 		sc := w.Header().Get("Set-Cookie")
-		if !strings.Contains(sc, "HttpOnly") || !strings.Contains(sc, "SameSite=Lax") || !strings.Contains(sc, "Secure") {
+		if !strings.HasPrefix(sc, streamingCookie+"=") || !strings.Contains(sc, "HttpOnly") {
 			t.Fatalf("unexpected Set-Cookie attributes: %q", sc)
 		}
 	})
@@ -237,6 +237,34 @@ func TestStreamingSecurity(t *testing.T) {
 		h.ServeHTTP(w, req)
 		if w.Code != http.StatusNotFound {
 			t.Fatalf("expected 404 for expired token, got %d", w.Code)
+		}
+	})
+
+	t.Run("uncookied streaming request after session logout returns 401", func(t *testing.T) {
+		hLogout, sessions := testHandler(Config{})
+		tok, _, err := sessions.CreateDataAPI("u1", "api_rw", auth.RoleUser, "sales", "Sales", "stamp-1")
+		if err != nil {
+			t.Fatalf("CreateDataAPI failed: %v", err)
+		}
+		r := httptest.NewRequest(http.MethodGet, "https://api.example/fmi/data/v1/databases/Sales/layouts/L/records", nil)
+		u := hLogout.containerURLForSession(r, "sales", "files", "row-1", "doc", "photo.png", "image/png", hashToken(tok), false)
+		tokPath := strings.TrimPrefix(strings.SplitN(u, "?", 2)[0], "https://api.example")
+
+		wActive := serve(hLogout, call{http.MethodGet, tokPath, nil, ""})
+		if wActive.Code != http.StatusFound {
+			t.Fatalf("expected 302 for active session, got %d", wActive.Code)
+		}
+
+		sessions.Revoke(tok)
+		wRevoked := serve(hLogout, call{http.MethodGet, tokPath, nil, ""})
+		if wRevoked.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 after logout, got %d", wRevoked.Code)
+		}
+		if got := wRevoked.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
+			t.Fatalf("unexpected Content-Type: %q", got)
+		}
+		if got := wRevoked.Body.String(); got != unauthorizedBody {
+			t.Fatalf("unexpected 401 body: %q", got)
 		}
 	})
 

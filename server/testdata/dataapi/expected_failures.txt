@@ -9,9 +9,6 @@
 # and the layout and script menus and layout descriptions including valueLists
 # and <No Access> field entries (P3 + P4); every other endpoint answers code 3.
 
-containers/upload_download@v1 upload-png status
-containers/upload_download@v2 upload-png status
-containers/upload_download@vLatest upload-png status
 find/operators_number_date@v1 number-equal status
 find/operators_number_date@v2 number-equal status
 find/operators_number_date@vLatest number-equal status

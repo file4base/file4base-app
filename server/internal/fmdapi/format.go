@@ -41,6 +41,23 @@ func formatFieldValue(
 	evalFn func(schema.LayoutField, int, map[string]interface{}) (any, bool),
 	summaryFn func(schema.LayoutField) (any, bool),
 ) any {
+	return formatFieldValueWithSession(req, h, database, rowID, f, rep, row, dateFmt, roundsNumbers, evalFn, summaryFn, "")
+}
+
+func formatFieldValueWithSession(
+	req *http.Request,
+	h *Handler,
+	database string,
+	rowID string,
+	f schema.LayoutField,
+	rep int,
+	row map[string]interface{},
+	dateFmt int,
+	roundsNumbers bool,
+	evalFn func(schema.LayoutField, int, map[string]interface{}) (any, bool),
+	summaryFn func(schema.LayoutField) (any, bool),
+	sessionHash string,
+) any {
 	kind, result := f.Column.FieldKind()
 	repKey := repetition.Key(f.Column.Name, rep)
 	rawVal := row[repKey]
@@ -90,7 +107,7 @@ func formatFieldValue(
 				filename, mimeType = e.Filename, e.MimeType
 			}
 		}
-		return h.containerURL(req, database, f.TableName, rowID, repKey, filename, mimeType)
+		return h.containerURLForSession(req, database, f.TableName, rowID, repKey, filename, mimeType, sessionHash, f.Column.Options().Global)
 	}
 
 	// A calculation whose column holds a rounding of its number (SQLite's

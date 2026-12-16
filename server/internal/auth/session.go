@@ -582,6 +582,26 @@ func (s *Store) DataAPI(token string, renew bool) (Session, bool) {
 	return *sess, true
 }
 
+// HasDataAPIHash reports whether tokenHash names an active, non-expired Data
+// API session. Used by streaming cookie challenges so unauthenticated
+// requests to container URLs minted by a logged-out session are rejected (401).
+func (s *Store) HasDataAPIHash(tokenHash string) bool {
+	if tokenHash == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[tokenHash]
+	if !ok || sess.Kind != KindDataAPI {
+		return false
+	}
+	if !s.now().Before(sess.ExpiresAt) {
+		s.deleteLocked(tokenHash)
+		return false
+	}
+	return true
+}
+
 // Restamp records a new account stamp for one session, used when a user
 // changes their own password and keeps the session they changed it from.
 func (s *Store) Restamp(token, stamp string) {
