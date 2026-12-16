@@ -334,6 +334,13 @@ func (h *Handler) editRecord(w http.ResponseWriter, req *request) {
 		return
 	}
 
+	releaseLock, ok := h.tryLockRecord(rc.sess.Database, rc.reqLayout.Table, rowID)
+	if !ok {
+		writeError(w, engineError("301"))
+		return
+	}
+	defer releaseLock()
+
 	hasExpectModID := false
 	var expectModID int64
 	if mv, ok := body.Get("modId"); ok {
@@ -621,6 +628,13 @@ func (h *Handler) deleteRecord(w http.ResponseWriter, req *request) {
 		return
 	}
 
+	releaseLock, ok := h.tryLockRecord(rc.sess.Database, rc.reqLayout.Table, rowID)
+	if !ok {
+		writeError(w, engineError("301"))
+		return
+	}
+	defer releaseLock()
+
 	var preOut, presortOut, postOut scriptOutcome
 	if hooks.prerequest.present {
 		preDS, ldErr := rc.loadDataset(ctx, rc.reqLayout.Table)
@@ -713,6 +727,13 @@ func (h *Handler) duplicateRecord(w http.ResponseWriter, req *request) {
 		writeError(w, engineError("-1"))
 		return
 	}
+
+	releaseLock, ok := h.tryLockRecord(rc.sess.Database, rc.reqLayout.Table, rowID)
+	if !ok {
+		writeError(w, engineError("301"))
+		return
+	}
+	defer releaseLock()
 
 	var preOut, presortOut, postOut scriptOutcome
 	if hooks.prerequest.present {

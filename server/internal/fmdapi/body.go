@@ -15,6 +15,9 @@ import (
 // DefaultMaxBodyBytes bounds a JSON request body, decompressed.
 const DefaultMaxBodyBytes = 10 << 20
 
+// DefaultMaxUploadBytes bounds a multipart container upload body.
+const DefaultMaxUploadBytes = 512 << 20
+
 // errBodyTooLarge carries the message body-parser gives an oversized body.
 var errBodyTooLarge = errors.New("request entity too large")
 

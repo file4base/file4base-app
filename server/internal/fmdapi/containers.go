@@ -26,55 +26,9 @@ func (h *Handler) uploadContainer(w http.ResponseWriter, req *request) {
 		return
 	}
 
-	req.Body = http.MaxBytesReader(w, req.Body, h.cfg.MaxBodyBytes)
+	req.Body = http.MaxBytesReader(w, req.Body, h.cfg.MaxUploadBytes)
 	mr, err := req.MultipartReader()
 	if err != nil {
-		writeError(w, frontError(http.StatusBadRequest, "10", "Request validation failed: Parameter (upload) is required"))
-		return
-	}
-
-	var (
-		hasFile  bool
-		filename string
-		mimeType string
-		fileData []byte
-	)
-	for {
-		part, perr := mr.NextPart()
-		if errors.Is(perr, io.EOF) {
-			break
-		}
-		if perr != nil {
-			writeError(w, frontError(http.StatusBadRequest, "10", "Request validation failed: Parameter (upload) is required"))
-			return
-		}
-		if part.FileName() == "" {
-			_, _ = io.Copy(io.Discard, part)
-			_ = part.Close()
-			continue
-		}
-		if part.FormName() != "upload" {
-			_ = part.Close()
-			writeError(w, frontError(http.StatusOK, "1630", "Unexpected field"))
-			return
-		}
-		if !hasFile {
-			b, rerr := io.ReadAll(part)
-			_ = part.Close()
-			if rerr != nil {
-				writeError(w, engineError("-1"))
-				return
-			}
-			hasFile = true
-			filename = filepath.Base(strings.TrimSpace(part.FileName()))
-			mimeType = strings.TrimSpace(part.Header.Get("Content-Type"))
-			fileData = b
-		} else {
-			_, _ = io.Copy(io.Discard, part)
-			_ = part.Close()
-		}
-	}
-	if !hasFile {
 		writeError(w, frontError(http.StatusBadRequest, "10", "Request validation failed: Parameter (upload) is required"))
 		return
 	}
@@ -211,6 +165,61 @@ func (h *Handler) uploadContainer(w http.ResponseWriter, req *request) {
 		modIDFilter = &parsedMod
 	}
 
+	if !opts.Global {
+		releaseLock, ok := h.tryLockRecord(sess.Database, layout.Table, rowID)
+		if !ok {
+			writeError(w, engineError("301"))
+			return
+		}
+		defer releaseLock()
+	}
+
+	var (
+		hasFile  bool
+		filename string
+		mimeType string
+		fileData []byte
+	)
+	for {
+		part, perr := mr.NextPart()
+		if errors.Is(perr, io.EOF) {
+			break
+		}
+		if perr != nil {
+			writeError(w, frontError(http.StatusBadRequest, "10", "Request validation failed: Parameter (upload) is required"))
+			return
+		}
+		if part.FileName() == "" {
+			_, _ = io.Copy(io.Discard, part)
+			_ = part.Close()
+			continue
+		}
+		if part.FormName() != "upload" {
+			_ = part.Close()
+			writeError(w, frontError(http.StatusOK, "1630", "Unexpected field"))
+			return
+		}
+		if !hasFile {
+			b, rerr := io.ReadAll(part)
+			_ = part.Close()
+			if rerr != nil {
+				writeError(w, engineError("-1"))
+				return
+			}
+			hasFile = true
+			filename = filepath.Base(strings.TrimSpace(part.FileName()))
+			mimeType = strings.TrimSpace(part.Header.Get("Content-Type"))
+			fileData = b
+		} else {
+			_, _ = io.Copy(io.Discard, part)
+			_ = part.Close()
+		}
+	}
+	if !hasFile {
+		writeError(w, frontError(http.StatusBadRequest, "10", "Request validation failed: Parameter (upload) is required"))
+		return
+	}
+
 	if mimeType == "" || strings.EqualFold(mimeType, "application/octet-stream") {
 		if ext := filepath.Ext(filename); ext != "" {
 			if guessed := mime.TypeByExtension(ext); guessed != "" {
@@ -258,8 +267,14 @@ func (h *Handler) uploadContainer(w http.ResponseWriter, req *request) {
 	}
 
 	repKey := repetition.Key(col.Name, rep)
+	var storedVal interface{}
+	if rep == 1 {
+		storedVal = fileData
+	} else {
+		storedVal = base64.StdEncoding.EncodeToString(fileData)
+	}
 	updates := map[string]interface{}{
-		repKey: base64.StdEncoding.EncodeToString(fileData),
+		repKey: storedVal,
 	}
 	var upErr error
 	if modIDFilter != nil {

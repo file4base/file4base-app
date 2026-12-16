@@ -9,6 +9,6 @@
 # and the layout and script menus and layout descriptions including valueLists
 # and <No Access> field entries (P3 + P4); every other endpoint answers code 3.
 
-locking/record_lock@v1 edit-while-uploading background.status
-locking/record_lock@v2 edit-while-uploading background.status
-locking/record_lock@vLatest edit-while-uploading background.status
+locking/record_lock@v1 edit-while-uploading background.body
+locking/record_lock@v2 edit-while-uploading background.body
+locking/record_lock@vLatest edit-while-uploading background.body

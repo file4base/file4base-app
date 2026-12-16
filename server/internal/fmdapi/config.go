@@ -22,6 +22,8 @@ type Config struct {
 	ProductBuildDate string
 	// MaxBodyBytes bounds a JSON request body; 0 selects DefaultMaxBodyBytes.
 	MaxBodyBytes int64
+	// MaxUploadBytes bounds a multipart container upload; 0 selects DefaultMaxUploadBytes.
+	MaxUploadBytes int64
 	// Now returns the current time for Find `//` today expressions; defaults
 	// to time.Now when nil.
 	Now func() time.Time

@@ -49,6 +49,8 @@ type Handler struct {
 	globals   map[string]map[globalKey]sessionGlobalValue
 	varsMu    sync.RWMutex
 	vars      map[string]map[string]string
+	locksMu   sync.Mutex
+	locks     map[recordLockKey]struct{}
 }
 
 // New returns the Data API handler for cfg.
@@ -59,6 +61,9 @@ func New(cfg Config, deps Deps) *Handler {
 	if cfg.MaxBodyBytes <= 0 {
 		cfg.MaxBodyBytes = DefaultMaxBodyBytes
 	}
+	if cfg.MaxUploadBytes <= 0 {
+		cfg.MaxUploadBytes = DefaultMaxUploadBytes
+	}
 	if deps.ClientIP == nil {
 		deps.ClientIP = remoteHost
 	}
@@ -68,6 +73,7 @@ func New(cfg Config, deps Deps) *Handler {
 		streamKey: newStreamKey(),
 		globals:   make(map[string]map[globalKey]sessionGlobalValue),
 		vars:      make(map[string]map[string]string),
+		locks:     make(map[recordLockKey]struct{}),
 	}
 }
 
