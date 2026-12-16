@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/file4base/file4base-app/server/internal/auth"
 	"github.com/file4base/file4base-app/server/internal/dbal"
@@ -65,6 +66,13 @@ func New(cfg Config, deps Deps) *Handler {
 		streamKey: newStreamKey(),
 		globals:   make(map[string]map[globalKey]sessionGlobalValue),
 	}
+}
+
+func (h *Handler) now() time.Time {
+	if h != nil && h.cfg.Now != nil {
+		return h.cfg.Now()
+	}
+	return time.Now()
 }
 
 // request is a call that passed the front end's routing checks.
@@ -173,6 +181,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.patchGlobals(w, req)
 	case epUpload, epUploadRepetition:
 		h.uploadContainer(w, req)
+	case epFind:
+		h.findRecords(w, req)
 	case epValidateSession:
 		if _, err := h.bearer(req, false); err != nil {
 			writeError(w, err)

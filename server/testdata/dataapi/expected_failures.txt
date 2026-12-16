@@ -9,18 +9,6 @@
 # and the layout and script menus and layout descriptions including valueLists
 # and <No Access> field entries (P3 + P4); every other endpoint answers code 3.
 
-find/operators_number_date@v1 number-equal status
-find/operators_number_date@v2 number-equal status
-find/operators_number_date@vLatest number-equal status
-find/operators_text@v1 word-start status
-find/operators_text@v2 word-start status
-find/operators_text@vLatest word-start status
-find/params@v1 sort-in-body status
-find/params@v2 sort-in-body status
-find/params@vLatest sort-in-body status
-find/requests@v1 two-finds-or status
-find/requests@v2 two-finds-or status
-find/requests@vLatest two-finds-or status
 find/scripts@v1 script-after-find status
 find/scripts@v2 script-after-find status
 find/scripts@vLatest script-after-find status
@@ -33,9 +21,6 @@ privileges/access@vLatest ro-create body
 records/get_by_id@v1 record-with-script status
 records/get_by_id@v2 record-with-script status
 records/get_by_id@vLatest record-with-script status
-routing/envelope_and_routes@v1 find-limit-as-string status
-routing/envelope_and_routes@v2 find-limit-as-string status
-routing/envelope_and_routes@vLatest find-limit-as-string status
 scripts/execute@v1 success status
 scripts/execute@v2 success status
 scripts/execute@vLatest success status

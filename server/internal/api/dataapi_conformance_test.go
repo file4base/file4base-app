@@ -86,14 +86,17 @@ var dataAPIRecordedHeaders = map[string]bool{
 }
 
 type daFixture struct {
-	Fixture  string   `json:"fixture"`
-	Scenario string   `json:"scenario"`
-	Group    string   `json:"group"`
-	Version  string   `json:"version"`
-	Fresh    bool     `json:"fresh"`
-	Title    string   `json:"title"`
-	Rows     []string `json:"rows"`
-	Steps    []daStep `json:"steps"`
+	Fixture  string `json:"fixture"`
+	Scenario string `json:"scenario"`
+	Group    string `json:"group"`
+	Version  string `json:"version"`
+	Fresh    bool   `json:"fresh"`
+	Title    string `json:"title"`
+	Recorded struct {
+		Date string `json:"date"`
+	} `json:"recorded"`
+	Rows  []string `json:"rows"`
+	Steps []daStep `json:"steps"`
 }
 
 type daStep struct {
@@ -457,12 +460,25 @@ func TestDataAPIConformance(t *testing.T) {
 	store, err := control.NewStore(":memory:")
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, store.Close()) })
+	var findClockMu sync.Mutex
+	var findDate time.Time
 	h := newAPIHarness(t, api.Options{
 		AllowPublicDatabaseCreation: true,
 		ControlStore:                store,
-		DataAPI: &fmdapi.Config{Databases: []fmdapi.DatabaseAlias{
-			{Name: dataAPIDatabase, Database: dataAPIDatabase},
-		}},
+		DataAPI: &fmdapi.Config{
+			Databases: []fmdapi.DatabaseAlias{
+				{Name: dataAPIDatabase, Database: dataAPIDatabase},
+			},
+			Now: func() time.Time {
+				findClockMu.Lock()
+				d := findDate
+				findClockMu.Unlock()
+				if !d.IsZero() {
+					return d
+				}
+				return time.Now()
+			},
+		},
 	})
 	// Idle steps move the session clock instead of waiting.
 	clock := &daClock{}
@@ -511,6 +527,16 @@ func TestDataAPIConformance(t *testing.T) {
 				}
 				shared = !f.Fresh
 			}
+			var recDate time.Time
+			if f.Recorded.Date != "" {
+				if parsed, perr := time.Parse("2006-01-02", f.Recorded.Date); perr == nil {
+					recDate = time.Date(parsed.Year(), parsed.Month(), parsed.Day(), 12, 0, 0, 0, time.UTC)
+				}
+			}
+			findClockMu.Lock()
+			findDate = recDate
+			findClockMu.Unlock()
+
 			diffs, sent := replayDataAPIFixture(h, clock, f)
 			requests += sent
 			problems, asListed := judgeDataAPIFixture(f, expected.lookup(f.Fixture, engine), engine, diffs)

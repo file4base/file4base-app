@@ -3,6 +3,7 @@ package fmdapi
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // DefaultProductName is the name productInfo gives File4Base by.
@@ -21,6 +22,9 @@ type Config struct {
 	ProductBuildDate string
 	// MaxBodyBytes bounds a JSON request body; 0 selects DefaultMaxBodyBytes.
 	MaxBodyBytes int64
+	// Now returns the current time for Find `//` today expressions; defaults
+	// to time.Now when nil.
+	Now func() time.Time
 }
 
 // DatabaseAlias exposes a File4Base database to the Data API under the

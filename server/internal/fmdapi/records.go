@@ -403,6 +403,24 @@ func (rc *recordCtx) loadDataset(ctx context.Context, table string) (*tableDatas
 }
 
 func (rc *recordCtx) selectPortals(layout *schema.ResolvedLayout) ([]portalSelection, *Error) {
+	var wanted []string
+	var hasFilter bool
+	if pv, ok := rc.query.Get("portal"); ok {
+		if err := json.Unmarshal([]byte(pv.Text), &wanted); err != nil || wanted == nil {
+			return nil, engineError("11")
+		}
+		hasFilter = true
+	}
+	return rc.selectPortalsFrom(layout, wanted, hasFilter, rc.query, "_offset.", "_limit.", "limit.")
+}
+
+func (rc *recordCtx) selectPortalsFrom(
+	layout *schema.ResolvedLayout,
+	wanted []string,
+	hasFilter bool,
+	params Value,
+	offsetPrefix, limitPrefix, altLimitPrefix string,
+) ([]portalSelection, *Error) {
 	unique := make([]schema.LayoutPortal, 0, len(layout.Portals))
 	seen := map[string]bool{}
 	for _, p := range layout.Portals {
@@ -415,11 +433,7 @@ func (rc *recordCtx) selectPortals(layout *schema.ResolvedLayout) ([]portalSelec
 	}
 
 	var chosen []schema.LayoutPortal
-	if pv, ok := rc.query.Get("portal"); ok {
-		var wanted []string
-		if err := json.Unmarshal([]byte(pv.Text), &wanted); err != nil || wanted == nil {
-			return nil, engineError("11")
-		}
+	if hasFilter {
 		wantSet := map[string]bool{}
 		for _, w := range wanted {
 			if !seen[w] {
@@ -440,21 +454,23 @@ func (rc *recordCtx) selectPortals(layout *schema.ResolvedLayout) ([]portalSelec
 	for _, p := range chosen {
 		name := p.DataAPIName()
 		off := int64(max(p.InitialRow, 1))
-		if ov, ok := rc.query.Get("_offset." + name); ok {
-			off, _ = positiveInteger("_offset."+name, ov)
+		if ov, ok := params.Get(offsetPrefix + name); ok {
+			off, _ = positiveInteger(offsetPrefix+name, ov)
 		} else if p.Name == "" {
-			if ov, ok := rc.query.Get("_offset." + p.Occurrence); ok {
-				off, _ = positiveInteger("_offset."+p.Occurrence, ov)
+			if ov, ok := params.Get(offsetPrefix + p.Occurrence); ok {
+				off, _ = positiveInteger(offsetPrefix+p.Occurrence, ov)
 			}
 		}
 		lim := int64(50)
 		if p.RowCount > 0 {
 			lim = int64(p.RowCount)
 		}
-		if lv, ok := rc.query.Get("_limit." + name); ok {
-			lim, _ = positiveInteger("_limit."+name, lv)
-		} else if lv, ok := rc.query.Get("limit." + name); ok {
-			lim, _ = positiveInteger("limit."+name, lv)
+		if lv, ok := params.Get(limitPrefix + name); ok {
+			lim, _ = positiveInteger(limitPrefix+name, lv)
+		} else if altLimitPrefix != "" {
+			if lv, ok := params.Get(altLimitPrefix + name); ok {
+				lim, _ = positiveInteger(altLimitPrefix+name, lv)
+			}
 		}
 		out = append(out, portalSelection{portal: p, offset: off, limit: lim})
 	}
@@ -1146,6 +1162,13 @@ func (rc *recordCtx) parseSortQuery(ctx context.Context) ([]sortLevelSpec, *Erro
 	}
 	val, msg := parseJSON(decodeUTF8Text([]byte(sv.Text)))
 	if len(msg) > 0 || val.Kind != KindArray {
+		return nil, engineError("1708")
+	}
+	return rc.parseSortArray(ctx, val)
+}
+
+func (rc *recordCtx) parseSortArray(ctx context.Context, val Value) ([]sortLevelSpec, *Error) {
+	if val.Kind != KindArray {
 		return nil, engineError("1708")
 	}
 	var levels []sortLevelSpec
