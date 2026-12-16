@@ -74,14 +74,26 @@ type Material struct {
 	BundlePath string
 }
 
-// Store is the directory holding the authority and the leaf it signed.
+// Store is the directory holding the public certificates and leaf key, plus
+// an optional isolated directory for the CA private key.
 type Store struct {
-	dir string
+	dir      string
+	caKeyDir string
 }
 
 // New returns the store rooted at dir. The directory is created on first use.
 func New(dir string) *Store {
 	return &Store{dir: strings.TrimSpace(dir)}
+}
+
+// NewWithCAKeyDir returns a store keeping public certificates and the leaf
+// certificate/key in dir while storing the CA private key in caKeyDir.
+// When caKeyDir is empty, everything is kept in dir.
+func NewWithCAKeyDir(dir, caKeyDir string) *Store {
+	return &Store{
+		dir:      strings.TrimSpace(dir),
+		caKeyDir: strings.TrimSpace(caKeyDir),
+	}
 }
 
 // DefaultDir is where the API keeps TLS material: FILE4BASE_TLS_DIR when set,
@@ -93,8 +105,27 @@ func DefaultDir() string {
 	return filepath.Join("data", "tls")
 }
 
-// Dir reports the directory the material is kept in.
+// DefaultCAKeyDir is the optional isolated directory for ca.key:
+// FILE4BASE_TLS_CA_KEY_DIR when set, or empty to use DefaultDir.
+func DefaultCAKeyDir() string {
+	return strings.TrimSpace(os.Getenv("FILE4BASE_TLS_CA_KEY_DIR"))
+}
+
+// DefaultStore returns the default TLS store configured from environment.
+func DefaultStore() *Store {
+	return NewWithCAKeyDir(DefaultDir(), DefaultCAKeyDir())
+}
+
+// Dir reports the directory the public/leaf material is kept in.
 func (s *Store) Dir() string { return s.dir }
+
+// CAKeyDir reports the directory the authority private key is kept in.
+func (s *Store) CAKeyDir() string {
+	if s.caKeyDir != "" {
+		return s.caKeyDir
+	}
+	return s.dir
+}
 
 // CACertPath is the authority's public certificate (the file an administrator
 // installs in the operating system trust store).
@@ -110,7 +141,7 @@ func (s *Store) KeyPath() string { return filepath.Join(s.dir, leafKeyFile) }
 // proxy that wants the whole chain in one file.
 func (s *Store) BundlePath() string { return filepath.Join(s.dir, bundleFile) }
 
-func (s *Store) caKeyPath() string { return filepath.Join(s.dir, caKeyFile) }
+func (s *Store) caKeyPath() string { return filepath.Join(s.CAKeyDir(), caKeyFile) }
 
 // DefaultSubject covers the names the stack answers on: the configured domain,
 // loopback, and the container names and network aliases of the compose stack.
@@ -287,6 +318,11 @@ func (s *Store) ensureCA() (*x509.Certificate, *ecdsa.PrivateKey, error) {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return nil, nil, fmt.Errorf("localca: create %s: %w", s.dir, err)
 	}
+	if s.caKeyDir != "" {
+		if err := os.MkdirAll(s.caKeyDir, 0o700); err != nil {
+			return nil, nil, fmt.Errorf("localca: create CA key dir %s: %w", s.caKeyDir, err)
+		}
+	}
 
 	cert, key, err := s.loadCA()
 	if err == nil {
@@ -303,7 +339,17 @@ func (s *Store) loadCA() (*x509.Certificate, *ecdsa.PrivateKey, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	keyPEM, err := os.ReadFile(s.caKeyPath())
+	keyPath := s.caKeyPath()
+	keyPEM, err := os.ReadFile(keyPath)
+	migratedFromLegacy := false
+	legacyKeyPath := filepath.Join(s.dir, caKeyFile)
+	if errors.Is(err, os.ErrNotExist) && s.caKeyDir != "" && filepath.Clean(s.CAKeyDir()) != filepath.Clean(s.dir) {
+		if legacyPEM, legacyErr := os.ReadFile(legacyKeyPath); legacyErr == nil {
+			keyPEM = legacyPEM
+			err = nil
+			migratedFromLegacy = true
+		}
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -314,6 +360,12 @@ func (s *Store) loadCA() (*x509.Certificate, *ecdsa.PrivateKey, error) {
 	key, err := parseKeyPEM(keyPEM)
 	if err != nil {
 		return nil, nil, fmt.Errorf("localca: read CA key: %w", err)
+	}
+	if migratedFromLegacy {
+		if err := writeFile(keyPath, keyPEM, 0o600); err != nil {
+			return nil, nil, fmt.Errorf("localca: migrate CA key to %s: %w", keyPath, err)
+		}
+		_ = os.Remove(legacyKeyPath)
 	}
 	return cert, key, nil
 }

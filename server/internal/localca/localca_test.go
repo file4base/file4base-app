@@ -177,4 +177,58 @@ func TestDefaultDir_FollowsTheEnvironment(t *testing.T) {
 	assert.Equal(t, "/app/data/tls", localca.DefaultDir())
 	t.Setenv("FILE4BASE_TLS_DIR", "")
 	assert.Equal(t, filepath.Join("data", "tls"), localca.DefaultDir())
+
+	t.Setenv("FILE4BASE_TLS_CA_KEY_DIR", "/app/data/ca")
+	assert.Equal(t, "/app/data/ca", localca.DefaultCAKeyDir())
+}
+
+func TestEnsure_IsolatesCAKeyWhenCAKeyDirSet(t *testing.T) {
+	tlsDir := filepath.Join(t.TempDir(), "tls")
+	caKeyDir := filepath.Join(t.TempDir(), "ca")
+	store := localca.NewWithCAKeyDir(tlsDir, caKeyDir)
+
+	mat, err := store.Ensure(localca.DefaultSubject("", nil, nil))
+	require.NoError(t, err)
+
+	_, err = os.Stat(filepath.Join(tlsDir, "ca.key"))
+	assert.ErrorIs(t, err, os.ErrNotExist, "ca.key must not be stored in the shared TLS directory")
+
+	caKeyInfo, err := os.Stat(filepath.Join(caKeyDir, "ca.key"))
+	require.NoError(t, err)
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, os.FileMode(0o600), caKeyInfo.Mode().Perm())
+	}
+
+	ca := parse(t, mat.CACertPEM)
+	leaf := parse(t, mat.CertPEM)
+	require.NoError(t, leaf.CheckSignatureFrom(ca))
+}
+
+func TestEnsure_MigratesLegacyCAKeyOutOfSharedDir(t *testing.T) {
+	tlsDir := filepath.Join(t.TempDir(), "tls")
+	caKeyDir := filepath.Join(t.TempDir(), "ca")
+
+	legacyStore := localca.New(tlsDir)
+	first, err := legacyStore.Ensure(localca.DefaultSubject("", nil, nil))
+	require.NoError(t, err)
+	_, err = os.Stat(filepath.Join(tlsDir, "ca.key"))
+	require.NoError(t, err)
+
+	isolatedStore := localca.NewWithCAKeyDir(tlsDir, caKeyDir)
+	second, err := isolatedStore.Ensure(localca.DefaultSubject("", nil, nil))
+	require.NoError(t, err)
+	assert.Equal(t, first.CACertPEM, second.CACertPEM, "existing CA identity must be preserved across migration")
+
+	_, err = os.Stat(filepath.Join(tlsDir, "ca.key"))
+	assert.ErrorIs(t, err, os.ErrNotExist, "legacy ca.key must be removed from shared TLS directory")
+
+	migratedInfo, err := os.Stat(filepath.Join(caKeyDir, "ca.key"))
+	require.NoError(t, err)
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, os.FileMode(0o600), migratedInfo.Mode().Perm())
+	}
+
+	rotated, err := isolatedStore.IssueLeaf(localca.DefaultSubject("lan.example", nil, nil))
+	require.NoError(t, err)
+	require.NoError(t, parse(t, rotated.CertPEM).CheckSignatureFrom(parse(t, first.CACertPEM)))
 }

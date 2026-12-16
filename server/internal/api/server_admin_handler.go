@@ -333,7 +333,7 @@ func NewServerAdminHandler(dbMgr *dbal.MultiDatabaseManager, sessions *auth.Stor
 		mailSender:     &mail.Sender{},
 		startTime:      now,
 		backupsDir:     backupsDir,
-		tlsStore:       localca.New(localca.DefaultDir()),
+		tlsStore:       localca.DefaultStore(),
 		restartedAt:    make(map[string]time.Time),
 		currentVersion: curVer,
 		latestVersion:  curVer,
@@ -363,8 +363,12 @@ func (h *ServerAdminHandler) ConfigureTLS(dir string) {
 	if dir = strings.TrimSpace(dir); dir == "" {
 		return
 	}
+	store := localca.New(dir)
+	if dir == localca.DefaultDir() {
+		store = localca.NewWithCAKeyDir(dir, localca.DefaultCAKeyDir())
+	}
 	h.mu.Lock()
-	h.tlsStore = localca.New(dir)
+	h.tlsStore = store
 	h.mu.Unlock()
 	h.initDefaultTLS()
 }

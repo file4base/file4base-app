@@ -60,14 +60,23 @@ services:
       # Send Mail). A profile only names a FILE4BASE_SMTP_* variable; add one
       # line per account.
       FILE4BASE_SMTP_PASSWORD: "${FILE4BASE_SMTP_PASSWORD:-}"
-      # The File4Base Local CA and the certificate it signs live here (shared
-      # read-only with the Web Client's Nginx). The authority is created once
-      # and reused: install it from Server Tools > TLS and the browser stops
-      # warning. FILE4BASE_TLS_DOMAIN and FILE4BASE_TLS_SANS add the host name
-      # and the LAN addresses the certificate must cover.
+      # The File4Base Local CA certificate, leaf cert, and leaf key live in the
+      # shared TLS volume (mounted read-only by Nginx), while ca.key stays on the
+      # private API data volume so only the API can sign new leaf certificates.
       FILE4BASE_TLS_DIR: "/app/data/tls"
+      FILE4BASE_TLS_CA_KEY_DIR: "/app/data/ca"
       FILE4BASE_TLS_DOMAIN: "${FILE4BASE_TLS_DOMAIN:-localhost}"
       FILE4BASE_TLS_SANS: "${FILE4BASE_TLS_SANS:-}"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
     volumes:
       - api_data:/app/data
       - tls_data:/app/data/tls
@@ -104,6 +113,22 @@ services:
       # listener only when this material is present, so the first start of an
       # empty stack still serves HTTP.
       - tls_data:/etc/file4base/tls:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - NET_BIND_SERVICE
+      - SETGID
+      - SETUID
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
     depends_on:
       api:
         condition: service_healthy
@@ -113,8 +138,8 @@ services:
 volumes:
   api_data:
     name: file4base-api-data
-  # Certificate material shared by the API (read-write) and the Web Client's
-  # Nginx (read-only): the File4Base Local CA and the leaf it signed.
+  # Public/leaf certificate material shared by the API (read-write) and the
+  # Web Client's Nginx (read-only); ca.key stays isolated on api_data.
   tls_data:
     name: file4base-tls
 

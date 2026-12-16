@@ -491,9 +491,9 @@ func main() {
 	// API domain routes: public sign-in/database selector, and the protected
 	// routes that run against the database of the caller's session.
 	// The local certificate authority and the leaf it signs are persisted
-	// here, shared by the HTTPS listener below, by Server Tools > TLS and by
-	// the Web Client's Nginx (which mounts the same volume read-only).
-	tlsStore := localca.New(localca.DefaultDir())
+	// here; FILE4BASE_TLS_CA_KEY_DIR isolates ca.key from the shared TLS volume
+	// mounted read-only by Nginx.
+	tlsStore := localca.DefaultStore()
 
 	// Server schedules (#188, #204): backups and maintenance, run by one
 	// goroutine of the process holding the scheduler lease in the control

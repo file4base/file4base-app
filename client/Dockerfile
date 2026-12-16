@@ -42,4 +42,7 @@ COPY --from=builder /app/build/web /usr/share/nginx/html
 # Expose ports: HTTP, and HTTPS when a certificate is available
 EXPOSE 80 443
 
+HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
+  CMD wget -qO- http://127.0.0.1/ >/dev/null || exit 1
+
 CMD ["nginx", "-g", "daemon off;"]

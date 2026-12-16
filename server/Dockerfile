@@ -31,14 +31,20 @@ LABEL org.opencontainers.image.documentation="Third-party license notices: /usr/
 WORKDIR /app
 # The engine's dump tool for engine-backup: pg_dumpall for the PostgreSQL 16
 # server the compose stack runs.
-RUN apk --no-cache add ca-certificates tzdata curl postgresql16-client && mkdir -p /app/data
+RUN apk --no-cache add ca-certificates tzdata curl postgresql16-client su-exec \
+ && addgroup -g 10001 -S file4base \
+ && adduser -u 10001 -S -G file4base -H -D file4base \
+ && mkdir -p /app/data /app/data/ca /app/data/tls \
+ && chown -R file4base:file4base /app/data
 
 COPY --from=builder /app/server /app/server
 COPY --from=builder /app/THIRD_PARTY_NOTICES /usr/share/doc/file4base/THIRD_PARTY_NOTICES
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod 755 /usr/local/bin/docker-entrypoint.sh
 
 EXPOSE 8080
 
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
   CMD curl -f http://localhost:8080/healthz/liveness || exit 1
 
-ENTRYPOINT ["/app/server"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh", "/app/server"]
