@@ -905,6 +905,28 @@ func lockClause(dialect dbal.Dialect) string {
 	return dbal.RowLockClause(dialect.Engine())
 }
 
+// ReserveFailedCreate consumes one record ID and any auto-enter serial values
+// for a create request that failed before database insertion, matching FileMaker.
+func (s *Service) ReserveFailedCreate(ctx context.Context, tableName string) error {
+	_, _ = ReserveRecordIDs(ctx, s.driver, tableName, 1)
+	fields, err := s.tableFields(ctx, tableName)
+	if err != nil {
+		return err
+	}
+	ae, err := s.loadAutoEnter(ctx, tableName, fields)
+	if err != nil {
+		return err
+	}
+	for _, f := range ae.fields {
+		if f.opts.SerialEnabled {
+			if _, err := s.takeSerial(ctx, nil, f.id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // takeSerial takes the next serial value of a field and writes the one that
 // follows, under a lock of the field's catalog row, so two writers never get
 // the same value. Without a transaction to take it in, it is taken in one of

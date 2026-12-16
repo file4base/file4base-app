@@ -223,6 +223,29 @@ func (h *Handler) patchGlobals(w http.ResponseWriter, req *request) {
 	writeOK(w, emptyObject, true)
 }
 
+func (h *Handler) setSessionGlobalValue(tokenHash, table string, col schema.ColumnMetadata, rep int, val Value) *Error {
+	entry, vErr := parseGlobalPatchValue(col, val)
+	if vErr != nil {
+		return vErr
+	}
+	h.globalsMu.Lock()
+	if h.globals == nil {
+		h.globals = make(map[string]map[globalKey]sessionGlobalValue)
+	}
+	sessGlobals := h.globals[tokenHash]
+	if sessGlobals == nil {
+		sessGlobals = make(map[globalKey]sessionGlobalValue)
+		h.globals[tokenHash] = sessGlobals
+	}
+	sessGlobals[globalKey{
+		table: strings.ToLower(table),
+		col:   strings.ToLower(col.Name),
+		rep:   rep,
+	}] = entry
+	h.globalsMu.Unlock()
+	return nil
+}
+
 func parseGlobalFieldRep(expr string) (string, int, bool) {
 	trimmed := strings.TrimSpace(expr)
 	if !strings.HasSuffix(trimmed, ")") {

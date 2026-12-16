@@ -54,10 +54,10 @@ const (
 var endpointSpecs = map[endpoint]endpointSpec{
 	epLogin:            {consumes: consumesJSON},
 	epRecords:          {params: checkRangeQuery},
-	epCreate:           {consumes: consumesJSON},
+	epCreate:           {consumes: consumesJSON, body: checkCreateBody},
 	epRecord:           {params: checkRecordQuery},
-	epEdit:             {consumes: consumesJSON},
-	epDuplicate:        {consumes: consumesJSON},
+	epEdit:             {consumes: consumesJSON, body: checkEditBody},
+	epDuplicate:        {consumes: consumesJSON, body: checkDuplicateBody},
 	epUpload:           {consumes: consumesMultipart},
 	epUploadRepetition: {consumes: consumesMultipart},
 	epFind:             {consumes: consumesJSON, body: checkFindBody},

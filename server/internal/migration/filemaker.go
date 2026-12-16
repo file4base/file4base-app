@@ -1480,7 +1480,13 @@ func convertFieldValidation(tableSQL, rawFieldName, colName string, vn *xmlNode)
 			})
 	}
 
-	if nestedFlag(vn, "ValueList", "valuelist") {
+	if vlRef := findFirstChild(vn, "ValueListReference", "valueListReference"); vlRef != nil {
+		if vlName := strings.TrimSpace(firstAttr(vlRef, "name", "Name")); vlName != "" {
+			rules.ValueListEnabled = true
+			rules.ValueListName = vlName
+			kept = append(kept, "member of value list "+vlName)
+		}
+	} else if nestedFlag(vn, "ValueList", "valuelist") {
 		items = append(items,
 			ReportItem{
 				Category:   CategoryUnsupported,

@@ -175,8 +175,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.metadata(w, req)
 	case epRecords:
 		h.records(w, req)
+	case epCreate:
+		h.createRecord(w, req)
 	case epRecord:
 		h.record(w, req)
+	case epEdit:
+		h.editRecord(w, req)
+	case epDelete:
+		h.deleteRecord(w, req)
+	case epDuplicate:
+		h.duplicateRecord(w, req)
 	case epGlobals:
 		h.patchGlobals(w, req)
 	case epUpload, epUploadRepetition:

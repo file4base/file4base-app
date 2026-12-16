@@ -17,10 +17,47 @@ type propType uint8
 
 const (
 	propString      propType = iota + 1
+	propObject               // object
 	propObjectArray          // array of objects
 	propStringArray          // array of strings
 	propIntOrString          // oneOf integer, string
 )
+
+var scriptProps = map[string]propType{
+	"script":                  propString,
+	"script.param":            propString,
+	"script.prerequest":       propString,
+	"script.prerequest.param": propString,
+	"script.presort":          propString,
+	"script.presort.param":    propString,
+}
+
+var createProps = map[string]propType{
+	"fieldData":               propObject,
+	"portalData":              propObject,
+	"options":                 propObject,
+	"dateformats":             propIntOrString,
+	"script":                  propString,
+	"script.param":            propString,
+	"script.prerequest":       propString,
+	"script.prerequest.param": propString,
+	"script.presort":          propString,
+	"script.presort.param":    propString,
+}
+
+var editProps = map[string]propType{
+	"fieldData":               propObject,
+	"portalData":              propObject,
+	"modId":                   propString,
+	"options":                 propObject,
+	"dateformats":             propIntOrString,
+	"script":                  propString,
+	"script.param":            propString,
+	"script.prerequest":       propString,
+	"script.prerequest.param": propString,
+	"script.presort":          propString,
+	"script.presort.param":    propString,
+}
 
 // findProps are the properties of a _find body.
 var findProps = map[string]propType{
@@ -85,6 +122,108 @@ func checkFindBody(body *Value) *Error {
 	return checkPagingAndFormats(b, findPortalPaging)
 }
 
+func checkCreateBody(body *Value) *Error {
+	b := Value{Kind: KindObject}
+	if body != nil {
+		b = *body
+	}
+	if err := checkSchema(b, createProps, "fieldData"); err != nil {
+		return err
+	}
+	if err := unknownParameters(b.Keys(), func(k string) bool {
+		_, ok := createProps[k]
+		return ok
+	}); err != nil {
+		return err
+	}
+	return checkWriteOptionsAndFormats(b)
+}
+
+func checkEditBody(body *Value) *Error {
+	b := Value{Kind: KindObject}
+	if body != nil {
+		b = *body
+	}
+	if b.Kind != KindObject {
+		return parameterError("Expected type object but found type " + b.SchemaType())
+	}
+	_, hasFD := b.Get("fieldData")
+	_, hasPD := b.Get("portalData")
+	if !hasFD && !hasPD {
+		return frontError(http.StatusBadRequest, "10", "Neither 'fieldData' nor 'portalData' was specified in the request.")
+	}
+	for _, m := range b.Members {
+		if err := checkProp(m.Key, editProps[m.Key], m.Value); err != nil {
+			return err
+		}
+	}
+	if err := unknownParameters(b.Keys(), func(k string) bool {
+		_, ok := editProps[k]
+		return ok
+	}); err != nil {
+		return err
+	}
+	if mv, ok := b.Get("modId"); ok {
+		if !isNonNegativeIntString(mv.Text) {
+			return parameterError("modId must be an integer with value greater than or equal to 0")
+		}
+	}
+	return checkWriteOptionsAndFormats(b)
+}
+
+func checkDuplicateBody(body *Value) *Error {
+	b := Value{Kind: KindObject}
+	if body != nil {
+		b = *body
+	}
+	if b.Kind != KindObject {
+		return parameterError("Expected type object but found type " + b.SchemaType())
+	}
+	for _, m := range b.Members {
+		if err := checkProp(m.Key, scriptProps[m.Key], m.Value); err != nil {
+			return err
+		}
+	}
+	return unknownParameters(b.Keys(), func(k string) bool {
+		_, ok := scriptProps[k]
+		return ok
+	})
+}
+
+func isNonNegativeIntString(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func checkWriteOptionsAndFormats(b Value) *Error {
+	if ov, ok := b.Get("options"); ok {
+		for _, m := range ov.Members {
+			if m.Key != "entrymode" && m.Key != "prohibitmode" {
+				return parameterError("Unknown option: " + m.Key)
+			}
+			if m.Value.Kind != KindString {
+				return schemaTypeError(m.Key, "string", m.Value)
+			}
+			if m.Value.Text != "user" && m.Value.Text != "script" {
+				return parameterError("'options': No enum match for: " + m.Value.Text)
+			}
+		}
+	}
+	if v, ok := b.Get("dateformats"); ok {
+		if _, err := dateFormats(v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // checkSchema types an object body against props, as the request
 // validator does: the root, the required property, then each property in
 // the body's order.
@@ -108,6 +247,10 @@ func checkProp(name string, t propType, v Value) *Error {
 	case propString:
 		if v.Kind != KindString {
 			return schemaTypeError(name, "string", v)
+		}
+	case propObject:
+		if v.Kind != KindObject {
+			return schemaTypeError(name, "object", v)
 		}
 	case propObjectArray, propStringArray:
 		if v.Kind != KindArray {

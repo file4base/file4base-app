@@ -253,6 +253,23 @@ func (s *Service) tableFields(ctx context.Context, tableName string) (fieldSet, 
 	return fields, nil
 }
 
+// CheckFieldEntered runs entered-value validation rules (strict type, range,
+// max_length, unique, existing_value, value_list) for a single field in order.
+func (s *Service) CheckFieldEntered(ctx context.Context, tableName, recordID string, values map[string]interface{}, field string) error {
+	checker, err := s.checker(ctx, tableName)
+	if err != nil {
+		return err
+	}
+	f, ok := checker.Fields[field]
+	if !ok || f.Rules == nil || !f.Rules.AppliesTo(true) {
+		return nil
+	}
+	if f.Rules.AllowOverride && checker.Override {
+		return nil
+	}
+	return checker.CheckFieldEntered(ctx, recordID, f, values)
+}
+
 // checker returns the validation rules of a table's fields.
 func (s *Service) checker(ctx context.Context, tableName string) (*validation.Checker, error) {
 	fields, err := validation.LoadFields(ctx, s.driver.DB(), s.driver.Dialect(), tableName)
@@ -260,7 +277,61 @@ func (s *Service) checker(ctx context.Context, tableName string) (*validation.Ch
 		return nil, err
 	}
 	return &validation.Checker{Dialect: s.driver.Dialect(), DB: s.driver.DB(), Table: tableName, Fields: fields,
-		Calculate: s.validationCalculator(tableName), Override: validationOverride(ctx)}, nil
+		Calculate: s.validationCalculator(tableName), ValueListValues: s.validationValueListResolver(),
+		Override: validationOverride(ctx)}, nil
+}
+
+func (s *Service) validationValueListResolver() validation.ValueListResolver {
+	return func(ctx context.Context, listName string) ([]string, bool, error) {
+		dialect := s.driver.Dialect()
+		db := s.driver.DB()
+		q := fmt.Sprintf(
+			`SELECT kind, custom_values, source_table_id, source_column_id FROM sys_value_lists WHERE LOWER(name) = LOWER(%s) LIMIT 1`,
+			dialect.Placeholder(1),
+		)
+		var kind string
+		var customValues sql.NullString
+		var srcTableID, srcColID sql.NullString
+		err := db.QueryRowContext(ctx, q, strings.TrimSpace(listName)).Scan(&kind, &customValues, &srcTableID, &srcColID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, nil
+		}
+		if err != nil {
+			return nil, false, nil
+		}
+		if kind == "" || strings.EqualFold(kind, "custom") {
+			raw := strings.ReplaceAll(strings.ReplaceAll(customValues.String, "\r\n", "\n"), "\r", "\n")
+			var out []string
+			for _, line := range strings.Split(raw, "\n") {
+				if line != "" {
+					out = append(out, line)
+				}
+			}
+			return out, true, nil
+		}
+		if !srcTableID.Valid || !srcColID.Valid {
+			return nil, false, nil
+		}
+		var tblName, colName string
+		metaQ := fmt.Sprintf(
+			`SELECT t.name, c.name FROM sys_tables t JOIN sys_columns c ON c.table_id = t.id WHERE t.id = %s AND c.id = %s LIMIT 1`,
+			dialect.Placeholder(1), dialect.Placeholder(2),
+		)
+		if err := db.QueryRowContext(ctx, metaQ, srcTableID.String, srcColID.String).Scan(&tblName, &colName); err != nil {
+			return nil, false, nil
+		}
+		distinct, _, err := s.DistinctValues(ctx, tblName, DistinctQuery{Field: colName})
+		if err != nil {
+			return nil, false, err
+		}
+		out := make([]string, 0, len(distinct))
+		for _, row := range distinct {
+			if v := row["value"]; v != "" {
+				out = append(out, v)
+			}
+		}
+		return out, true, nil
+	}
 }
 
 // decodeContainerValues turns the base64 text of CONTAINER fields into the

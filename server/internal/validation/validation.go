@@ -86,6 +86,8 @@ type Rules struct {
 	MaxLength            *int   `json:"max_length"`
 	CustomMessageEnabled bool   `json:"custom_message_enabled"`
 	CustomMessage        string `json:"custom_message"`
+	ValueListEnabled     bool   `json:"value_list_enabled,omitempty"`
+	ValueListName        string `json:"value_list_name,omitempty"`
 	CalculationEnabled   bool   `json:"calculation_enabled,omitempty"`
 	Calculation          string `json:"calculation,omitempty"`
 	// CalculationContext is the table occurrence the formula reads related
@@ -152,6 +154,9 @@ type Querier interface {
 // to true.
 type Calculator func(ctx context.Context, recordID string, values map[string]interface{}, field Field) (bool, error)
 
+// ValueListResolver resolves the valid values of a named value list.
+type ValueListResolver func(ctx context.Context, listName string) ([]string, bool, error)
+
 // Checker validates records of one table.
 type Checker struct {
 	Dialect dbal.Dialect
@@ -161,6 +166,8 @@ type Checker struct {
 	// Calculate evaluates the validations by calculation; without it they
 	// are not checked.
 	Calculate Calculator
+	// ValueListValues resolves value lists for "member of value list" validation.
+	ValueListValues ValueListResolver
 	// Override is a data entry write the person chose to save although it
 	// breaks rules: the rules of the fields that allow it are skipped.
 	Override bool
@@ -185,7 +192,13 @@ func (c *Checker) HasRules() bool {
 // record, using values (the record's values after the write). recordID is
 // excluded from the unique and existing-value lookups.
 func (c *Checker) Check(ctx context.Context, recordID string, values map[string]interface{}, fields map[string]bool, dataEntry bool) error {
-	for name, f := range c.Fields {
+	names := make([]string, 0, len(c.Fields))
+	for name := range c.Fields {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		f := c.Fields[name]
 		if f.Rules == nil || !f.Rules.AppliesTo(dataEntry) {
 			continue
 		}
@@ -219,6 +232,12 @@ func (c *Checker) fail(f Field, rule, message string) error {
 		message = f.Rules.CustomMessage
 	}
 	return &Error{Table: c.Table, Field: f.Name, Rule: rule, Message: message}
+}
+
+// CheckFieldEntered runs a field's entry-time validation rules (strict type,
+// max length, range, unique/existing value, and value list membership).
+func (c *Checker) CheckFieldEntered(ctx context.Context, recordID string, f Field, values map[string]interface{}) error {
+	return c.checkEntered(ctx, recordID, f, values)
 }
 
 func (c *Checker) checkField(ctx context.Context, recordID string, f Field, values map[string]interface{}, created bool) error {
@@ -272,7 +291,28 @@ func (c *Checker) checkEntered(ctx context.Context, recordID string, f Field, va
 			return c.fail(f, "existing_value", fmt.Sprintf("%s must be a value another record already has", f.Name))
 		}
 	}
+	if r.ValueListEnabled && strings.TrimSpace(r.ValueListName) != "" && c.ValueListValues != nil {
+		allowed, found, err := c.ValueListValues(ctx, r.ValueListName)
+		if err != nil {
+			return err
+		}
+		if found && !inValueList(text, allowed) {
+			return c.fail(f, "value_list", fmt.Sprintf("%s must be a member of value list %s", f.Name, r.ValueListName))
+		}
+	}
 	return nil
+}
+
+func inValueList(text string, allowed []string) bool {
+	if len(allowed) == 0 {
+		return false
+	}
+	for _, entry := range allowed {
+		if strings.EqualFold(strings.TrimSpace(entry), strings.TrimSpace(text)) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkCommitted applies the options FileMaker checks when the record is

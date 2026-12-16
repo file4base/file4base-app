@@ -707,5 +707,5 @@ func bindTableValidation(table *schema.BundleTable, b formulaBinding) []ReportIt
 
 // hasOtherRules reports whether rules enforce anything besides a formula.
 func hasOtherRules(r *validation.Rules) bool {
-	return r.NotEmpty || r.Unique || r.ExistingValue || r.StrictTypeEnabled || r.RangeEnabled || r.MaxLengthEnabled
+	return r.NotEmpty || r.Unique || r.ExistingValue || r.StrictTypeEnabled || r.RangeEnabled || r.MaxLengthEnabled || r.ValueListEnabled
 }
