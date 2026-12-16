@@ -64,6 +64,37 @@ func (m *AuthMiddleware) currentStamp(ctx context.Context, sess *auth.Session, d
 	return now.Stamp, nil
 }
 
+// ValidateToken verifies that token names an active session whose account
+// stamp and legacy-cutover state still match the backing store, revoking the
+// token when the account was disabled, deleted, demoted, or re-passworded.
+func (m *AuthMiddleware) ValidateToken(ctx context.Context, token string) (auth.Session, bool) {
+	sess, ok := m.sessions.Get(token)
+	if !ok {
+		return auth.Session{}, false
+	}
+	driver, err := m.dbMgr.DriverFor(ctx, sess.Database)
+	if err != nil {
+		return auth.Session{}, false
+	}
+	stamp, err := m.currentStamp(ctx, &sess, driver)
+	if err != nil && !errors.Is(err, schema.ErrAccountNotFound) && !errors.Is(err, control.ErrServerAccountNotFound) {
+		return auth.Session{}, false
+	}
+	if err != nil || stamp != sess.Stamp {
+		m.sessions.Revoke(token)
+		return auth.Session{}, false
+	}
+	retired, err := legacySessionRetired(ctx, m.cutover, sess)
+	if err != nil {
+		return auth.Session{}, false
+	}
+	if retired {
+		m.sessions.Revoke(token)
+		return auth.Session{}, false
+	}
+	return sess, true
+}
+
 // capAdminDatabase keeps a data grant from becoming server administration.
 // The owners of the server administration database are server
 // administrators, and full access there includes making owners (an account,

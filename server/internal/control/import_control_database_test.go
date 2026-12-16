@@ -79,6 +79,32 @@ func TestImportControlDatabase_ReplacesTheFileOnce(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestImportControlDatabase_SkipsMissingOptionalMidTableWithSavepoint(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	newer, admin := controlDatabase023(t, ctx, filepath.Join(dir, "newer_missing_mid.db"))
+
+	// Drop an optional mid-list table so copyControlTable must roll back its
+	// probe savepoint and continue importing later tables (e.g. server_schedules).
+	_, err := newer.db.ExecContext(ctx, `DROP TABLE mail_server_profile_grants`)
+	require.NoError(t, err)
+
+	file, err := NewStore(filepath.Join(dir, "control.db"))
+	require.NoError(t, err)
+	defer file.Close()
+
+	done, err := file.ImportControlDatabase(ctx, newer.db, controlSource, false)
+	require.NoError(t, err)
+	assert.Equal(t, ControlImported, done)
+
+	got, err := file.GetServerAccountByName(ctx, "c.dupont")
+	require.NoError(t, err)
+	assert.Equal(t, admin.ID, got.ID)
+	var schedCount int
+	require.NoError(t, file.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM server_schedules WHERE id = 'sch-1'`).Scan(&schedCount))
+	assert.Equal(t, 1, schedCount)
+}
+
 // A control file the database was not copied into, such as a new volume,
 // does not copy that snapshot of 0.23.0 again unless told to, and the file
 // it was copied into then is no longer the one.

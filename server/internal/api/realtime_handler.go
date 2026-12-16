@@ -22,12 +22,21 @@ import (
 // sends its bearer token as the first message, and then receives an event
 // whenever the records or schema of its database change in another session.
 type RealtimeHandler struct {
-	hub      *realtime.Hub
-	sessions *auth.Store
+	hub             *realtime.Hub
+	sessions        *auth.Store
+	validateSession func(ctx context.Context, token string) (auth.Session, bool)
+	pingInterval    time.Duration
 }
 
 func NewRealtimeHandler(hub *realtime.Hub, sessions *auth.Store) *RealtimeHandler {
-	return &RealtimeHandler{hub: hub, sessions: sessions}
+	return &RealtimeHandler{hub: hub, sessions: sessions, pingInterval: 30 * time.Second}
+}
+
+func (h *RealtimeHandler) checkSession(ctx context.Context, token string) (auth.Session, bool) {
+	if h.validateSession != nil {
+		return h.validateSession(ctx, token)
+	}
+	return h.sessions.Get(token)
 }
 
 // originID is a stable, non-reversible id for a session's token. The same
@@ -70,7 +79,10 @@ func (h *RealtimeHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 	cancel()
 
-	sess, ok := h.sessions.Get(strings.TrimSpace(creds.Token))
+	token := strings.TrimSpace(creds.Token)
+	valCtx, valCancel := context.WithTimeout(r.Context(), 10*time.Second)
+	sess, ok := h.checkSession(valCtx, token)
+	valCancel()
 	if !ok {
 		_ = c.Close(websocket.StatusPolicyViolation, "invalid or expired token")
 		return
@@ -80,7 +92,7 @@ func (h *RealtimeHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 	defer sub.Close()
 
 	ctx := r.Context()
-	if err := wsjson.Write(ctx, c, realtimeWelcome{Type: "welcome", Origin: originID(creds.Token), Database: sess.Database}); err != nil {
+	if err := wsjson.Write(ctx, c, realtimeWelcome{Type: "welcome", Origin: originID(token), Database: sess.Database}); err != nil {
 		return
 	}
 
@@ -98,7 +110,11 @@ func (h *RealtimeHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 
 	// Keepalive: a ping well within nginx's proxy read timeout keeps an idle
 	// connection from being closed by a proxy in front of the server.
-	ping := time.NewTicker(30 * time.Second)
+	interval := h.pingInterval
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	ping := time.NewTicker(interval)
 	defer ping.Stop()
 
 	for {
@@ -108,6 +124,13 @@ func (h *RealtimeHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		case <-readErr:
 			return
 		case <-ping.C:
+			checkCtx, cc := context.WithTimeout(ctx, 10*time.Second)
+			_, valid := h.checkSession(checkCtx, token)
+			cc()
+			if !valid {
+				_ = c.Close(websocket.StatusPolicyViolation, "session expired or revoked")
+				return
+			}
 			pingCtx, pc := context.WithTimeout(ctx, 10*time.Second)
 			err := c.Ping(pingCtx)
 			pc()

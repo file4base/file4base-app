@@ -100,12 +100,8 @@ func NewStore(dbPath string) (*Store, error) {
 	// Transactions take the write lock when they begin, so that two
 	// processes sharing the store wait for each other (busy_timeout) rather
 	// than fail when one turns its read into a write (SQLITE_BUSY).
-	dsn := cleanPath
-	if strings.Contains(dsn, "?") {
-		dsn += "&_txlock=immediate"
-	} else {
-		dsn += "?_txlock=immediate"
-	}
+	// PRAGMAs live in the DSN so any reopened connection keeps them (#300).
+	dsn := appendControlDSNParams(cleanPath)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed opening sqlite control store: %w", err)
@@ -114,11 +110,38 @@ func NewStore(dbPath string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 
 	s := &Store{db: db}
+	if file != "" && !isReadOnlyControlDSN(cleanPath) {
+		if _, err := db.ExecContext(context.Background(), `PRAGMA journal_mode = WAL;`); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("failed enabling WAL on control store: %w", err)
+		}
+	}
 	if err := s.initSchema(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+func appendControlDSNParams(dsn string) string {
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	params := []string{"_txlock=immediate", "_pragma=foreign_keys(1)", "_pragma=synchronous(FULL)"}
+	if !strings.Contains(strings.ToLower(dsn), "busy_timeout") {
+		params = append(params, "_pragma=busy_timeout(5000)")
+	}
+	return dsn + sep + strings.Join(params, "&")
+}
+
+func isReadOnlyControlDSN(dsn string) bool {
+	_, query, ok := strings.Cut(dsn, "?")
+	if !ok {
+		return false
+	}
+	values, err := url.ParseQuery(query)
+	return err == nil && strings.EqualFold(values.Get("mode"), "ro")
 }
 
 func (s *Store) initSchema(ctx context.Context) error {
@@ -236,8 +259,14 @@ func (s *Store) UpsertProject(ctx context.Context, p ProjectRecord) error {
 		engine = "postgres"
 	}
 
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	// Preserve existing options if caller passed nil maps on a partial update
-	existing, err := s.GetProject(ctx, dbName)
+	existing, err := getProjectWith(ctx, tx, dbName)
 	if err == nil && existing != nil {
 		if p.FileOptions == nil {
 			p.FileOptions = existing.FileOptions
@@ -261,7 +290,7 @@ func (s *Store) UpsertProject(ctx context.Context, p ProjectRecord) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	lockedInt := boolToInt(p.DesignLocked)
 
-	_, err = s.db.ExecContext(ctx, `
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO projects (database_name, project_name, engine, design_locked, file_options_json, page_setup_json, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(database_name) DO UPDATE SET
@@ -272,7 +301,10 @@ func (s *Store) UpsertProject(ctx context.Context, p ProjectRecord) error {
 			page_setup_json = excluded.page_setup_json,
 			updated_at = excluded.updated_at
 	`, dbName, projName, engine, lockedInt, string(fileOptsBytes), string(pageSetupBytes), now)
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // GetProject fetches a single project record by its physical database name.
@@ -280,10 +312,18 @@ func (s *Store) GetProject(ctx context.Context, databaseName string) (*ProjectRe
 	if s == nil || s.db == nil {
 		return nil, ErrProjectNotFound
 	}
+	return getProjectWith(ctx, s.db, databaseName)
+}
+
+type projectQueryRower interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func getProjectWith(ctx context.Context, q projectQueryRower, databaseName string) (*ProjectRecord, error) {
 	var rec ProjectRecord
 	var lockedInt int
 	var fileOptsRaw, pageSetupRaw, updatedRaw string
-	err := s.db.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 		SELECT database_name, project_name, engine, design_locked, file_options_json, page_setup_json, updated_at
 		FROM projects
 		WHERE database_name = ?

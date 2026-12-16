@@ -12,7 +12,8 @@ import (
 )
 
 // RequestTimeout bounds the context of every request to def, except the
-// request paths listed in long, which get their own limit. A FileMaker
+// request paths listed in long, which get their own limit (a non-positive
+// limit exempts the route from any request timeout, e.g. WebSockets). A FileMaker
 // migration uploads and converts a native database copy of several hundred
 // megabytes and then imports its records, which takes far longer than an
 // ordinary request (#126); every other route keeps the short default.
@@ -23,6 +24,10 @@ func RequestTimeout(def time.Duration, long map[string]time.Duration) func(http.
 		fallback := middleware.Timeout(def)(next)
 		special := make(map[string]http.Handler, len(long))
 		for path, limit := range long {
+			if limit <= 0 {
+				special[path] = next
+				continue
+			}
 			special[path] = middleware.Timeout(limit)(next)
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

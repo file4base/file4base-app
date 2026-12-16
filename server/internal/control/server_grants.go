@@ -560,9 +560,15 @@ func (s *Store) ServerAccountSession(ctx context.Context, accountID, database st
 	if accountID == "" {
 		return SessionAccess{}, ErrServerAccountNotFound
 	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return SessionAccess{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var active int
 	var revision int64
-	err := s.db.QueryRowContext(ctx,
+	err = tx.QueryRowContext(ctx,
 		`SELECT is_active, revision FROM server_accounts WHERE id = ?`, accountID).Scan(&active, &revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SessionAccess{}, ErrServerAccountNotFound
@@ -573,7 +579,7 @@ func (s *Store) ServerAccountSession(ctx context.Context, accountID, database st
 	if active == 0 {
 		return SessionAccess{}, ErrServerAccountNotFound
 	}
-	named, all, err := accountGrantsFor(ctx, s.db, accountID, database)
+	named, all, err := accountGrantsFor(ctx, tx, accountID, database)
 	if err != nil {
 		return SessionAccess{}, err
 	}
@@ -582,7 +588,7 @@ func (s *Store) ServerAccountSession(ctx context.Context, accountID, database st
 		return SessionAccess{}, ErrServerAccountNotFound
 	}
 	var admin int
-	if err := s.db.QueryRowContext(ctx,
+	if err := tx.QueryRowContext(ctx,
 		`SELECT COUNT(1) FROM server_account_roles WHERE account_id = ? AND role = ?`,
 		accountID, RoleAdministerServer).Scan(&admin); err != nil {
 		return SessionAccess{}, err

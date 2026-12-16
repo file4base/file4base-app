@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 	"github.com/file4base/file4base-app/server/internal/api"
 	"github.com/file4base/file4base-app/server/internal/auth"
 	"github.com/file4base/file4base-app/server/internal/clientip"
+	"github.com/file4base/file4base-app/server/internal/control"
 	"github.com/file4base/file4base-app/server/internal/data"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/dbal/postgres"
@@ -279,6 +281,7 @@ func main() {
 	}
 
 	// There is no built-in DSN: it would carry a known password (#202).
+	dbal.AllowUnsafeSQLiteStorage = envBool("SQLITE_ALLOW_UNSAFE_STORAGE", false)
 	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	if engineType == dbal.EngineSQLite {
 		// DATABASE_URL is the data directory, one file per solution database.
@@ -287,7 +290,6 @@ func main() {
 		}
 		dbal.SetSQLiteBusyTimeout(envDuration("SQLITE_BUSY_TIMEOUT", dbal.DefaultSQLiteBusyTimeout))
 		dbal.SetSQLiteWriterWait(envDuration("SQLITE_WRITER_WAIT", dbal.DefaultSQLiteWriterWait))
-		dbal.AllowUnsafeSQLiteStorage = envBool("SQLITE_ALLOW_UNSAFE_STORAGE", false)
 		dir, err := dbal.SQLiteDataDir(dsn)
 		if err != nil {
 			log.Fatalf("Invalid DATABASE_URL: %v", err)
@@ -335,6 +337,19 @@ func main() {
 	controlDBPath := strings.TrimSpace(os.Getenv("CONTROL_DB_PATH"))
 	if controlDBPath == "" {
 		controlDBPath = "./data/file4base_control.db"
+	}
+	if file, create, err := control.FilePath(controlDBPath); err != nil {
+		log.Fatalf("Invalid CONTROL_DB_PATH %q: %v", controlDBPath, err)
+	} else if file != "" {
+		dir := filepath.Dir(file)
+		if create {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				log.Fatalf("Failed creating the SQLite control store directory: %v", err)
+			}
+		}
+		if err := dbal.CheckSQLiteStorage(dir); err != nil {
+			log.Fatalf("Refusing the SQLite control store directory: %v", err)
+		}
 	}
 	controlStore, controlPersistent, err := openControlStore(controlDBPath)
 	if err != nil {
@@ -442,8 +457,13 @@ func main() {
 		// through the trusted-proxy aware resolver (ipResolver / FILE4BASE_TRUSTED_PROXIES).
 		middleware.Recoverer,
 		// Every request is bounded to 60 seconds, except the FileMaker migration
-		// routes, which upload and import a whole database (#126).
-		api.RequestTimeout(60*time.Second, api.MigrationTimeouts(migrationTimeout)),
+		// routes (upload/import of a whole database, #126) and the WebSocket
+		// realtime stream (#300).
+		func() func(http.Handler) http.Handler {
+			longTimeouts := api.MigrationTimeouts(migrationTimeout)
+			longTimeouts["/api/v1/realtime"] = 0
+			return api.RequestTimeout(60*time.Second, longTimeouts)
+		}(),
 	)
 	r := chi.NewRouter()
 

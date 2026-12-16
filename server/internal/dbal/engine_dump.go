@@ -53,14 +53,20 @@ func EngineDumpFor(engine EngineType, dsn string) (EngineDump, error) {
 		if maintenance == "" {
 			maintenance = "postgres"
 		}
+		args := []string{"--clean", "--if-exists", "--no-password", "-h", u.Hostname(), "-p", port}
+		if u.User != nil && u.User.Username() != "" {
+			args = append(args, "-U", u.User.Username())
+		}
+		args = append(args, "-l", maintenance)
 		d := EngineDump{
 			Program: "pg_dumpall",
-			Args: []string{"--clean", "--if-exists", "--no-password",
-				"-h", u.Hostname(), "-p", port, "-U", u.User.Username(), "-l", maintenance},
-			Marker: "-- PostgreSQL database cluster dump complete",
+			Args:    args,
+			Marker:  "-- PostgreSQL database cluster dump complete",
 		}
-		if pass, ok := u.User.Password(); ok && pass != "" {
-			d.Env = append(d.Env, "PGPASSWORD="+pass)
+		if u.User != nil {
+			if pass, ok := u.User.Password(); ok && pass != "" {
+				d.Env = append(d.Env, "PGPASSWORD="+pass)
+			}
 		}
 		if mode := u.Query().Get("sslmode"); mode != "" {
 			d.Env = append(d.Env, "PGSSLMODE="+mode)

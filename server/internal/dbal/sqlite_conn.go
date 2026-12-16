@@ -364,6 +364,10 @@ func newSQLiteConnector(path string) *sqliteConnector {
 		} else {
 			_ = held.Close()
 		}
+	} else if file, err := os.Stat(path); err == nil {
+		// On non-Linux platforms (where holding an unlinked fd isn't supported),
+		// still record the original FileInfo so Connect() detects replaced files by inode.
+		c.file = file
 	}
 	return c
 }

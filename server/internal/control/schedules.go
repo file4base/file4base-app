@@ -552,16 +552,20 @@ func (s *Store) FinishScheduleRun(ctx context.Context, run ScheduleRun) error {
 		finished = *run.FinishedAt
 	}
 	details := string(run.Details)
-	var err error
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
 	if run.ID == 0 {
-		_, err = s.db.ExecContext(ctx, `
+		_, err = tx.ExecContext(ctx, `
 			INSERT INTO server_schedule_runs (schedule_id, trigger, status, started_at, finished_at,
 				duration_ms, size_bytes, error, details_json)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, run.ScheduleID, run.Trigger, run.Status, storeTime(run.StartedAt), storeTime(finished),
 			run.DurationMs, run.SizeBytes, run.Error, details)
 	} else {
-		_, err = s.db.ExecContext(ctx, `
+		_, err = tx.ExecContext(ctx, `
 			UPDATE server_schedule_runs SET status = ?, finished_at = ?, duration_ms = ?, size_bytes = ?,
 				error = ?, details_json = ?
 			WHERE id = ?
@@ -570,8 +574,10 @@ func (s *Store) FinishScheduleRun(ctx context.Context, run ScheduleRun) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, trimRuns, run.ScheduleID, run.ScheduleID, keptRuns)
-	return err
+	if _, err = tx.ExecContext(ctx, trimRuns, run.ScheduleID, run.ScheduleID, keptRuns); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // trimRuns keeps the keptRuns latest runs of a schedule.

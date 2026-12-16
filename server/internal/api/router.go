@@ -229,6 +229,7 @@ func Mount(r chi.Router, dbMgr *dbal.MultiDatabaseManager, sessions *auth.Store,
 		hub = realtime.NewHub()
 	}
 	realtimeHandler := NewRealtimeHandler(hub, sessions)
+	realtimeHandler.validateSession = authMW.ValidateToken
 	// Transfers need the session store and the connection manager: the far
 	// end of a cross-solution transfer is authorized by its own session
 	// token, never by the session this request was made with (#96).

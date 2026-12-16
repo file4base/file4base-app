@@ -29,6 +29,12 @@ func TestEngineDumpFor_PostgresKeepsThePasswordOutOfTheArguments(t *testing.T) {
 		assert.NotContains(t, a, "p@ss")
 	}
 	assert.Equal(t, "-- PostgreSQL database cluster dump complete", d.Marker)
+
+	// A DSN without userinfo must not panic on nil u.User (#300).
+	noUser, err := dbal.EngineDumpFor(dbal.EnginePostgres, "postgres://db.example:5432/postgres")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"--clean", "--if-exists", "--no-password", "-h", "db.example", "-p", "5432", "-l", "postgres"}, noUser.Args)
+	assert.Empty(t, noUser.Env)
 }
 
 func TestEngineDumpFor_RefusesWhatIsNotAServer(t *testing.T) {

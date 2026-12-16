@@ -297,14 +297,27 @@ func copyControlTable(ctx context.Context, src *sql.Tx, tx *sql.Tx, table string
 	if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
 		return err
 	}
+	// Wrap the probe in a savepoint so a missing optional table on PostgreSQL
+	// (42P01) rolls back only this probe rather than aborting the whole read tx
+	// with 25P02 (#300).
+	if _, err := src.ExecContext(ctx, `SAVEPOINT f4b_copy_table`); err != nil {
+		return err
+	}
 	rows, err := src.QueryContext(ctx, `SELECT * FROM `+table)
 	if err != nil {
 		if missingTable(err) {
+			if _, rbErr := src.ExecContext(ctx, `ROLLBACK TO SAVEPOINT f4b_copy_table`); rbErr != nil {
+				return rbErr
+			}
+			_, _ = src.ExecContext(ctx, `RELEASE SAVEPOINT f4b_copy_table`)
 			return nil
 		}
 		return err
 	}
-	defer rows.Close()
+	defer func() {
+		_ = rows.Close()
+		_, _ = src.ExecContext(ctx, `RELEASE SAVEPOINT f4b_copy_table`)
+	}()
 	remote, err := rows.Columns()
 	if err != nil {
 		return err

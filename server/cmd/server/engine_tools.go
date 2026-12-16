@@ -31,7 +31,7 @@ func engineBackupTool(ctx context.Context, args []string) error {
 	}
 	engineStr := os.Getenv("DB_ENGINE")
 	if engineStr == "" {
-		engineStr = "postgres"
+		engineStr = string(dbal.DefaultEngine)
 	}
 	engine, err := dbal.ParseEngineType(engineStr)
 	if err != nil {
