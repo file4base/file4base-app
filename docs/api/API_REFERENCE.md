@@ -2563,10 +2563,10 @@ When `mfa_enabled` is `true` for an account, `POST /api/v1/auth/login` requires 
 *Requires `admin` or `owner` role (or the user's own session); only a super-owner for another super-owner's account.* Generates a fresh 160-bit Base32 TOTP secret and `otpauth://totp/` URI for QR code provisioning without enabling enforcement until verified.
 
 ### `POST /api/v1/security/users/{id}/mfa/enable`
-*Requires `admin` or `owner` role (or the user's own session); only a super-owner for another super-owner's account.* Verifies a 6-digit TOTP code (`{"code": "123456", "secret": "..."}`) and activates MFA (`mfa_enabled = true`) on the account.
+*Requires `admin` or `owner` role (or the user's own session); only a super-owner for another super-owner's account.* Verifies a 6-digit TOTP code (`{"code": "123456", "secret": "..."}`) and activates MFA (`mfa_enabled = true`) on the account. Each TOTP step is single-use to block replay within the verification window. Self-service re-enrollment over an already-active MFA secret also requires `current_password` and a valid `current_code` from the active secret.
 
 ### `POST /api/v1/security/users/{id}/mfa/disable`
-*Requires `admin` or `owner` role (or the user's own session); only a super-owner for another super-owner's account.* Disables MFA (`mfa_enabled = false`) and clears the stored TOTP secret for account `{id}`.
+*Requires `admin` or `owner` role (or the user's own session); only a super-owner for another super-owner's account.* Disables MFA (`mfa_enabled = false`) and clears the stored TOTP secret for account `{id}`. Self-service deactivation (`{id}` matches the authenticated user while MFA is active) requires `{"current_password": "...", "code": "123456"}` in the JSON body; admins/owners disabling another user's MFA may send an empty body.
 
 ---
 
@@ -2610,8 +2610,8 @@ Powers the top-level **Server Tools** administration console (`ServerToolsDialog
 | `DELETE /api/v1/server/audit-logs` | server administrator | Rotates/clears the audit log buffer and records a new audit entry. The host's recovery commands are kept. |
 | `GET /api/v1/server/maintenance` | admin / owner (own database) | Lists user tables, column counts, live row counts, and catalog health for the target database. On SQLite it also carries `sqlite`: `version`, `version_qualified`, `journal_mode`, `synchronous`, `busy_timeout_ms`, `writer_wait_ms`, `foreign_keys`, `journal_size_limit`, `filesystem`, `filesystem_refused` and `problems` (each setting that differs from the connection contract, see `docs/specs/sqlite_engine.md`). |
 | `POST /api/v1/server/maintenance/optimize` | admin / owner (own database) | `operation` `vacuum_analyze` (default) or `analyze`: refreshes the planner statistics, with `VACUUM ANALYZE` or `ANALYZE` on PostgreSQL, and `PRAGMA optimize` on SQLite for either operation (`VACUUM` would rewrite the whole file while holding the writer lock). Returns the duration; a failure is `500` (*Maintenance Failed*), no longer reported as done. Another operation is `400`. |
-| `GET /api/v1/server/notifications` | server administrator | Returns SMTP and Webhook alert settings and subscribed `alert_events`. |
-| `PUT /api/v1/server/notifications` | server administrator | Saves SMTP and Webhook alert settings and subscribed `alert_events`. |
+| `GET /api/v1/server/notifications` | server administrator | Returns SMTP and Webhook alert settings and subscribed `alert_events` with `webhook_secret` masked (`webhook_secret_configured` indicates whether a secret is set). |
+| `PUT /api/v1/server/notifications` | server administrator | Saves SMTP and Webhook alert settings and subscribed `alert_events` (preserving the stored `webhook_secret` when omitted or empty, and returning the masked config). |
 | `POST /api/v1/server/notifications/test` | server administrator | Dispatches a test alert notification and records an audit event. |
 | `GET /api/v1/server/mail-profiles` | server administrator | The SMTP profiles of the **Send Mail** script step (`#133`): `{profiles: [...], password_env_prefix: "FILE4BASE_SMTP_", server_profile_solutions: ["<solution>", ...]}`. See *Send Mail through SMTP* below. |
 | `PUT /api/v1/server/mail-profiles` | server administrator | Creates or replaces the profile of `solution` (empty: the server-wide profile). |

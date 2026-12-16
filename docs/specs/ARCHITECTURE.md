@@ -2,8 +2,8 @@
 
 ## 1. System Overview
 File4Base replicates the integrated database application paradigm using a modern decoupled architecture:
-- **Server**: Go (1.26+) application running in Docker or standalone. Features a database abstraction layer (DBAL) supporting SQLite (the default; each solution is one file, see `sqlite_engine.md`) and PostgreSQL, dynamic DDL/metadata management, a dynamic CRUD API, and session-based authentication with role and layout-permission enforcement. WebSocket event streaming (Roadmap Phase 6) and server-side calculation execution (Phase 7) are planned and not implemented yet.
-- **Client**: Cross-platform Flutter desktop application (macOS, Windows, Linux) that fetches schema metadata and JSON layout definitions to dynamically render forms, interactive relationship graphs, grids, and block-based scripts.
+- **Server**: Go (1.26+) application running in Docker or standalone. Features a database abstraction layer (DBAL) supporting SQLite (the default; each solution is one file, see `sqlite_engine.md`) and PostgreSQL, dynamic DDL/metadata management, a dynamic CRUD API, server-side calculation and script execution, WebSocket change notifications (`/api/v1/realtime`), Local CA TLS management (`internal/localca`), and session-based authentication with role and layout-permission enforcement.
+- **Client**: Cross-platform Flutter application (macOS, Windows, Linux desktop, mobile, and File4Base Web Client via Nginx) that fetches schema metadata and JSON layout definitions to dynamically render forms, interactive relationship graphs, grids, and block-based scripts.
 
 ## 2. Core Pillars (File4Base Equivalences)
 
@@ -117,6 +117,9 @@ file4base-app/
 │   │   │   └── sqlite/               # SQLite dialect implementation
 │   │   ├── schema/                   # sys_* catalog: tables, relationships, layouts, scripts, users, solutions
 │   │   ├── data/                     # Generic dynamic CRUD and Find Mode translator
+│   │   ├── calc/                     # Calculation expression parser and evaluator
+│   │   ├── realtime/                 # WebSocket live change notification hub
+│   │   ├── localca/                  # Self-managed Local CA and leaf certificate store
 │   │   └── telemetry/                # Trace context, structured logs, RFC 9457 errors
 │   ├── Dockerfile
 │   └── go.mod
@@ -151,10 +154,15 @@ To guarantee predictable container orchestration, monitoring, and avoid namespac
 | Resource Type | Service / Target | Name / Identifier | Host Port | Purpose |
 |---|---|---|---|---|
 | **Container & Image** | Go API Server | `file4base-api` | `8080:8080` | Core Go REST engine |
-| **Container & Image** | File4Base Web Client | `file4base-web` | `3000:80` | Nginx reverse proxy & Flutter Web |
-| **Container & Image** | PostgreSQL DB | `file4base-postgres` | `5432:5432` | Primary relational database engine |
+| **Container & Image** | File4Base Web Client | `file4base-web` | `3000:80`, `3443:443` | Nginx reverse proxy & File4Base Web Client |
+| **Container & Image** | PostgreSQL DB | `file4base-postgres` | Internal only (`5432`) | Optional PostgreSQL 16 engine (`DB_ENGINE=postgres`) |
 | **Bridge Network** | System Network | `file4base-net` | N/A | Isolated inter-container communications |
+| **Named Volume** | SQLite Storage | `file4base-sqlite-api-data` | N/A | Default SQLite solutions, control store, and backups |
+| **Named Volume** | API Data (PostgreSQL overlay) | `file4base-api-data` | N/A | Control store, isolated `ca.key`, and backups |
+| **Named Volume** | Shared Public TLS Material | `file4base-tls` | N/A | Public CA cert and leaf cert/key mounted `:ro` by Nginx |
 | **Named Volume** | PostgreSQL Storage | `file4base-postgres-data` | N/A | Persistent PostgreSQL data catalog |
+
+*(Note: `ca.key` is isolated under `/app/data/ca` via `FILE4BASE_TLS_CA_KEY_DIR` on `api_data` so only `file4base-api` can sign leaf certificates; `file4base-tls` holds only public/leaf materials mounted read-only by Nginx.)*
 
 ### Strict Enforcement Rules
 1. **Explicit Container Names**: Never omit `container_name:` in `docker-compose.yml`. Relying on Docker Compose default naming generates irregular names like `<dir>-api-1` or `api`. The API container must always be explicitly named `file4base-api`.
@@ -180,6 +188,5 @@ To guarantee predictable container orchestration, monitoring, and avoid namespac
 - Signing in never creates tables or accounts.
 
 ### Known limits
-- Sessions do not survive a server restart and are not shared between server replicas.
-- Transport security (TLS) is expected to be provided by a reverse proxy in front of the API.
-- There is no sign-in rate limiting yet.
+- Client sessions live in server memory (`internal/auth`) rather than being shared across multiple API replicas; server accounts, grants, schedules, and solution registries persist in `CONTROL_DB_PATH`.
+- Brute-force protection is enforced per `database+username+client` by `auth.LoginThrottle` (`FILE4BASE_LOGIN_MAX_ATTEMPTS`, `FILE4BASE_LOGIN_WINDOW_SECONDS`, `FILE4BASE_LOGIN_LOCKOUT_SECONDS`), and HTTPS is served by Nginx or external TLS termination using `localca` or custom certificates.

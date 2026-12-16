@@ -1578,9 +1578,42 @@
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "code"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "description": "6-digit TOTP verification code for the new secret"
+                  },
+                  "secret": {
+                    "type": "string"
+                  },
+                  "current_password": {
+                    "type": "string",
+                    "description": "Required when self-re-enrolling over active MFA"
+                  },
+                  "current_code": {
+                    "type": "string",
+                    "description": "Current 6-digit TOTP code required when self-re-enrolling over active MFA"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "MFA enabled"
+          },
+          "403": {
+            "description": "Current password or active TOTP verification required/failed for self-service re-enrollment"
           }
         }
       }
@@ -1601,9 +1634,32 @@
             }
           }
         ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "current_password": {
+                    "type": "string",
+                    "description": "Required when disabling one's own active MFA"
+                  },
+                  "code": {
+                    "type": "string",
+                    "description": "Current 6-digit TOTP code required when disabling one's own active MFA"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "MFA disabled"
+          },
+          "403": {
+            "description": "Current password or TOTP verification required/failed for self-service disable"
           }
         }
       }
@@ -5799,7 +5855,7 @@
         "tags": [
           "Server Administration"
         ],
-        "summary": "Get Outbound SMTP and Webhook Alert Settings",
+        "summary": "Get Outbound SMTP and Webhook Alert Settings (secrets masked; webhook_secret_configured returned)",
         "responses": {
           "200": {
             "description": "Get Outbound SMTP and Webhook Alert Settings"
@@ -5816,7 +5872,7 @@
         "tags": [
           "Server Administration"
         ],
-        "summary": "Update Outbound SMTP and Webhook Alert Settings",
+        "summary": "Update Outbound SMTP and Webhook Alert Settings (empty webhook_secret preserves existing secret)",
         "responses": {
           "200": {
             "description": "Update Outbound SMTP and Webhook Alert Settings"
