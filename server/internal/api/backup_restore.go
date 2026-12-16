@@ -440,40 +440,49 @@ func restoreTables(ctx context.Context, svc *schema.Service, snap *backupContent
 	return nil
 }
 
+func ptrStringEqual(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 // restoreExistingColumn puts back the options of a field the database has.
 func restoreExistingColumn(ctx context.Context, svc *schema.Service, tableID string, existing, sc schema.ColumnMetadata, calcPass bool) error {
 	if sc.IsPrimaryKey {
 		return nil
 	}
-	if !calcPass {
-		_, err := svc.UpdateColumn(ctx, tableID, existing.ID, schema.UpdateColumnOptions{
-			DisplayName:        sc.DisplayName,
-			DefaultValue:       sc.DefaultValue,
-			UpdateDefaultValue: true,
-			CalculationFormula: sc.CalculationFormula,
-			UpdateCalculation:  sc.CalculationFormula != nil,
-			ValidationRules:    sc.ValidationRules,
-			UpdateValidation:   sc.ValidationRules != nil,
-			MaxRepetitions:     sc.MaxRepetitions,
-			UpdateRepetitions:  sc.MaxRepetitions > 0,
-		})
-		return err
-	}
-	if sc.MaxRepetitions <= 0 || sc.MaxRepetitions == existing.MaxRepetitions {
-		return nil
-	}
-	// An existing calculation keeps its formula, but its maximum is restored
-	// like any field's: the records restored later carry that many
-	// repetitions.
 	display := sc.DisplayName
 	if display == "" {
 		display = existing.DisplayName
 	}
-	_, err := svc.UpdateColumn(ctx, tableID, existing.ID, schema.UpdateColumnOptions{
-		DisplayName:       display,
-		MaxRepetitions:    sc.MaxRepetitions,
-		UpdateRepetitions: true,
-	})
+	if !calcPass {
+		_, err := svc.UpdateColumn(ctx, tableID, existing.ID, schema.UpdateColumnOptions{
+			DisplayName:        display,
+			DefaultValue:       sc.DefaultValue,
+			UpdateDefaultValue: true,
+			CalculationFormula: sc.CalculationFormula,
+			UpdateCalculation:  !ptrStringEqual(existing.CalculationFormula, sc.CalculationFormula),
+			ValidationRules:    sc.ValidationRules,
+			UpdateValidation:   !ptrStringEqual(existing.ValidationRules, sc.ValidationRules),
+			MaxRepetitions:     sc.MaxRepetitions,
+			UpdateRepetitions:  sc.MaxRepetitions > 0 && sc.MaxRepetitions != existing.MaxRepetitions,
+		})
+		return err
+	}
+	opts := schema.UpdateColumnOptions{
+		DisplayName:        display,
+		CalculationFormula: sc.CalculationFormula,
+		UpdateCalculation:  !ptrStringEqual(existing.CalculationFormula, sc.CalculationFormula),
+		ValidationRules:    sc.ValidationRules,
+		UpdateValidation:   !ptrStringEqual(existing.ValidationRules, sc.ValidationRules),
+		MaxRepetitions:     sc.MaxRepetitions,
+		UpdateRepetitions:  sc.MaxRepetitions > 0 && sc.MaxRepetitions != existing.MaxRepetitions,
+	}
+	if display == existing.DisplayName && !opts.UpdateCalculation && !opts.UpdateValidation && !opts.UpdateRepetitions {
+		return nil
+	}
+	_, err := svc.UpdateColumn(ctx, tableID, existing.ID, opts)
 	return err
 }
 
@@ -492,7 +501,7 @@ func restoreScripts(ctx context.Context, svc *schema.Service, snap *backupConten
 	curScriptByID := make(map[string]schema.ScriptMetadata, len(currentScripts))
 	curScriptByName := make(map[string]schema.ScriptMetadata, len(currentScripts))
 	for _, cs := range currentScripts {
-		if len(snap.Scripts) > 0 && !snapScriptIDs[cs.ID] && !snapScriptNames[cs.Name] {
+		if !snapScriptIDs[cs.ID] && !snapScriptNames[cs.Name] {
 			if err := svc.DeleteScript(ctx, cs.ID); err != nil {
 				return fmt.Errorf("script %q, added after the backup, could not be removed: %w", cs.Name, err)
 			}

@@ -24,12 +24,11 @@ import (
 //   - a second connection is never opened: a statement that would need one
 //     fails instead of running outside the transaction.
 type TxDriver struct {
-	dialect  Dialect
-	db       *sql.DB
-	conn     *pinnedConn
-	outer    driver.Tx
-	readOnly bool
-	done     bool
+	dialect Dialect
+	db      *sql.DB
+	conn    *pinnedConn
+	outer   driver.Tx
+	done    bool
 	// release lets go of what the connection holds once it is closed: the
 	// file of a SQLite database.
 	release io.Closer
@@ -96,7 +95,7 @@ func (m *MultiDatabaseManager) openTx(ctx context.Context, dbName string, opts d
 	conn := &pinnedConn{Conn: raw, isolate: m.baseEngine == EnginePostgres}
 	db := sql.OpenDB(&pinnedConnector{conn: conn, drv: connector.Driver()})
 	db.SetMaxIdleConns(1)
-	return &TxDriver{dialect: dialect, db: db, conn: conn, outer: outer, readOnly: opts.ReadOnly}, nil
+	return &TxDriver{dialect: dialect, db: db, conn: conn, outer: outer}, nil
 }
 
 // openSQLiteTx opens the transaction on the database file's own connection.
@@ -157,7 +156,7 @@ func (m *MultiDatabaseManager) openSQLiteTx(ctx context.Context, dbName string, 
 	conn := &pinnedConn{Conn: raw}
 	db := sql.OpenDB(&pinnedConnector{conn: conn, drv: connector.Driver()})
 	db.SetMaxIdleConns(1)
-	return &TxDriver{dialect: dialect, db: db, conn: conn, outer: outer, readOnly: opts.ReadOnly, release: connector}, nil
+	return &TxDriver{dialect: dialect, db: db, conn: conn, outer: outer, release: connector}, nil
 }
 
 func (t *TxDriver) Dialect() Dialect               { return t.dialect }
@@ -212,6 +211,7 @@ func (t *TxDriver) Rollback() error {
 }
 
 func (t *TxDriver) close() {
+	notifyPoolClosed(t.db)
 	_ = t.db.Close()
 	_ = t.conn.Conn.Close()
 	if t.release != nil {

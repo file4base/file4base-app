@@ -280,9 +280,6 @@ func TestAnalyzeAndConvert_SaveAsXMLCarriesFMRestToRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Grants) != 0 {
-		t.Fatalf("grants = %v, want none (fmrest now lives on each privilege set)", got.Grants)
-	}
 	byName := map[string]schema.BundlePrivilegeSet{}
 	for _, ps := range got.Bundle.PrivilegeSets {
 		byName[ps.Name] = ps
@@ -319,9 +316,6 @@ func TestAnalyzeAndConvert_FMRestUnknownGrantsNothing(t *testing.T) {
 	got, err := AnalyzeAndConvert(MigrationRequest{DesignXML: doc})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if len(got.Grants) != 0 {
-		t.Fatalf("grants = %v, want none", got.Grants)
 	}
 	for _, ps := range got.Bundle.PrivilegeSets {
 		if ps.Name == "Clerks" && ps.FMRest {

@@ -156,6 +156,13 @@ func sessionDatabase(r *http.Request) string {
 	return ""
 }
 
+// rollbackContext detaches from client cancellation so rollback cleanup
+// (dropping a half-created database or restoring a pre-merge design snapshot)
+// completes within a bounded timeout even if the HTTP request is aborted.
+func rollbackContext(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(parent), 30*time.Second)
+}
+
 func (h *SolutionHandler) collectProjects(ctx context.Context, databases []string, authenticated bool) []control.ProjectRecord {
 	projects := make([]control.ProjectRecord, 0, len(databases))
 	for _, dbName := range databases {
@@ -320,7 +327,9 @@ func (h *SolutionHandler) CreateDatabase(w http.ResponseWriter, r *http.Request)
 	}
 	if err != nil {
 		// Do not leave behind a database nobody can sign in to
-		_ = h.dbMgr.DropDatabase(r.Context(), dbName)
+		rbCtx, rbCancel := rollbackContext(r.Context())
+		defer rbCancel()
+		_ = h.dbMgr.DropDatabase(rbCtx, dbName)
 		telemetry.WriteInternalError(w, r, fmt.Errorf("failed initializing system catalog on new database: %w", err))
 		return
 	}
@@ -963,7 +972,9 @@ func (h *SolutionHandler) CloneSolution(w http.ResponseWriter, r *http.Request) 
 	}
 
 	rollbackClone := func(cause error) {
-		_ = h.dbMgr.DropDatabase(r.Context(), targetDB)
+		rbCtx, rbCancel := rollbackContext(r.Context())
+		defer rbCancel()
+		_ = h.dbMgr.DropDatabase(rbCtx, targetDB)
 		telemetry.WriteInternalError(w, r, fmt.Errorf("failed cloning solution into %q: %w", targetDB, cause))
 	}
 
@@ -1339,13 +1350,17 @@ func (h *SolutionHandler) MigrateApply(w http.ResponseWriter, r *http.Request) {
 		}
 		driver, err := h.dbMgr.DriverFor(r.Context(), targetDB)
 		if err != nil {
-			_ = h.dbMgr.DropDatabase(r.Context(), targetDB)
+			rbCtx, rbCancel := rollbackContext(r.Context())
+			_ = h.dbMgr.DropDatabase(rbCtx, targetDB)
+			rbCancel()
 			telemetry.WriteInternalError(w, r, err)
 			return
 		}
 		targetSvc = schema.NewService(driver)
 		if err := targetSvc.EnsureSystemTablesWithCredentials(r.Context(), ownerUser, req.OwnerPassword); err != nil {
-			_ = h.dbMgr.DropDatabase(r.Context(), targetDB)
+			rbCtx, rbCancel := rollbackContext(r.Context())
+			_ = h.dbMgr.DropDatabase(rbCtx, targetDB)
+			rbCancel()
 			telemetry.WriteInternalError(w, r, err)
 			return
 		}
@@ -1377,29 +1392,20 @@ func (h *SolutionHandler) MigrateApply(w http.ResponseWriter, r *http.Request) {
 	// itself incomplete, so the caller is never told a failed migration left
 	// nothing behind when it did.
 	discardPartialMigration := func() string {
+		rbCtx, rbCancel := rollbackContext(r.Context())
+		defer rbCancel()
 		if createdNewDB {
-			_ = h.dbMgr.DropDatabase(r.Context(), targetDB)
+			_ = h.dbMgr.DropDatabase(rbCtx, targetDB)
 			return ""
 		}
 		if preMergeDesign == nil {
 			return ""
 		}
-		if err := targetSvc.RestoreDesign(r.Context(), preMergeDesign); err != nil {
+		if err := targetSvc.RestoreDesign(rbCtx, preMergeDesign); err != nil {
 			return " The design could not be fully restored: " + err.Error() +
 				" Review the solution before retrying."
 		}
 		return ""
-	}
-
-	// The roles that already hold accounts here, which a grant the file
-	// makes would open to accounts it knows nothing of.
-	heldRoles := map[string]bool{}
-	if !createdNewDB && len(converted.Grants) > 0 {
-		var err error
-		if heldRoles, err = targetSvc.RolesWithAccounts(r.Context()); err != nil {
-			telemetry.WriteInternalError(w, r, err)
-			return
-		}
 	}
 
 	bundleBytes, err := msgpack.Marshal(converted.Bundle)
@@ -1416,30 +1422,6 @@ func (h *SolutionHandler) MigrateApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	warnImportedServerAccountNames(r.Context(), h.dbMgr, h.opts.ControlStore, targetDB, importReport)
-	// What the file granted its privilege sets is granted to the roles they
-	// map to (fmrest, #213), unless the role already held accounts here
-	// before the migration: those the file knows nothing of, so the owner
-	// decides. A role that holds it already keeps it, and the report as it
-	// is, which says which sets gain it through the role.
-	for _, g := range converted.Grants {
-		if heldRoles[g.Role] {
-			holds, err := targetSvc.RoleAllows(r.Context(), g.Role, g.Capability)
-			if err != nil {
-				rollbackNote := discardPartialMigration()
-				telemetry.WriteProblem(w, r, http.StatusBadRequest, "Migration Schema Import Error", err.Error()+rollbackNote)
-				return
-			}
-			if !holds {
-				converted.Report.WithholdGrant(g, "this database already had accounts of that role")
-			}
-			continue
-		}
-		if err := targetSvc.GrantCapability(r.Context(), g.Role, g.Capability); err != nil {
-			rollbackNote := discardPartialMigration()
-			telemetry.WriteProblem(w, r, http.StatusBadRequest, "Migration Schema Import Error", err.Error()+rollbackNote)
-			return
-		}
-	}
 
 	recordsInserted := 0
 	if len(converted.TableRows) > 0 {

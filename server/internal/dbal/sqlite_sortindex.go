@@ -40,6 +40,23 @@ var sqliteSortIndexMinRecords int64 = SQLiteSortIndexMinRecords
 // build failed, until it is tried again.
 var sqliteSortIndexes sync.Map
 
+func init() {
+	RegisterPoolCloseHook(evictSQLiteSortIndexes)
+}
+
+func evictSQLiteSortIndexes(db *sql.DB) {
+	if db == nil {
+		return
+	}
+	prefix := fmt.Sprintf("%p\x00", db)
+	sqliteSortIndexes.Range(func(k, _ any) bool {
+		if ks, ok := k.(string); ok && strings.HasPrefix(ks, prefix) {
+			sqliteSortIndexes.Delete(k)
+		}
+		return true
+	})
+}
+
 // SQLiteSortKeySQL is the sort key of a quoted column, as an index on it
 // is made and a sort that reads the index orders by. The text is passed as
 // its bytes: a function is given a text up to its first zero byte, which

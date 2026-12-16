@@ -84,7 +84,7 @@ func TestMiddleware_RejectsOversizedEncryptedBody(t *testing.T) {
 	assert.False(t, handlerRan, "handler must not run when the encrypted body exceeds the limit")
 }
 
-func TestHandshakeAndSelfSignedTLS(t *testing.T) {
+func TestHandshake(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/crypto/handshake", nil)
 	rec := httptest.NewRecorder()
 	HandshakeHandler("")(rec, req)
@@ -95,8 +95,4 @@ func TestHandshakeAndSelfSignedTLS(t *testing.T) {
 	assert.Equal(t, "ok", body["status"])
 	assert.Equal(t, CipherAES256GCM, body["cipher"])
 	assert.NotEmpty(t, body["key_fingerprint"])
-
-	tlsCfg, err := SelfSignedTLSConfig()
-	require.NoError(t, err)
-	assert.Len(t, tlsCfg.Certificates, 1)
 }

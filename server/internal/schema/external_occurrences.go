@@ -67,6 +67,12 @@ var externalNullableColumns = map[string]bool{
 // brought to the external occurrence shape, so the check runs once each.
 var upgradedCatalogs sync.Map
 
+func init() {
+	dbal.RegisterPoolCloseHook(func(db *sql.DB) {
+		upgradedCatalogs.Delete(db)
+	})
+}
+
 // ensureExternalCatalog brings the catalog to the external occurrence shape
 // once per database and process. Sign-in upgrades the catalog with the rest
 // of the system tables; this covers a database a request reaches before

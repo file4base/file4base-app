@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"sync"
 )
 
 // EngineType represents the database engine
@@ -111,10 +112,40 @@ func (g *genericDriver) Ping(ctx context.Context) error {
 	return g.db.PingContext(ctx)
 }
 
+var (
+	poolCloseHooksMu sync.RWMutex
+	poolCloseHooks   []func(*sql.DB)
+)
+
+// RegisterPoolCloseHook registers fn to be invoked with a *sql.DB handle when a
+// DatabaseDriver or TxDriver closes it, allowing package-level caches keyed on
+// *sql.DB to evict entries for dropped or retired pools.
+func RegisterPoolCloseHook(fn func(*sql.DB)) {
+	if fn == nil {
+		return
+	}
+	poolCloseHooksMu.Lock()
+	poolCloseHooks = append(poolCloseHooks, fn)
+	poolCloseHooksMu.Unlock()
+}
+
+func notifyPoolClosed(db *sql.DB) {
+	if db == nil {
+		return
+	}
+	poolCloseHooksMu.RLock()
+	hooks := append([]func(*sql.DB){}, poolCloseHooks...)
+	poolCloseHooksMu.RUnlock()
+	for _, fn := range hooks {
+		fn(db)
+	}
+}
+
 func (g *genericDriver) Close() error {
 	if g.db == nil {
 		return nil
 	}
+	notifyPoolClosed(g.db)
 	return g.db.Close()
 }
 

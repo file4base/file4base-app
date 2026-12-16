@@ -199,42 +199,6 @@ type ConvertedSolution struct {
 	Bundle    *schema.SolutionBundle
 	TableRows map[string][]map[string]interface{}
 	Report    *ConversionReport
-	// Grants are the capabilities the file gave the privilege sets its
-	// accounts map to, to grant to those roles once the design is in. They
-	// only ever add to what the target database holds.
-	Grants []CapabilityGrant
-}
-
-// CapabilityGrant is one capability to grant to one account role.
-type CapabilityGrant struct {
-	Role       string
-	Capability string
-	// Sets are the privilege sets that carry it in the file.
-	Sets []string
-}
-
-// WithholdGrant records that a grant was not made, for the reason given:
-// the role's report items about the grant give way to one that says so, so
-// that the report never says both.
-func (r *ConversionReport) WithholdGrant(g CapabilityGrant, reason string) {
-	keep := func(items []ReportItem, count *int) []ReportItem {
-		out := items[:0]
-		for _, it := range items {
-			if it.Domain == "privilege" && it.TargetName == g.Role {
-				*count--
-				continue
-			}
-			out = append(out, it)
-		}
-		return out
-	}
-	r.Translated = keep(r.Translated, &r.Counts.TranslatedCount)
-	r.ManualActionRequired = keep(r.ManualActionRequired, &r.Counts.ManualActionCount)
-	addReportItem(r, ReportItem{
-		Category: CategoryManualActionRequired, Domain: "privilege", SourceName: strings.Join(g.Sets, ", "), TargetName: g.Role,
-		Detail: fmt.Sprintf("Privilege set(s) %s carry %s (Access via FileMaker Data API), which was not granted to the role %q because %s; "+
-			"grant it in Manage Security if all the accounts of the role may use the Data API", quoteList(g.Sets), g.Capability, g.Role, reason),
-	})
 }
 
 // IsFMP12Binary returns true when filename has a .fmp12/.fp7 extension or data
@@ -1069,7 +1033,6 @@ func AnalyzeAndConvert(req MigrationRequest) (*ConvertedSolution, error) {
 		valueListIDByName:   valueListIDByName,
 		scripts:             &scripts,
 	}, report)
-	var grants []CapabilityGrant
 
 	// 8. Parse optional FMPXMLRESULT / XML data files and any attached .fmp12
 	// binary. Both routes go through the same reader, so an attachment sent
@@ -1090,7 +1053,6 @@ func AnalyzeAndConvert(req MigrationRequest) (*ConvertedSolution, error) {
 		Bundle:    bundle,
 		TableRows: tableRows,
 		Report:    report,
-		Grants:    grants,
 	}, nil
 }
 
@@ -3477,79 +3439,6 @@ func privilegeSetsFullAccess(root *xmlNode) map[string]bool {
 		}
 	}
 	return out
-}
-
-// fmrestGrants carries FileMaker's fmrest extended privilege (Access via
-// FileMaker Data API) over to the roles the file's accounts map to. Save a
-// Copy as XML lists, in its ExtendedPrivilegesCatalog, the privilege sets
-// each extended privilege is enabled for; setsByRole holds the privilege sets
-// the migrated accounts use, by the role each maps to.
-//
-// File4Base grants it per role, which is coarser than FileMaker's per
-// privilege set (#213): a role is granted fmrest when any of its privilege
-// sets carries it, and the accounts of its other sets gain the Data API too,
-// which the report says. Owners hold it whatever the file says.
-func fmrestGrants(root *xmlNode, setsByRole map[string][]string) ([]CapabilityGrant, []ReportItem) {
-	extended := catalogDefinitions(root, []string{"ExtendedPrivilegesCatalog"}, "ExtendedPrivilege")
-	if len(extended) == 0 {
-		return nil, fmrestUnknownItems(setsByRole)
-	}
-	withFMRest := map[string]bool{}
-	for _, ep := range extended {
-		if !strings.EqualFold(strings.TrimSpace(firstAttr(ep, "name")), schema.CapabilityFMRest) {
-			continue
-		}
-		visitNodes(ep, func(n *xmlNode) {
-			if nodeNamed(n, "PrivilegeSetReference") {
-				withFMRest[strings.ToLower(strings.TrimSpace(firstAttr(n, "name")))] = true
-			}
-		})
-	}
-
-	var grants []CapabilityGrant
-	var items []ReportItem
-	for _, role := range []string{"owner", "admin", "user"} {
-		var granting, without []string
-		for _, set := range setsByRole[role] {
-			if withFMRest[strings.ToLower(set)] {
-				granting = append(granting, set)
-			} else {
-				without = append(without, set)
-			}
-		}
-		if role == "owner" {
-			// Owners hold every capability, as [Full Access] holds every
-			// extended privilege; a set mapped to the role that does not
-			// carry fmrest gains it all the same, which is reported.
-			granting = nil
-		}
-		// One item per role: the grant, or what the role's accounts gain
-		// without their set carrying fmrest, which is to review.
-		if len(granting) > 0 {
-			grants = append(grants, CapabilityGrant{Role: role, Capability: schema.CapabilityFMRest, Sets: granting})
-		}
-		granted := fmt.Sprintf("The fmrest extended privilege (Access via FileMaker Data API) of privilege set(s) %s is granted to the role %q as its fmrest privilege",
-			quoteList(granting), role)
-		switch {
-		case len(without) == 0 && len(granting) > 0:
-			items = append(items, ReportItem{
-				Category: CategoryTranslated, Domain: "privilege", SourceName: strings.Join(granting, ", "), TargetName: role, Detail: granted,
-			})
-		case len(without) > 0 && len(granting) > 0:
-			items = append(items, ReportItem{
-				Category: CategoryManualActionRequired, Domain: "privilege", SourceName: strings.Join(append(append([]string(nil), granting...), without...), ", "), TargetName: role,
-				Detail: fmt.Sprintf("%s. Privilege set(s) %s do not carry fmrest in FileMaker, but their accounts hold that role, so they gain it too: File4Base grants the Data API per role, not per privilege set (#213). "+
-					"Review these accounts, or withhold fmrest from the role in Manage Security", granted, quoteList(without)),
-			})
-		case len(without) > 0 && role == "owner":
-			items = append(items, ReportItem{
-				Category: CategoryManualActionRequired, Domain: "privilege", SourceName: strings.Join(without, ", "), TargetName: role,
-				Detail: fmt.Sprintf("Privilege set(s) %s do not carry fmrest in FileMaker, but their accounts hold the role %q, which does: File4Base grants the Data API per role, not per privilege set (#213). "+
-					"Review these accounts: an owner always holds fmrest", quoteList(without), role),
-			})
-		}
-	}
-	return grants, items
 }
 
 // fmrestUnknownItems reports, for a document that does not say which

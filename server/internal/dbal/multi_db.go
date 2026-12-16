@@ -28,7 +28,6 @@ var ErrDatabaseExists = errors.New("database already exists")
 // Per-database connection pool limits. Replaced defaults live in pool_budget.go;
 // these constants are preserved here as thin aliases for clarity.
 const (
-	maxOpenConnsPerDatabase = DefaultMaxOpenConnsPerDatabase
 	maxIdleConnsPerDatabase = DefaultMaxIdleConnsPerDatabase
 	connMaxIdleTime         = DefaultConnMaxIdleTime
 	// A SQLite write waiting for its turn holds its connection (the turn
@@ -80,7 +79,6 @@ type MultiDatabaseManager struct {
 	drivers       map[string]*managedPool
 	inFlight      map[string]*connectCall
 	dsn           dsnTemplate
-	onClose       []func()
 	budget        *connBudget
 	poolCfg       PoolConfig
 	autoSizeLimit bool
@@ -134,7 +132,7 @@ func NewMultiDatabaseManager(engine EngineType, baseDSN string) (*MultiDatabaseM
 	// it can never be used as a solution database nor dropped.
 	initialDB := parsed.database()
 	if initialDB == "" && engine != EngineSQLite {
-		initialDB = defaultAdminDatabase(engine)
+		initialDB = defaultAdminDatabase()
 	}
 
 	return &MultiDatabaseManager{
@@ -150,9 +148,9 @@ func NewMultiDatabaseManager(engine EngineType, baseDSN string) (*MultiDatabaseM
 	}, nil
 }
 
-// defaultAdminDatabase is the administrative database of an engine, used when
-// the base DSN names none.
-func defaultAdminDatabase(engine EngineType) string {
+// defaultAdminDatabase is the PostgreSQL administrative database used when the
+// base DSN names none.
+func defaultAdminDatabase() string {
 	return "postgres"
 }
 
@@ -869,14 +867,6 @@ func (m *MultiDatabaseManager) DiagnoseSQLite(ctx context.Context, dbName string
 
 // Close closes all open database connection pools
 func (m *MultiDatabaseManager) Close() error {
-	m.mu.Lock()
-	callbacks := m.onClose
-	m.onClose = nil
-	m.mu.Unlock()
-	for i := len(callbacks) - 1; i >= 0; i-- {
-		callbacks[i]()
-	}
-
 	m.mu.Lock()
 	closing := make([]DatabaseDriver, 0, len(m.drivers))
 	for name, p := range m.drivers {

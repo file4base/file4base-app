@@ -353,3 +353,83 @@ func TestRestore_WaitsForNoBackupOfTheDatabase(t *testing.T) {
 	rec = s.do(http.MethodPost, "/api/v1/server/backups/"+id+"/restore", s.aliceToken, nil, nil)
 	assert.Equal(t, http.StatusOK, rec.Code, "once the backup ends: %s", rec.Body.String())
 }
+
+func TestRestore_ClearsPostBackupScriptsValidationAndRestoresCalcFormula(t *testing.T) {
+	s := newServerToolsHarness(t, false)
+	ctx := context.Background()
+	driver, err := s.mgr.DriverFor(ctx, s.aliceDB)
+	require.NoError(t, err)
+	svc := schema.NewService(driver)
+	require.NoError(t, svc.EnsureSystemTables(ctx))
+
+	tbl, err := svc.CreateTable(ctx, "Items", "items")
+	require.NoError(t, err)
+	titleCol, err := svc.AddColumn(ctx, tbl.ID, schema.ColumnMetadata{
+		Name:        "title",
+		DisplayName: "Title",
+		FieldType:   dbal.FieldTypeText,
+		IsNullable:  true,
+	})
+	require.NoError(t, err)
+	origFormula := `1 + 1`
+	calcCol, err := svc.AddColumn(ctx, tbl.ID, schema.ColumnMetadata{
+		Name:               "total",
+		DisplayName:        "Total",
+		FieldType:          dbal.FieldTypeCalculation,
+		IsNullable:         true,
+		CalculationFormula: &origFormula,
+	})
+	require.NoError(t, err)
+
+	// Take backup while there are 0 scripts, no validation rule on Title, and Total = 1 + 1.
+	code, backupID := s.backup(s.aliceToken, nil)
+	require.Equal(t, http.StatusCreated, code)
+
+	// Make post-backup schema mutations: add a script, add validation rule, alter calc formula.
+	_, err = svc.CreateScript(ctx, "PostBackupScript", tbl.Name, nil, true, nil)
+	require.NoError(t, err)
+	valRule := `{"not_empty":true}`
+	_, err = svc.UpdateColumn(ctx, tbl.ID, titleCol.ID, schema.UpdateColumnOptions{
+		DisplayName:      "Title",
+		ValidationRules:  &valRule,
+		UpdateValidation: true,
+	})
+	require.NoError(t, err)
+	editedFormula := `2 + 2`
+	_, err = svc.UpdateColumn(ctx, tbl.ID, calcCol.ID, schema.UpdateColumnOptions{
+		DisplayName:        "Total",
+		CalculationFormula: &editedFormula,
+		UpdateCalculation:  true,
+	})
+	require.NoError(t, err)
+
+	// Restore backup and verify all three mutations are rolled back.
+	rec := s.do(http.MethodPost, "/api/v1/server/backups/"+backupID+"/restore", s.aliceToken, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	scripts, err := svc.ListScripts(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, scripts, "post-backup script must be removed even when backup had zero scripts")
+
+	tables, err := svc.ListTables(ctx)
+	require.NoError(t, err)
+	var restoredTitle, restoredCalc *schema.ColumnMetadata
+	for _, tblMeta := range tables {
+		if tblMeta.ID != tbl.ID {
+			continue
+		}
+		for i := range tblMeta.Columns {
+			col := &tblMeta.Columns[i]
+			if col.ID == titleCol.ID {
+				restoredTitle = col
+			} else if col.ID == calcCol.ID {
+				restoredCalc = col
+			}
+		}
+	}
+	require.NotNil(t, restoredTitle)
+	assert.Nil(t, restoredTitle.ValidationRules, "post-backup validation rule must be cleared")
+	require.NotNil(t, restoredCalc)
+	require.NotNil(t, restoredCalc.CalculationFormula)
+	assert.Equal(t, origFormula, *restoredCalc.CalculationFormula, "calculation formula must be restored")
+}
