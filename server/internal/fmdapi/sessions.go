@@ -186,21 +186,28 @@ func (h *Handler) logout(w http.ResponseWriter, req *request) {
 		writeError(w, engineError("952"))
 		return
 	}
+	h.clearSessionGlobals(req.params["token"])
 	writeOK(w, emptyObject, true)
 }
 
 // bearer authenticates a call by its Bearer token. renew extends the
 // session's idle lifetime, as every call but validateSession does.
 func (h *Handler) bearer(req *request, renew bool) (auth.Session, *Error) {
+	_, sess, err := h.bearerWithToken(req, renew)
+	return sess, err
+}
+
+func (h *Handler) bearerWithToken(req *request, renew bool) (string, auth.Session, *Error) {
 	header, present := authorization(req.Request)
 	if !present {
-		return auth.Session{}, errAuthorizationRequired
+		return "", auth.Session{}, errAuthorizationRequired
 	}
 	token, err := bearerToken(header)
 	if err != nil {
-		return auth.Session{}, err
+		return "", auth.Session{}, err
 	}
-	return h.session(req, token, renew)
+	sess, err := h.session(req, token, renew)
+	return token, sess, err
 }
 
 // bearerToken is the front end's reading of the Authorization header of a
@@ -244,6 +251,7 @@ func (h *Handler) session(req *request, token string, renew bool) (auth.Session,
 	}
 	if err != nil || stamp != sess.Stamp {
 		h.deps.Sessions.Revoke(token)
+		h.clearSessionGlobals(token)
 		return auth.Session{}, invalid
 	}
 	// Nor may it have turned on two-step verification since: such an
@@ -254,6 +262,7 @@ func (h *Handler) session(req *request, token string, renew bool) (auth.Session,
 	}
 	if err != nil || mfa {
 		h.deps.Sessions.Revoke(token)
+		h.clearSessionGlobals(token)
 		return auth.Session{}, invalid
 	}
 	// So must its privilege set's fmrest capability, however it was withdrawn
@@ -265,6 +274,7 @@ func (h *Handler) session(req *request, token string, renew bool) (auth.Session,
 	}
 	if !allowed {
 		h.deps.Sessions.Revoke(token)
+		h.clearSessionGlobals(token)
 		return auth.Session{}, invalid
 	}
 	if renew {

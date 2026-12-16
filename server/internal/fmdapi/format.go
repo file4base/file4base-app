@@ -11,6 +11,7 @@ import (
 
 	"github.com/file4base/file4base-app/server/internal/calc"
 	"github.com/file4base/file4base-app/server/internal/containermeta"
+	"github.com/file4base/file4base-app/server/internal/data"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/repetition"
 	"github.com/file4base/file4base-app/server/internal/schema"
@@ -54,19 +55,30 @@ func formatFieldValue(
 		}
 	}
 
-	// Evaluate calculation fields when stored/unstored value is nil (e.g.
-	// division by zero "?" or Time calculation over permissive duration).
-	if kind == "calculation" && evalFn != nil && (rawVal == nil || result == "time") {
+	// Evaluate calculation fields when stored/unstored value is nil, Time
+	// calculation over permissive duration, or unstored calculation (so
+	// calculations referencing globals see per-session PATCH .../globals edits).
+	unstoredCalc := false
+	if kind == "calculation" && f.Column.CalculationFormula != nil {
+		if stored := data.ReadStoredCalculation(*f.Column.CalculationFormula).Stored; stored != nil && !*stored {
+			unstoredCalc = true
+		}
+	}
+	if kind == "calculation" && evalFn != nil && (rawVal == nil || result == "time" || (unstoredCalc && result != "container")) {
 		if ev, ok := evalFn(f, rep, row); ok {
 			rawVal = ev
 			hasSrc = false
 		}
 	}
 
-	// Container fields / container calculations emit streaming URLs.
+	// Container fields / container calculations emit streaming URLs (or a plain
+	// text literal when a session set the global container via PATCH .../globals).
 	if result == "container" {
 		if rawVal == nil {
 			return ""
+		}
+		if pt, ok := rawVal.(plainContainerText); ok {
+			return string(pt)
 		}
 		b64, _ := rawVal.(string)
 		if strings.TrimSpace(b64) == "" {

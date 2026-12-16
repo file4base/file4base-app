@@ -30,6 +30,7 @@ type recordCtx struct {
 	req        *request
 	query      Value
 	sess       auth.Session
+	tokenHash  string
 	driver     dbal.DatabaseDriver
 	svc        *schema.Service
 	reader     *data.Service
@@ -309,6 +310,7 @@ func (h *Handler) prepareRecordCtx(req *request, spec endpointSpec) (*recordCtx,
 		req:          req,
 		query:        q,
 		sess:         sess,
+		tokenHash:    hashToken(token),
 		driver:       driver,
 		svc:          svc,
 		reader:       layoutDataReader(driver, svc, sess),
@@ -382,6 +384,7 @@ func (rc *recordCtx) loadDataset(ctx context.Context, table string) (*tableDatas
 		if err := rc.reader.AttachContainerMeta(ctx, table, all); err != nil {
 			return nil, err
 		}
+		rc.overlaySessionGlobals(table, all)
 	}
 	ids := make([]string, 0, len(all))
 	for _, r := range all {

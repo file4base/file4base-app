@@ -27,9 +27,6 @@ find/requests@vLatest two-finds-or status
 find/scripts@v1 script-after-find status
 find/scripts@v2 script-after-find status
 find/scripts@vLatest script-after-find status
-globals/patch@v1 set-text status
-globals/patch@v2 set-text status
-globals/patch@vLatest set-text status
 locking/record_lock@v1 edit-while-uploading background.status
 locking/record_lock@v2 edit-while-uploading background.status
 locking/record_lock@vLatest edit-while-uploading background.status
