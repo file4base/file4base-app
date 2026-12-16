@@ -962,8 +962,9 @@ export async function renderAccessPaths(main, ctx) {
       el('p', { class: 'hint', text: `Configured via ${dapi.env_var || 'FILE4BASE_DATA_API_DATABASES'}` })),
     el('section', { class: 'stat-card' },
       el('div', { class: 'stat-label', text: 'OData (/fmi/odata/v4)' }),
-      el('div', { class: 'stat-value' }, el('span', { class: 'tag', text: 'reserved' })),
-      el('p', { class: 'stat-meta', text: 'Planned read-first OData v4 connector (#208).' })),
+      el('div', { class: 'stat-value' }, statusBadgeFor(odata.enabled ? 'enabled' : 'off')),
+      el('p', { class: 'stat-meta', text: 'OData v4 REST connector with fmodata & field privileges (#208).' }),
+      el('p', { class: 'hint', text: `Configured via ${odata.env_var || 'FILE4BASE_DATA_API_DATABASES'}` })),
   );
 
   const dapiCard = el('section', { class: 'card' },

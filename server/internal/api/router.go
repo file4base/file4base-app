@@ -13,6 +13,7 @@ import (
 	"github.com/file4base/file4base-app/server/internal/crypto"
 	"github.com/file4base/file4base-app/server/internal/dbal"
 	"github.com/file4base/file4base-app/server/internal/fmdapi"
+	"github.com/file4base/file4base-app/server/internal/fmodata"
 	"github.com/file4base/file4base-app/server/internal/mail"
 	"github.com/file4base/file4base-app/server/internal/realtime"
 	"github.com/go-chi/chi/v5"
@@ -171,8 +172,9 @@ func Mount(r chi.Router, dbMgr *dbal.MultiDatabaseManager, sessions *auth.Store,
 		throttle = DefaultLoginThrottle()
 	}
 
-	// The Data API, when it serves a database.
+	// The Data API and OData v4 endpoints, when databases are exposed.
 	var dataAPI *fmdapi.Handler
+	var odataAPI *fmodata.Handler
 	if opts.DataAPI != nil && len(opts.DataAPI.Databases) > 0 {
 		deps := fmdapi.Deps{
 			Databases: dbMgr,
@@ -184,6 +186,7 @@ func Mount(r chi.Router, dbMgr *dbal.MultiDatabaseManager, sessions *auth.Store,
 			deps.ServerAccounts = controlStore
 		}
 		dataAPI = fmdapi.New(*opts.DataAPI, deps)
+		odataAPI = fmodata.New(*opts.DataAPI, deps)
 	}
 
 	schemaHandler := NewSchemaHandler()
@@ -243,12 +246,16 @@ func Mount(r chi.Router, dbMgr *dbal.MultiDatabaseManager, sessions *auth.Store,
 	// so it sits outside the bearer-header auth middleware.
 	r.Get("/api/v1/realtime", realtimeHandler.ServeWS)
 
-	// The FileMaker Data API has its own authentication and envelope, and
-	// stays outside the payload-encryption channel.
+	// The FileMaker Data API and OData v4 have their own authentication and
+	// envelopes, and stay outside the payload-encryption channel.
 	if dataAPI != nil {
 		r.Handle("/fmi/data", dataAPI)
 		r.Handle("/fmi/data/*", dataAPI)
 		r.Handle("/Streaming/MainDB/*", dataAPI)
+	}
+	if odataAPI != nil {
+		r.Handle("/fmi/odata/v4", odataAPI)
+		r.Handle("/fmi/odata/v4/*", odataAPI)
 	}
 
 	publicCryptoLimit := int64(1 << 20)

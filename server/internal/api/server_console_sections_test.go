@@ -87,7 +87,8 @@ func TestConsoleSections_SolutionsBackupsMaintenanceSettings(t *testing.T) {
 	assert.Equal(t, []string{"https://console.example.lan"}, settings.AccessPaths.WebClient.CORSAllowedOrigins)
 	assert.True(t, settings.AccessPaths.DataAPI.Enabled)
 	assert.Len(t, settings.AccessPaths.DataAPI.Databases, 1)
-	assert.Equal(t, "reserved", settings.AccessPaths.OData.Status)
+	assert.True(t, settings.AccessPaths.OData.Enabled)
+	assert.Equal(t, "active", settings.AccessPaths.OData.Status)
 
 	// 2. Telemetry carries accurate server version and DB pool counts.
 	var telem struct {

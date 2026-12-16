@@ -3270,3 +3270,18 @@ Phase P3 adds the metadata endpoints, and Phase P4 adds record reads and contain
 A layout is named as written in its menu, in any case; an unknown layout, or one the account has no access to, answers `500`, code `105`. The description follows the layout's own definition (`docs/specs/layout_schema.json`): an object that says its portal (`portal`, `""` for none), as a migrated one does, is where it says; any other is in the first portal of its panel whose bounds hold it wholly, as the client draws it. Field options come from the field (`type`, `result` and the validation and auto-enter facts), and `id` from FileMaker's own field id when the field was migrated. Fields marked `no_access` in the active privilege set are excluded from layout metadata and returned as `"<No Access>"` in record reads ([#233](https://github.com/file4base/file4base-app/issues/233)).
 
 A Data API session is a session kind of its own: it is never accepted by `/api/v1`, and an `/api/v1` session is never accepted here. It expires after `FILE4BASE_DATA_API_SESSION_TTL` without a call (`401`, code `952`), and is revoked as soon as its account is deleted, disabled, demoted or given another password. Script execution (`GET .../script/{scriptName}` and `script`/`script.prerequest`/`script.presort` hooks), session globals (`PATCH .../globals`), and per-record write/container-upload locking (`500`, code `301 Record is in use by another user`) are active across `v1`, `v2`, and `vLatest`. Server accounts and accounts with two-step verification cannot sign in yet (`401`, code `212`). Replies carry no CORS or trace headers, and the request log redacts the token of a sign-out path. The bundled Web Client's Nginx proxies `/fmi/data` to the API over its own TLS and keeps it out of its access log; FileMaker clients should use that HTTPS address rather than the API's plain port.
+
+### FileMaker OData v4 (`/fmi/odata/v4`, `#208` phase P13)
+
+When `FILE4BASE_DATA_API_DATABASES` lists exposed databases, File4Base also serves OData v4 at `/fmi/odata/v4/{database}` over HTTP Basic authentication for local database accounts granted the `fmodata` extended privilege (or `owner` role), enforcing `TableAccess`, `TableRights`, and field-level `no_access`/`view_only` restrictions:
+
+| Endpoint | Notes |
+|---|---|
+| `GET /fmi/odata/v4/{database}` | Service document listing readable entity sets (`@odata.context`, `value`). |
+| `GET /fmi/odata/v4/{database}/$metadata` | OData v4 EDMX XML schema for readable tables and non-`no_access` columns. |
+| `GET /fmi/odata/v4/{database}/{entitySet}` | Collection read supporting `$select`, `$filter` (`eq`, `ne`, `gt`, `ge`, `lt`, `le`, `and`, `or`, `contains`, `startswith`, `endswith`), `$orderby`, `$top`, `$skip`, and `$count=true`. |
+| `GET /fmi/odata/v4/{database}/{entitySet}/$count` | Matching entity count (`text/plain`). |
+| `GET /fmi/odata/v4/{database}/{entitySet}({key})` | Single entity by row `id` or numeric `recordId`. |
+| `POST /fmi/odata/v4/{database}/{entitySet}` | Create entity (`201 Created`). |
+| `PATCH /fmi/odata/v4/{database}/{entitySet}({key})` | Update entity (`200 OK`). |
+| `DELETE /fmi/odata/v4/{database}/{entitySet}({key})` | Delete entity (`204 No Content`). |

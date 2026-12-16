@@ -364,3 +364,36 @@ func (s *Service) ScriptAccess(ctx context.Context, userID, scriptID string) (st
 	}
 	return scriptsDefault, nil
 }
+
+// AccountAllowsFMOData reports whether userID holds the FileMaker OData
+// extended privilege (fmodata) via its privilege set or owner role.
+// Server account mirrors always return false.
+func (s *Service) AccountAllowsFMOData(ctx context.Context, userID string) (bool, error) {
+	if IsServerAccountMirror(userID) {
+		return false, nil
+	}
+	st := s.privilegeSetStore()
+	var role string
+	if err := st.queryRow(ctx, `SELECT role FROM sys_users WHERE id = ?`, userID).Scan(&role); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed reading account: %w", err)
+	}
+	if role == roleOwner {
+		return true, nil
+	}
+	setID, err := st.accountSetID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, errNoPrivilegeSet) {
+			return false, nil
+		}
+		return false, err
+	}
+	var fullAccess, fmodata bool
+	if err := st.queryRow(ctx, `SELECT full_access, fmodata FROM sys_privilege_sets WHERE id = ?`, setID).
+		Scan(&fullAccess, &fmodata); err != nil {
+		return false, fmt.Errorf("failed reading privilege set: %w", err)
+	}
+	return fullAccess || fmodata, nil
+}

@@ -276,8 +276,10 @@ func (h *ServerAdminHandler) GetServerSettings(w http.ResponseWriter, r *http.Re
 				"env_var":             "FILE4BASE_DATA_API_DATABASES",
 			},
 			"odata": map[string]any{
-				"enabled": false,
-				"status":  "reserved",
+				"enabled":   dataAPIEnabled,
+				"status":    map[bool]string{true: "active", false: "disabled"}[dataAPIEnabled],
+				"databases": dataAPIAliases,
+				"env_var":   "FILE4BASE_DATA_API_DATABASES",
 			},
 		},
 	})
