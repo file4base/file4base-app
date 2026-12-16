@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +19,90 @@ import (
 	"github.com/file4base/file4base-app/server/internal/repetition"
 	"github.com/file4base/file4base-app/server/internal/schema"
 )
+
+// MigrationXMLLimits are the per-table FMPXMLRESULT limits used during
+// migration (#282), replacing dataio.DefaultLimits() (25 MiB / 100,000 rows).
+var MigrationXMLLimits = dataio.Limits{
+	MaxBytes:   2 << 30, // 2 GiB (int64, safe on 32-bit ARM)
+	MaxRows:    5_000_000,
+	MaxColumns: 2048,
+}
+
+type xmlDatasetInput struct {
+	key      string
+	inline   string
+	filePath string
+}
+
+func collectXMLDatasets(req MigrationRequest) []xmlDatasetInput {
+	var out []xmlDatasetInput
+	for k, v := range req.DataFiles {
+		if strings.TrimSpace(v) == "" {
+			continue
+		}
+		out = append(out, xmlDatasetInput{key: k, inline: v})
+	}
+	for k, p := range req.dataFilePaths {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		out = append(out, xmlDatasetInput{key: k, filePath: p})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].key != out[j].key {
+			return out[i].key < out[j].key
+		}
+		return out[i].filePath < out[j].filePath
+	})
+	return out
+}
+
+func parseMigrationXMLDataset(ds xmlDatasetInput) (*dataio.Table, error) {
+	if ds.filePath != "" {
+		f, err := os.Open(ds.filePath)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+
+		var sniff [4096]byte
+		n, err := io.ReadFull(f, sniff[:])
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, err
+		}
+		if IsFMP12Binary(ds.key, sniff[:n]) {
+			return nil, ErrBinaryFMP12
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
+		parsed, err := dataio.ParseFMPXMLResult(f, MigrationXMLLimits)
+		if err == nil || !errors.Is(err, dataio.ErrNotFMPXMLResult) {
+			return parsed, err
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
+		raw, err := io.ReadAll(io.LimitReader(f, MigrationXMLLimits.MaxBytes+1))
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(raw)) > MigrationXMLLimits.MaxBytes {
+			return nil, fmt.Errorf("%w: exceeds the limit of %d bytes", dataio.ErrSourceTooLarge, MigrationXMLLimits.MaxBytes)
+		}
+		return dataio.Parse(raw, dataio.Options{Format: dataio.FormatXML, Limits: MigrationXMLLimits})
+	}
+
+	xmlContent := strings.TrimSpace(ds.inline)
+	if IsFMP12Binary(ds.key, []byte(xmlContent)) {
+		return nil, ErrBinaryFMP12
+	}
+	parsed, err := dataio.ParseFMPXMLResult(strings.NewReader(xmlContent), MigrationXMLLimits)
+	if err == nil || !errors.Is(err, dataio.ErrNotFMPXMLResult) {
+		return parsed, err
+	}
+	return dataio.Parse([]byte(xmlContent), dataio.Options{Format: dataio.FormatXML, Limits: MigrationXMLLimits})
+}
 
 // populateDataRows populates tableRows from optional FMPXMLRESULT data files
 // and/or an attached binary .fmp12 file (base64-encoded in req.FMP12Base64).
@@ -35,20 +121,10 @@ func populateDataRows(
 	fieldNamesByTable map[string]*fieldNameMap,
 ) error {
 	// 1. Parse optional FMPXMLRESULT / XML data files per table
-	if len(req.DataFiles) > 0 {
-		tableKeys := make([]string, 0, len(req.DataFiles))
-		for k := range req.DataFiles {
-			tableKeys = append(tableKeys, k)
-		}
-		sort.Strings(tableKeys)
-		for _, rawTableKey := range tableKeys {
-			xmlContent := strings.TrimSpace(req.DataFiles[rawTableKey])
-			if xmlContent == "" {
-				continue
-			}
-			if IsFMP12Binary(rawTableKey, []byte(xmlContent)) {
-				return ErrBinaryFMP12
-			}
+	if xmlDatasets := collectXMLDatasets(req); len(xmlDatasets) > 0 {
+		seenTargets := map[string]bool{}
+		for _, ds := range xmlDatasets {
+			rawTableKey := ds.key
 			sqlTable := canonicalTableName[strings.ToLower(strings.TrimSpace(rawTableKey))]
 			if sqlTable == "" {
 				sqlTable = sanitizeIdentifier(rawTableKey)
@@ -62,14 +138,38 @@ func populateDataRows(
 				})
 				continue
 			}
-			parsed, err := dataio.Parse([]byte(xmlContent), dataio.Options{Format: dataio.FormatXML})
+			if seenTargets[sqlTable] {
+				addReportItem(report, ReportItem{
+					Category:   CategoryRejected,
+					Domain:     "data",
+					SourceName: rawTableKey,
+					TargetName: sqlTable,
+					Detail:     fmt.Sprintf("Duplicate data file for table %q was rejected", sqlTable),
+				})
+				continue
+			}
+			seenTargets[sqlTable] = true
+			parsed, err := parseMigrationXMLDataset(ds)
 			if err != nil {
+				if errors.Is(err, ErrBinaryFMP12) {
+					return ErrBinaryFMP12
+				}
 				addReportItem(report, ReportItem{
 					Category:   CategoryRejected,
 					Domain:     "data",
 					SourceName: rawTableKey,
 					TargetName: sqlTable,
 					Detail:     fmt.Sprintf("Failed parsing FMPXMLRESULT / XML records: %v", err),
+				})
+				continue
+			}
+			if parsed.Truncated {
+				addReportItem(report, ReportItem{
+					Category:   CategoryRejected,
+					Domain:     "data",
+					SourceName: rawTableKey,
+					TargetName: sqlTable,
+					Detail:     fmt.Sprintf("FMPXMLRESULT / XML dataset exceeds the migration row limit (%d rows); no rows from this dataset were accepted", MigrationXMLLimits.MaxRows),
 				})
 				continue
 			}
@@ -189,6 +289,18 @@ func populateDataRows(
 				Detail:     detail,
 			})
 			reportUnnumberedRecords(report, rawTableKey, sqlTable, unnumbered)
+			if unnumbered > 0 {
+				report.Counts.RecordsRenumbered += unnumbered
+				report.RecordIdentityWarnings = append(report.RecordIdentityWarnings, TableIdentityWarning{
+					Table:             sqlTable,
+					Source:            "xml",
+					TotalRecords:      len(rows),
+					RenumberedRecords: unnumbered,
+					ModIDsPreserved:   true,
+					Detail: fmt.Sprintf("%d of %d record(s) in table %q did not carry a unique valid RECORDID and will be assigned new recordId values after the numbered records",
+						unnumbered, len(rows), sqlTable),
+				})
+			}
 			reportSourceTexts(report, rawTableKey, sqlTable, rows, locale)
 		}
 	}
@@ -340,9 +452,30 @@ func populateDataRows(
 					Detail:     detail,
 				})
 				reportSourceTexts(report, tbl+" (.fmp12)", tbl, rows, locale)
-				// Counted on the rows, as a page tree read the older way
-				// (HBAM2) gives none its record ID.
-				reportUnnumberedRecords(report, tbl+" (.fmp12)", tbl, unnumberedRows(rows))
+				renumbered := unnumberedRows(rows)
+				if renumbered > 0 {
+					report.Counts.RecordsRenumbered += renumbered
+					reportUnnumberedRecords(report, tbl+" (.fmp12)", tbl, renumbered)
+					report.RecordIdentityWarnings = append(report.RecordIdentityWarnings, TableIdentityWarning{
+						Table:             tbl,
+						Source:            "native",
+						TotalRecords:      len(rows),
+						RenumberedRecords: renumbered,
+						ModIDsPreserved:   false,
+						Detail: fmt.Sprintf("%d of %d record(s) in table %q will be renumbered (record token outside supported 1-3 byte range) and all records will start at modId 0; export this table as FMPXMLRESULT (multipart data:<Table>) to preserve exact recordId and modId",
+							renumbered, len(rows), tbl),
+					})
+				} else {
+					report.RecordIdentityWarnings = append(report.RecordIdentityWarnings, TableIdentityWarning{
+						Table:             tbl,
+						Source:            "native",
+						TotalRecords:      len(rows),
+						RenumberedRecords: 0,
+						ModIDsPreserved:   false,
+						Detail: fmt.Sprintf("Native .fmp12 preserves recordId for all %d record(s) in table %q, but does not carry FileMaker's MODID (records start at modId 0); send an FMPXMLRESULT export as a multipart data:<Table> part if exact MODIDs are required",
+							len(rows), tbl),
+					})
+				}
 			}
 		}
 	}

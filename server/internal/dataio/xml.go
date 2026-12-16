@@ -2,7 +2,9 @@ package dataio
 
 import (
 	"encoding/xml"
+	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 )
@@ -229,6 +231,195 @@ func collect(n *node, name string, into *[]*node) {
 		}
 		collect(child, name, into)
 	}
+}
+
+// ParseFMPXMLResult streams a FileMaker FMPXMLRESULT export from r without
+// building an in-memory DOM tree, enforcing limits.MaxBytes, limits.MaxColumns,
+// and limits.MaxRows (#282). Returns ErrNotFMPXMLResult when r holds valid XML
+// that is not an FMPXMLRESULT document.
+func ParseFMPXMLResult(r io.Reader, limits Limits) (*Table, error) {
+	limits = limits.orDefaults()
+	lr := &limitedReader{r: r, remaining: limits.MaxBytes}
+	decoder := xml.NewDecoder(lr)
+	decoder.Strict = false
+	decoder.Entity = xml.HTMLEntity
+
+	var (
+		sawAnyElement bool
+		foundFMPXML   bool
+		inFMPXML      bool
+		fmDepth       int
+		depth         int
+
+		inMetadata  bool
+		inResultset bool
+		inRow       bool
+		inCol       bool
+		inData      bool
+
+		columns   = make([]string, 0, 16)
+		rows      = make([][]string, 0, 64)
+		recordIDs []string
+		modIDs    []string
+		truncated bool
+
+		curRow      []string
+		curRecordID string
+		curModID    string
+		curColParts []string
+		dataBuf     strings.Builder
+	)
+
+	attrValue := func(attrs []xml.Attr, name string) string {
+		for _, a := range attrs {
+			if a.Name.Local == name {
+				return a.Value
+			}
+		}
+		return ""
+	}
+
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if errors.Is(err, errStreamTooLarge) {
+				return nil, fmt.Errorf("%w: exceeds the limit of %d bytes", ErrSourceTooLarge, limits.MaxBytes)
+			}
+			return nil, fmt.Errorf("%w: %v", ErrInvalidSource, err)
+		}
+
+		switch t := token.(type) {
+		case xml.StartElement:
+			sawAnyElement = true
+			depth++
+			if !inFMPXML {
+				if t.Name.Local == "FMPXMLRESULT" && !foundFMPXML {
+					foundFMPXML = true
+					inFMPXML = true
+					fmDepth = depth
+				}
+				continue
+			}
+
+			switch {
+			case depth == fmDepth+1:
+				switch t.Name.Local {
+				case "METADATA":
+					inMetadata = true
+				case "RESULTSET":
+					inResultset = true
+				}
+			case inMetadata && depth == fmDepth+2 && t.Name.Local == "FIELD":
+				if len(columns) >= limits.MaxColumns {
+					return nil, fmt.Errorf("%w: %d columns, and the limit is %d",
+						ErrSourceTooLarge, len(columns)+1, limits.MaxColumns)
+				}
+				name := attrValue(t.Attr, "NAME")
+				if name == "" {
+					name = fmt.Sprintf("Column %d", len(columns)+1)
+				}
+				columns = append(columns, name)
+			case inResultset && depth == fmDepth+2 && t.Name.Local == "ROW":
+				if len(rows) >= limits.MaxRows {
+					truncated = true
+					goto done
+				}
+				inRow = true
+				curRow = make([]string, 0, len(columns))
+				curRecordID = attrValue(t.Attr, "RECORDID")
+				curModID = attrValue(t.Attr, "MODID")
+			case inRow && depth == fmDepth+3 && t.Name.Local == "COL":
+				inCol = true
+				curColParts = curColParts[:0]
+			case inCol && depth == fmDepth+4 && t.Name.Local == "DATA":
+				inData = true
+				dataBuf.Reset()
+			}
+
+		case xml.EndElement:
+			if inFMPXML {
+				switch {
+				case inData && depth == fmDepth+4 && t.Name.Local == "DATA":
+					curColParts = append(curColParts, dataBuf.String())
+					inData = false
+				case inCol && depth == fmDepth+3 && t.Name.Local == "COL":
+					curRow = append(curRow, strings.Join(curColParts, "\x1d"))
+					inCol = false
+				case inRow && depth == fmDepth+2 && t.Name.Local == "ROW":
+					rows = append(rows, curRow)
+					recordIDs = append(recordIDs, strings.TrimSpace(curRecordID))
+					modIDs = append(modIDs, strings.TrimSpace(curModID))
+					inRow = false
+				case depth == fmDepth+1:
+					if t.Name.Local == "METADATA" {
+						inMetadata = false
+					} else if t.Name.Local == "RESULTSET" {
+						inResultset = false
+					}
+				case depth == fmDepth && t.Name.Local == "FMPXMLRESULT":
+					inFMPXML = false
+					inMetadata = false
+					inResultset = false
+					inRow = false
+					inCol = false
+					inData = false
+				}
+			}
+			if depth > 0 {
+				depth--
+			}
+
+		case xml.CharData:
+			if inData && depth == fmDepth+4 {
+				dataBuf.Write(t)
+			}
+		}
+	}
+
+done:
+	if !sawAnyElement {
+		return nil, fmt.Errorf("%w: the file holds no XML elements", ErrInvalidSource)
+	}
+	if !foundFMPXML || (len(columns) == 0 && len(rows) == 0) {
+		return nil, ErrNotFMPXMLResult
+	}
+	return &Table{
+		Columns:   columns,
+		Rows:      rows,
+		Truncated: truncated,
+		RecordIDs: recordIDs,
+		ModIDs:    modIDs,
+	}, nil
+}
+
+var errStreamTooLarge = errors.New("stream exceeds byte limit")
+
+type limitedReader struct {
+	r         io.Reader
+	remaining int64
+}
+
+func (l *limitedReader) Read(p []byte) (int, error) {
+	if l.remaining <= 0 {
+		var probe [1]byte
+		n, err := l.r.Read(probe[:])
+		if n > 0 {
+			return 0, errStreamTooLarge
+		}
+		if err != nil {
+			return 0, err
+		}
+		return 0, io.EOF
+	}
+	if int64(len(p)) > l.remaining {
+		p = p[:l.remaining]
+	}
+	n, err := l.r.Read(p)
+	l.remaining -= int64(n)
+	return n, err
 }
 
 // parseFMPXMLResult reads the grammar FileMaker exports, where the field names

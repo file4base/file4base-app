@@ -2,6 +2,7 @@ package dataio_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -293,4 +294,59 @@ func TestSample(t *testing.T) {
 	assert.Len(t, table.Sample(2), 2)
 	assert.Len(t, table.Sample(10), 3)
 	assert.Len(t, table.Sample(0), 3)
+}
+
+func TestParseFMPXMLResultStreaming(t *testing.T) {
+	t.Run("preserves metadata, whitespace, repetitions, recordId, and modId", func(t *testing.T) {
+		xmlDoc := `<?xml version="1.0" encoding="UTF-8"?>
+			<FMPXMLRESULT xmlns="http://www.filemaker.com/fmpxmlresult">
+			  <METADATA>
+			    <FIELD NAME="Code" TYPE="TEXT"/>
+			    <FIELD NAME="" TYPE="TEXT"/>
+			    <FIELD NAME="Tags" TYPE="TEXT"/>
+			  </METADATA>
+			  <RESULTSET FOUND="2">
+			    <ROW MODID="7" RECORDID="42">
+			      <COL><DATA>  spaced  </DATA></COL>
+			      <COL><DATA>   </DATA></COL>
+			      <COL><DATA>a</DATA><DATA>b</DATA></COL>
+			    </ROW>
+			    <ROW MODID="0" RECORDID="43">
+			      <COL><DATA/></COL>
+			      <COL><DATA>ok</DATA></COL>
+			      <COL><DATA>solo</DATA></COL>
+			    </ROW>
+			  </RESULTSET>
+			</FMPXMLRESULT>`
+		table, err := dataio.ParseFMPXMLResult(strings.NewReader(xmlDoc), dataio.Limits{})
+		require.NoError(t, err)
+		assert.False(t, table.Truncated)
+		assert.Equal(t, []string{"Code", "Column 2", "Tags"}, table.Columns)
+		assert.Equal(t, [][]string{
+			{"  spaced  ", "   ", "a\x1db"},
+			{"", "ok", "solo"},
+		}, table.Rows)
+		assert.Equal(t, []string{"42", "43"}, table.RecordIDs)
+		assert.Equal(t, []string{"7", "0"}, table.ModIDs)
+	})
+
+	t.Run("returns ErrNotFMPXMLResult for generic repeating XML", func(t *testing.T) {
+		_, err := dataio.ParseFMPXMLResult(strings.NewReader(`<rows><row><a>1</a></row></rows>`), dataio.Limits{})
+		assert.True(t, errors.Is(err, dataio.ErrNotFMPXMLResult))
+	})
+
+	t.Run("enforces MaxBytes, MaxColumns, and MaxRows", func(t *testing.T) {
+		doc := `<FMPXMLRESULT><METADATA><FIELD NAME="A"/><FIELD NAME="B"/></METADATA><RESULTSET><ROW><COL><DATA>1</DATA></COL><COL><DATA>2</DATA></COL></ROW><ROW><COL><DATA>3</DATA></COL><COL><DATA>4</DATA></COL></ROW></RESULTSET></FMPXMLRESULT>`
+
+		_, err := dataio.ParseFMPXMLResult(strings.NewReader(doc), dataio.Limits{MaxBytes: 32})
+		assert.ErrorIs(t, err, dataio.ErrSourceTooLarge)
+
+		_, err = dataio.ParseFMPXMLResult(strings.NewReader(doc), dataio.Limits{MaxColumns: 1})
+		assert.ErrorIs(t, err, dataio.ErrSourceTooLarge)
+
+		table, err := dataio.ParseFMPXMLResult(strings.NewReader(doc), dataio.Limits{MaxRows: 1})
+		require.NoError(t, err)
+		assert.True(t, table.Truncated)
+		assert.Len(t, table.Rows, 1)
+	})
 }

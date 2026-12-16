@@ -1196,6 +1196,7 @@ func (h *SolutionHandler) MigratePreflight(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
+	defer in.Close()
 
 	converted, err := in.convert()
 	if err != nil {
@@ -1237,6 +1238,7 @@ func (h *SolutionHandler) MigrateApply(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	defer in.Close()
 	req := in.req
 
 	targetDB := strings.ToLower(strings.TrimSpace(req.TargetDatabase))
@@ -1262,9 +1264,11 @@ func (h *SolutionHandler) MigrateApply(w http.ResponseWriter, r *http.Request) {
 		writeMigrationConversionError(w, r, err, "Migration Conversion Error")
 		return
 	}
-	// The records have been read out of the native copy; its bytes are not
-	// needed for the rest of a request that may run for minutes.
+	// The records have been read out of the native copy and any spooled
+	// data files; neither is needed for the rest of a request that may run
+	// for minutes.
 	in.native = nil
+	in.Close()
 
 	// Attached data must not become a successful schema-only or partial import
 	// after extraction/conversion fails. Refuse before any target write.

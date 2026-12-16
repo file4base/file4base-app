@@ -2441,42 +2441,50 @@ An occurrence of a table of another FileMaker file is migrated unbound (§ 18) a
 ```
 `table` is present when the document names it. A field the document names by id only appears in `fields` as `#<id>`, with a `manual_action_required` item listing the ids. `suggested_database` is the one installed solution whose database or solution name matches a path of the data source, when exactly one does; `cycle` (signed-in callers only) is `true` when that solution's own external occurrences lead back to the file being migrated. Nothing is bound: bind each reference after installing both files. `/apply` returns the same report.
 
-#### Uploading a native copy (`multipart/form-data`)
+#### Uploading a native copy or large `FMPXMLRESULT` exports (`multipart/form-data`)
 
 A JSON request is limited to 64 MiB, base64 included, and is answered with
-`413 Migration Request Too Large` above it. A native `.fmp12` copy of any
-production size is sent instead as `multipart/form-data` to the same endpoint
-(preflight and apply alike), with these parts:
+`413 Migration Request Too Large` above it. A native `.fmp12` copy or large
+per-table `FMPXMLRESULT` exports of any production size are sent instead as
+`multipart/form-data` to the same endpoint (preflight and apply alike), with
+these parts:
 
 | Part | Required | Content |
 |---|---|---|
 | `request` | yes | The JSON request object above, without `fmp12_base64` (at most 64 MiB). |
 | `native` | no | The native database copy, raw bytes (no base64). |
 | `design` | no | The design document, raw. Use it instead of `design_xml`, not together with it. |
+| `data:<Table>` | no | One `FMPXMLRESULT` / XML record export for `<Table>`, streamed to disk and parsed without the 25 MiB / 100,000-row import limits (up to `2 GiB`, `5,000,000` rows, and `2,048` columns per table; truncated datasets are rejected). Do not repeat a table already sent in `request.data_files`. |
 
 ```sh
 curl -H "Authorization: Bearer $TOKEN" \
   -F 'request={"source_locale":"fr-FR"};type=application/json' \
   -F 'design=@/private/design.xml' \
-  -F 'native=@/private/source.fmp12' \
+  -F 'data:Visits=@/private/Visits.xml' \
   https://file4base.example/api/v1/solutions/migrate/preflight
 ```
 
 The upload is written to a private temporary file (`MIGRATION_UPLOAD_DIR`) as
-it arrives and read back once, so the server never holds a base64 copy of it,
-and it is removed before the conversion starts. Its total size is limited by
-`MIGRATION_MAX_UPLOAD_BYTES` (default 2 GiB) for a signed-in session; without a
-session (only possible with `ALLOW_PUBLIC_DATABASE_CREATION`) the 64 MiB JSON
-ceiling still applies. Above the limit the answer is
-`413 Migration Upload Too Large`. A missing `request` part, an unknown or
-repeated part, an empty `native` part, or a native copy sent both as a part and
-as `fmp12_base64` is `400 Invalid Multipart Request`. The conversion, the
-report and the `422` refusals are the same as for the JSON form. Both
-migration routes may run for `MIGRATION_REQUEST_TIMEOUT` (default 30 minutes),
-upload included. Do not wrap the upload in the payload-encryption channel
-(`X-File4Base-Encrypted`): the server holds an encrypted body in memory and
-caps it at 512 MiB. The File4Base client sends it unwrapped; serve the API
-over TLS.
+it arrives (`native` is read once; `data:<Table>` parts are streamed directly
+from disk without building an XML DOM) and removed when the request finishes.
+Its total size is limited by `MIGRATION_MAX_UPLOAD_BYTES` (default 2 GiB) for
+a signed-in session; without a session (only possible with
+`ALLOW_PUBLIC_DATABASE_CREATION`) the 64 MiB JSON ceiling still applies. Above
+the limit the answer is `413 Migration Upload Too Large`. A missing `request`
+part, an unknown or repeated part, an empty `native` or `data:<Table>` part,
+or a table/native copy sent both as a part and in `request` is
+`400 Invalid Multipart Request`. The conversion, the report and the `422`
+refusals are the same as for the JSON form. Both migration routes may run for
+`MIGRATION_REQUEST_TIMEOUT` (default 30 minutes), upload included. Do not wrap
+the upload in the payload-encryption channel (`X-File4Base-Encrypted`): the
+server holds an encrypted body in memory and caps it at 512 MiB. The File4Base
+client sends it unwrapped; serve the API over TLS.
+
+When a native `.fmp12` file renumbers records (or drops FileMaker's `MODID`) or
+an XML export has unnumbered rows, `report.counts.records_renumbered` counts
+the renumbered records and `report.record_identity_warnings` lists each
+affected table with `table`, `source`, `total_records`, `renumbered_records`,
+`mod_ids_preserved`, and `detail` before `apply`.
 
 The local command below audits a copy without any upload:
 
@@ -2485,6 +2493,9 @@ go run ./cmd/migration-preflight -design /private/design.xml \
   -native /private/source.fmp12 -native-date-order dmy -source-locale fr-FR \
   -report /private/new-migration-report.json
 ```
+
+Use `-data Table=/path/to/export.xml` (repeatable, with or without `-native`)
+to audit `FMPXMLRESULT` files locally.
 
 The report path must be new and is created with mode `0600`; its contents may
 contain confidential design information. The command writes that report only,

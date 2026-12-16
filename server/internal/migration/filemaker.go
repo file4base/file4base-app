@@ -65,6 +65,7 @@ type SummaryCounts struct {
 	Accounts          int `json:"accounts"`
 	RecordsReady      int `json:"records_ready"`
 	RecordsDetected   int `json:"records_detected,omitempty"`
+	RecordsRenumbered int `json:"records_renumbered,omitempty"`
 	PreservedCount    int `json:"preserved_count"`
 	TranslatedCount   int `json:"translated_count"`
 	UnsupportedCount  int `json:"unsupported_count"`
@@ -107,6 +108,20 @@ type ConversionReport struct {
 	// ExternalOccurrences lists the occurrences of another file's tables,
 	// which are migrated unbound (#107).
 	ExternalOccurrences []ExternalOccurrenceReport `json:"external_occurrences,omitempty"`
+	// RecordIdentityWarnings lists per-table warnings when records will be
+	// renumbered or will lose FileMaker's MODID (#282).
+	RecordIdentityWarnings []TableIdentityWarning `json:"record_identity_warnings,omitempty"`
+}
+
+// TableIdentityWarning warns at preflight and apply when a table's records
+// will be renumbered or will not preserve FileMaker's MODID (#282).
+type TableIdentityWarning struct {
+	Table             string `json:"table"`
+	Source            string `json:"source"` // "native" or "xml"
+	TotalRecords      int    `json:"total_records"`
+	RenumberedRecords int    `json:"renumbered_records"`
+	ModIDsPreserved   bool   `json:"mod_ids_preserved"`
+	Detail            string `json:"detail"`
 }
 
 // MigrationRequest is the payload accepted by the preflight and apply endpoints.
@@ -143,6 +158,16 @@ type MigrationRequest struct {
 	// (such as migration-preflight -external-containers). Never populated from
 	// HTTP JSON input.
 	externalContainerResolver externalContainerResolver
+
+	// dataFilePaths maps table names to local FMPXMLRESULT / XML file paths
+	// (set by multipart "data:<Table>" uploads and local CLI tools, #282).
+	dataFilePaths map[string]string
+}
+
+// SetDataFilePaths configures file-backed FMPXMLRESULT / XML datasets per
+// table (used by multipart migration uploads and local CLI tools, #282).
+func (r *MigrationRequest) SetDataFilePaths(paths map[string]string) {
+	r.dataFilePaths = paths
 }
 
 // SetExternalContainerDir configures a safe local-directory resolver for

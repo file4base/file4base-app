@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/file4base/file4base-app/server/internal/api"
+	"github.com/file4base/file4base-app/server/internal/data"
 	"github.com/stretchr/testify/require"
 )
 
@@ -288,4 +289,153 @@ func TestAPI_MigrationMultipartRequiresAuthentication(t *testing.T) {
 		}, nil)
 		require.Equal(t, http.StatusUnauthorized, rec.Code, path)
 	}
+}
+
+// Multipart data:<Table> FMPXMLRESULT exports preserve RECORDID and MODID
+// identically to JSON data_files (#282).
+func TestAPI_MigrationMultipartDataFiles(t *testing.T) {
+	h := newAPIHarness(t, api.Options{AllowPublicDatabaseCreation: true})
+	database := uniqueDB("f4b_xml_upload")
+	h.createDatabase(database, "qualifier", "synthetic-test-password")
+	token := h.login(database, "qualifier", "synthetic-test-password")
+
+	xmlRecords := `<FMPXMLRESULT xmlns="http://www.filemaker.com/fmpxmlresult"><METADATA><FIELD NAME="Amount" TYPE="NUMBER"/></METADATA><RESULTSET FOUND="2"><ROW MODID="7" RECORDID="42"><COL><DATA>12</DATA></COL></ROW><ROW MODID="3" RECORDID="99"><COL><DATA>34</DATA></COL></ROW></RESULTSET></FMPXMLRESULT>`
+
+	var viaJSON, viaMultipart migrationCounts
+	rec := h.do(http.MethodPost, "/api/v1/solutions/migrate/preflight", token, map[string]interface{}{
+		"design_xml": nativeVisitsDesign,
+		"data_files": map[string]string{"Visits": xmlRecords},
+	}, &viaJSON)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	rec = h.doMultipart("/api/v1/solutions/migrate/preflight", token, []uploadPart{
+		requestPart(t, map[string]interface{}{}),
+		{name: "design", filename: "Design.xml", body: []byte(nativeVisitsDesign)},
+		{name: "data:Visits", filename: "Visits.xml", body: []byte(xmlRecords)},
+	}, &viaMultipart)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, 2, viaMultipart.Report.Counts.Detected)
+	require.Equal(t, 2, viaMultipart.Report.Counts.Ready)
+	require.Equal(t, viaJSON.Report.Counts, viaMultipart.Report.Counts)
+
+	var result struct {
+		RecordsInserted int `json:"records_inserted"`
+	}
+	rec = h.doMultipart("/api/v1/solutions/migrate/apply", token, []uploadPart{
+		requestPart(t, map[string]interface{}{}),
+		{name: "design", filename: "Design.xml", body: []byte(nativeVisitsDesign)},
+		{name: "data:Visits", filename: "Visits.xml", body: []byte(xmlRecords)},
+	}, &result)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	require.Equal(t, 2, result.RecordsInserted)
+
+	var rows []map[string]interface{}
+	rec = h.do(http.MethodGet, "/api/v1/data/visits/", token, nil, &rows)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Len(t, rows, 2)
+	require.Equal(t, "12", fmt.Sprint(rows[0]["amount"]))
+	require.Equal(t, "34", fmt.Sprint(rows[1]["amount"]))
+
+	driver, err := h.mgr.DriverFor(t.Context(), database)
+	require.NoError(t, err)
+	identities, err := data.NewService(driver).RecordIdentities(t.Context(), "visits", []string{
+		fmt.Sprint(rows[0]["id"]),
+		fmt.Sprint(rows[1]["id"]),
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(42), identities[fmt.Sprint(rows[0]["id"])].RecordID)
+	require.Equal(t, int64(7), identities[fmt.Sprint(rows[0]["id"])].ModID)
+	require.Equal(t, int64(99), identities[fmt.Sprint(rows[1]["id"])].RecordID)
+	require.Equal(t, int64(3), identities[fmt.Sprint(rows[1]["id"])].ModID)
+}
+
+// An FMPXMLRESULT part larger than dataio.DefaultLimits().MaxBytes (25 MiB)
+// is accepted and parsed via streaming multipart upload (#282).
+func TestAPI_MigrationMultipartDataAboveDefaultLimit(t *testing.T) {
+	if testing.Short() {
+		t.Skip("allocates an FMPXMLRESULT payload above 25 MiB")
+	}
+	h := newAPIHarness(t, api.Options{AllowPublicDatabaseCreation: true})
+	database := uniqueDB("f4b_xml_large")
+	h.createDatabase(database, "qualifier", "synthetic-test-password")
+	token := h.login(database, "qualifier", "synthetic-test-password")
+
+	var xmlBuf strings.Builder
+	xmlBuf.WriteString(`<FMPXMLRESULT xmlns="http://www.filemaker.com/fmpxmlresult"><METADATA><FIELD NAME="Amount" TYPE="NUMBER"/></METADATA><RESULTSET>`)
+	row := `<ROW MODID="1" RECORDID="%d"><COL><DATA>1234567890123456789012345678901234567890</DATA></COL></ROW>`
+	// > 26 MiB
+	for i := 1; xmlBuf.Len() < 26<<20; i++ {
+		fmt.Fprintf(&xmlBuf, row, i)
+	}
+	xmlBuf.WriteString(`</RESULTSET></FMPXMLRESULT>`)
+
+	var resp migrationCounts
+	rec := h.doMultipart("/api/v1/solutions/migrate/preflight", token, []uploadPart{
+		requestPart(t, map[string]interface{}{"design_xml": nativeVisitsDesign}),
+		{name: "data:Visits", filename: "Visits.xml", body: []byte(xmlBuf.String())},
+	}, &resp)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, 0, resp.Report.Counts.Rejected)
+	require.Greater(t, resp.Report.Counts.Ready, 100000)
+}
+
+func TestAPI_MigrationMultipartDataInvalid(t *testing.T) {
+	h := newAPIHarness(t, api.Options{AllowPublicDatabaseCreation: true})
+	database := uniqueDB("f4b_xml_invalid")
+	h.createDatabase(database, "qualifier", "synthetic-test-password")
+	token := h.login(database, "qualifier", "synthetic-test-password")
+
+	xmlDoc := `<FMPXMLRESULT><METADATA><FIELD NAME="Amount"/></METADATA><RESULTSET><ROW><COL><DATA>1</DATA></COL></ROW></RESULTSET></FMPXMLRESULT>`
+	base := map[string]interface{}{"design_xml": nativeVisitsDesign}
+
+	cases := []struct {
+		name   string
+		parts  []uploadPart
+		detail string
+	}{
+		{"missing table name", []uploadPart{requestPart(t, base), {name: "data:", body: []byte(xmlDoc)}}, "must name its table"},
+		{"duplicate part case-insensitive", []uploadPart{requestPart(t, base), {name: "data:Visits", body: []byte(xmlDoc)}, {name: "data:visits", body: []byte(xmlDoc)}}, "more than once"},
+		{"empty data part", []uploadPart{requestPart(t, base), {name: "data:Visits"}}, "is empty"},
+		{"data part and data_files", []uploadPart{
+			requestPart(t, map[string]interface{}{"design_xml": nativeVisitsDesign, "data_files": map[string]string{"Visits": xmlDoc}}),
+			{name: "data:Visits", body: []byte(xmlDoc)},
+		}, "not both"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := h.doMultipart("/api/v1/solutions/migrate/preflight", token, tc.parts, nil)
+			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			require.Contains(t, rec.Body.String(), tc.detail)
+		})
+	}
+}
+
+func TestAPI_MigrationPreflightRenumberingWarning(t *testing.T) {
+	h := newAPIHarness(t, api.Options{AllowPublicDatabaseCreation: true})
+	database := uniqueDB("f4b_native_warn")
+	h.createDatabase(database, "qualifier", "synthetic-test-password")
+	token := h.login(database, "qualifier", "synthetic-test-password")
+
+	var resp struct {
+		Report struct {
+			RecordIdentityWarnings []struct {
+				Table             string `json:"table"`
+				Source            string `json:"source"`
+				TotalRecords      int    `json:"total_records"`
+				RenumberedRecords int    `json:"renumbered_records"`
+				ModIDsPreserved   bool   `json:"mod_ids_preserved"`
+				Detail            string `json:"detail"`
+			} `json:"record_identity_warnings"`
+		} `json:"report"`
+	}
+	rec := h.doMultipart("/api/v1/solutions/migrate/preflight", token, []uploadPart{
+		requestPart(t, map[string]interface{}{"design_xml": nativeVisitsDesign}),
+		{name: "native", filename: "Synthetic.fmp12", body: syntheticNativeFile("12", 0)},
+	}, &resp)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Len(t, resp.Report.RecordIdentityWarnings, 1)
+	require.Equal(t, "visits", resp.Report.RecordIdentityWarnings[0].Table)
+	require.Equal(t, "native", resp.Report.RecordIdentityWarnings[0].Source)
+	require.Equal(t, 1, resp.Report.RecordIdentityWarnings[0].TotalRecords)
+	require.False(t, resp.Report.RecordIdentityWarnings[0].ModIDsPreserved)
 }

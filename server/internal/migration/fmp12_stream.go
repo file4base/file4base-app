@@ -327,10 +327,10 @@ type nativeReadOptions struct {
 }
 
 // nativeRecordID is the record ID a record's token in the page tree says:
-// a positive prefix-length integer (hbamPrefixInt, #282).
+// a positive prefix-length integer within dbal.MaxRecordIdentity (hbamPrefixInt, #282).
 func nativeRecordID(token string) (int64, bool) {
 	id, ok := hbamPrefixInt([]byte(token))
-	if !ok || id < 1 {
+	if !ok || id < 1 || int64(id) > dbal.MaxRecordIdentity {
 		return 0, false
 	}
 	return int64(id), true

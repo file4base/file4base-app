@@ -10,6 +10,7 @@
 package dataio
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"strings"
@@ -23,10 +24,14 @@ var ErrInvalidSource = errors.New("invalid source file")
 // MessagePack path has msgpackguard; text and spreadsheets need their own.
 var ErrSourceTooLarge = errors.New("source file too large")
 
+// ErrNotFMPXMLResult is returned by ParseFMPXMLResult when the XML document is
+// valid XML but does not carry an FMPXMLRESULT payload.
+var ErrNotFMPXMLResult = errors.New("not an FMPXMLRESULT document")
+
 // Limits are the guards every parser applies. A file past any of them is
 // refused before it is read into memory rather than after.
 type Limits struct {
-	MaxBytes   int
+	MaxBytes   int64
 	MaxRows    int
 	MaxColumns int
 }
@@ -156,7 +161,7 @@ func (t *Table) Sample(n int) [][]string {
 // Parse reads a source in whichever format the options name.
 func Parse(data []byte, opts Options) (*Table, error) {
 	opts.Limits = opts.Limits.orDefaults()
-	if len(data) > opts.Limits.MaxBytes {
+	if int64(len(data)) > opts.Limits.MaxBytes {
 		return nil, fmt.Errorf("%w: %d bytes, and the limit is %d",
 			ErrSourceTooLarge, len(data), opts.Limits.MaxBytes)
 	}
@@ -165,6 +170,11 @@ func Parse(data []byte, opts Options) (*Table, error) {
 	case FormatXLSX:
 		return parseXLSX(data, opts)
 	case FormatXML:
+		if table, err := ParseFMPXMLResult(bytes.NewReader(data), opts.Limits); err == nil {
+			return table, nil
+		} else if !errors.Is(err, ErrNotFMPXMLResult) {
+			return nil, err
+		}
 		return parseXML(data, opts)
 	case FormatTSV:
 		if opts.Delimiter == "" {

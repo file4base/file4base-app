@@ -8,20 +8,38 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/file4base/file4base-app/server/internal/migration"
 )
 
+type dataFlag map[string]string
+
+func (d dataFlag) String() string { return "" }
+
+func (d dataFlag) Set(val string) error {
+	table, path, ok := strings.Cut(val, "=")
+	table = strings.TrimSpace(table)
+	path = strings.TrimSpace(path)
+	if !ok || table == "" || path == "" {
+		return fmt.Errorf("expected Table=/path/to/export.xml")
+	}
+	d[table] = path
+	return nil
+}
+
 func main() { os.Exit(run()) }
 func run() int {
 	design := flag.String("design", "", "design XML file")
-	native := flag.String("native", "", "native database copy")
+	native := flag.String("native", "", "native database copy (optional when -data is given)")
+	dataFiles := dataFlag{}
+	flag.Var(dataFiles, "data", "FMPXMLRESULT file for a table, repeatable: -data Table=/path/to/export.xml")
 	order := flag.String("native-date-order", "iso", "native date order: iso, dmy, mdy")
 	sourceLocale := flag.String("source-locale", "", "optional source locale for permissive values (e.g. fr-FR, en-US)")
 	externalDir := flag.String("external-containers", "", "optional local directory holding externally stored container files")
 	output := flag.String("report", "", "new private report file (must not already exist)")
 	flag.Parse()
-	if *design == "" || *native == "" || *output == "" {
+	if *design == "" || (*native == "" && len(dataFiles) == 0) || *output == "" {
 		flag.Usage()
 		return 1
 	}
@@ -30,24 +48,36 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "cannot read design input")
 		return 1
 	}
-	nativeBytes, err := os.ReadFile(*native)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "cannot read native input")
-		return 1
-	}
 	req := migration.MigrationRequest{
 		DesignXML:       string(designBytes),
 		NativeDateOrder: *order,
-		NativeFileName:  filepath.Base(*native),
 		SourceLocale:    *sourceLocale,
+	}
+	if len(dataFiles) > 0 {
+		req.SetDataFilePaths(dataFiles)
 	}
 	if *externalDir != "" {
 		req.SetExternalContainerDir(*externalDir)
 	}
-	converted, err := migration.AnalyzeAndConvertNative(req, nativeBytes)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "input conversion failed; no target was changed")
-		return 1
+	var converted *migration.ConvertedSolution
+	if *native != "" {
+		nativeBytes, err := os.ReadFile(*native)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "cannot read native input")
+			return 1
+		}
+		req.NativeFileName = filepath.Base(*native)
+		converted, err = migration.AnalyzeAndConvertNative(req, nativeBytes)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "input conversion failed; no target was changed")
+			return 1
+		}
+	} else {
+		converted, err = migration.AnalyzeAndConvert(req)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "input conversion failed; no target was changed")
+			return 1
+		}
 	}
 	report, err := os.OpenFile(*output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
@@ -67,6 +97,9 @@ func run() int {
 		counts.Tables, counts.RecordsDetected, counts.RecordsReady, counts.SourceTextValues,
 		counts.ContainerCellsDetected, counts.ContainerFilesReconstructed, counts.ContainerFilesMissing,
 		counts.RejectedCount, counts.UnsupportedCount, counts.ManualActionCount)
+	if counts.RecordsRenumbered > 0 {
+		fmt.Printf("renumbered_records=%d\n", counts.RecordsRenumbered)
+	}
 	if len(counts.LayoutObjects) > 0 {
 		source, migrated := 0, 0
 		for _, c := range counts.LayoutObjects {

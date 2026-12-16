@@ -39,21 +39,37 @@ var MigrationRoutes = []string{
 	"/api/v1/solutions/migrate/apply",
 }
 
-// migrationInput is one decoded migration request: its JSON fields and, when
-// the native database copy was uploaded as a multipart part, its bytes.
+// migrationInput is one decoded migration request: its JSON fields, optional
+// native database copy bytes, and any spooled "data:<Table>" FMPXMLRESULT
+// temporary files on disk (#126, #282).
 type migrationInput struct {
-	req    migration.MigrationRequest
-	native []byte
+	req       migration.MigrationRequest
+	native    []byte
+	dataFiles map[string]string
+}
+
+// Close removes any temporary files spooled for multipart data parts.
+func (in *migrationInput) Close() {
+	if in == nil {
+		return
+	}
+	for _, path := range in.dataFiles {
+		_ = os.Remove(path)
+	}
+	in.dataFiles = nil
 }
 
 // hasAttachedData reports whether the request carries records to import, in
 // any of the accepted forms.
 func (in *migrationInput) hasAttachedData() bool {
-	return len(in.native) > 0 || strings.TrimSpace(in.req.FMP12Base64) != "" || len(in.req.DataFiles) > 0
+	return len(in.native) > 0 || strings.TrimSpace(in.req.FMP12Base64) != "" || len(in.req.DataFiles) > 0 || len(in.dataFiles) > 0
 }
 
-// convert runs the migration analysis over whichever native input was sent.
+// convert runs the migration analysis over whichever input was sent.
 func (in *migrationInput) convert() (*migration.ConvertedSolution, error) {
+	if len(in.dataFiles) > 0 {
+		in.req.SetDataFilePaths(in.dataFiles)
+	}
 	if len(in.native) > 0 {
 		return migration.AnalyzeAndConvertNative(in.req, in.native)
 	}
@@ -77,14 +93,15 @@ func (h *SolutionHandler) maxMigrationUploadBytes(hasSession bool) int64 {
 
 // readMigrationInput decodes a migration request sent either as JSON (the
 // original form, with an optional base64 "fmp12_base64") or as
-// multipart/form-data with these parts (#126):
+// multipart/form-data with these parts (#126, #282):
 //
-//	request  JSON object with the same fields as the JSON form (required)
-//	native   the native .fmp12 database copy, raw bytes (optional)
-//	design   the design XML/HTML document, raw (optional; else request.design_xml)
+//	request       JSON object with the same fields as the JSON form (required)
+//	native        the native .fmp12 database copy, raw bytes (optional)
+//	design        the design XML/HTML document, raw (optional; else request.design_xml)
+//	data:<Table>  an FMPXMLRESULT / XML export for <Table>, streamed to disk (optional)
 //
 // It writes the problem response itself and returns false when the request
-// cannot be used.
+// cannot be used. Callers must defer in.Close() when ok is true.
 func (h *SolutionHandler) readMigrationInput(w http.ResponseWriter, r *http.Request, hasSession bool) (*migrationInput, bool) {
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if mediaType == "multipart/form-data" {
@@ -97,7 +114,7 @@ func (h *SolutionHandler) readMigrationInput(w http.ResponseWriter, r *http.Requ
 		if errors.As(err, &tooLarge) {
 			telemetry.WriteProblem(w, r, http.StatusRequestEntityTooLarge, "Migration Request Too Large",
 				fmt.Sprintf("a JSON migration request is limited to %d MiB; send the native database copy as the "+
-					"\"native\" part of a multipart/form-data request instead of fmp12_base64", maxMigrationJSONBytes>>20))
+					"\"native\" part and large table exports as \"data:<Table>\" parts of a multipart/form-data request instead", maxMigrationJSONBytes>>20))
 			return nil, false
 		}
 		telemetry.WriteProblem(w, r, http.StatusBadRequest, "Invalid JSON", "Request body contains invalid JSON format")
@@ -143,13 +160,21 @@ func (h *SolutionHandler) readMultipartMigration(w http.ResponseWriter, r *http.
 		designXML             string
 		nativeBytes           []byte
 		nativeFileName        string
+		dataFiles             = map[string]string{}
+		seenDataTables        = map[string]string{}
 	)
+	cleanup := func() {
+		for _, p := range dataFiles {
+			_ = os.Remove(p)
+		}
+	}
 	for {
 		part, err := reader.NextPart()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
+			cleanup()
 			failed(err)
 			return nil, false
 		}
@@ -157,39 +182,46 @@ func (h *SolutionHandler) readMultipartMigration(w http.ResponseWriter, r *http.
 		switch name {
 		case "request":
 			if sawRequest {
+				cleanup()
 				badPart("the \"request\" part appears more than once")
 				return nil, false
 			}
 			sawRequest = true
 			raw, err := io.ReadAll(io.LimitReader(part, maxMigrationJSONBytes+1))
 			if err != nil {
+				cleanup()
 				failed(err)
 				return nil, false
 			}
 			if int64(len(raw)) > maxMigrationJSONBytes {
+				cleanup()
 				telemetry.WriteProblem(w, r, http.StatusRequestEntityTooLarge, "Migration Request Too Large",
-					fmt.Sprintf("the \"request\" part is limited to %d MiB; send the design as the \"design\" part "+
-						"and the native database copy as the \"native\" part", maxMigrationJSONBytes>>20))
+					fmt.Sprintf("the \"request\" part is limited to %d MiB; send the design as the \"design\" part, "+
+						"the native database copy as the \"native\" part and large table exports as \"data:<Table>\" parts", maxMigrationJSONBytes>>20))
 				return nil, false
 			}
 			if err := json.Unmarshal(raw, &in.req); err != nil {
+				cleanup()
 				telemetry.WriteProblem(w, r, http.StatusBadRequest, "Invalid JSON", "the \"request\" part contains invalid JSON format")
 				return nil, false
 			}
 		case "design":
 			if sawDesign {
+				cleanup()
 				badPart("the \"design\" part appears more than once")
 				return nil, false
 			}
 			sawDesign = true
 			raw, err := io.ReadAll(part)
 			if err != nil {
+				cleanup()
 				failed(err)
 				return nil, false
 			}
 			designXML = string(raw)
 		case "native":
 			if sawNative {
+				cleanup()
 				badPart("the \"native\" part appears more than once")
 				return nil, false
 			}
@@ -199,22 +231,55 @@ func (h *SolutionHandler) readMultipartMigration(w http.ResponseWriter, r *http.
 			}
 			nativeBytes, err = spoolMigrationPart(part, h.opts.MigrationUploadDir)
 			if err != nil {
+				cleanup()
 				failed(err)
 				return nil, false
 			}
 		default:
-			badPart(fmt.Sprintf("unexpected part %q; a migration upload accepts the parts request, design and native", name))
-			return nil, false
+			if rawTable, ok := strings.CutPrefix(name, "data:"); ok {
+				table := strings.TrimSpace(rawTable)
+				if table == "" {
+					cleanup()
+					badPart("a \"data:<Table>\" part must name its table")
+					return nil, false
+				}
+				key := strings.ToLower(table)
+				if _, dup := seenDataTables[key]; dup {
+					cleanup()
+					badPart(fmt.Sprintf("the \"data:%s\" part appears more than once", table))
+					return nil, false
+				}
+				path, size, err := spoolMigrationPartToFile(part, h.opts.MigrationUploadDir)
+				if err != nil {
+					cleanup()
+					failed(err)
+					return nil, false
+				}
+				if size == 0 {
+					_ = os.Remove(path)
+					cleanup()
+					badPart(fmt.Sprintf("the \"data:%s\" part is empty", table))
+					return nil, false
+				}
+				seenDataTables[key] = table
+				dataFiles[table] = path
+			} else {
+				cleanup()
+				badPart(fmt.Sprintf("unexpected part %q; a migration upload accepts the parts request, design, native and data:<Table>", name))
+				return nil, false
+			}
 		}
 		_ = part.Close()
 	}
 
 	if !sawRequest {
+		cleanup()
 		badPart("the \"request\" part (the JSON migration request) is required")
 		return nil, false
 	}
 	if sawDesign {
 		if strings.TrimSpace(in.req.DesignXML) != "" {
+			cleanup()
 			badPart("send the design either as the \"design\" part or as design_xml, not both")
 			return nil, false
 		}
@@ -222,10 +287,12 @@ func (h *SolutionHandler) readMultipartMigration(w http.ResponseWriter, r *http.
 	}
 	if sawNative {
 		if len(nativeBytes) == 0 {
+			cleanup()
 			badPart("the \"native\" part is empty")
 			return nil, false
 		}
 		if strings.TrimSpace(in.req.FMP12Base64) != "" {
+			cleanup()
 			badPart("send the native database copy either as the \"native\" part or as fmp12_base64, not both")
 			return nil, false
 		}
@@ -234,7 +301,41 @@ func (h *SolutionHandler) readMultipartMigration(w http.ResponseWriter, r *http.
 			in.req.NativeFileName = nativeFileName
 		}
 	}
+	if len(dataFiles) > 0 {
+		for reqTable, body := range in.req.DataFiles {
+			if strings.TrimSpace(body) == "" {
+				continue
+			}
+			if partTable, dup := seenDataTables[strings.ToLower(strings.TrimSpace(reqTable))]; dup {
+				cleanup()
+				badPart(fmt.Sprintf("send the records of %q either as the \"data:%s\" part or in data_files, not both", partTable, partTable))
+				return nil, false
+			}
+		}
+		in.dataFiles = dataFiles
+	}
 	return &in, true
+}
+
+// spoolMigrationPartToFile streams an uploaded migration part to a private
+// temporary file and returns its path and byte count.
+func spoolMigrationPartToFile(part io.Reader, dir string) (string, int64, error) {
+	file, err := os.CreateTemp(dir, "file4base-migration-*.upload")
+	if err != nil {
+		return "", 0, fmt.Errorf("no space for the upload: %w", err)
+	}
+	name := file.Name()
+	size, err := io.Copy(file, part)
+	closeErr := file.Close()
+	if err != nil {
+		_ = os.Remove(name)
+		return "", 0, err
+	}
+	if closeErr != nil {
+		_ = os.Remove(name)
+		return "", 0, closeErr
+	}
+	return name, size, nil
 }
 
 // spoolMigrationPart streams an uploaded native database copy to a private
