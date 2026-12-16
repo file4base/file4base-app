@@ -2,6 +2,7 @@ package fmdapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -198,4 +199,57 @@ func TestLoginRefusals(t *testing.T) {
 			t.Errorf("%s: token header on a refusal", c.name)
 		}
 	}
+}
+
+func TestStreamingSecurity(t *testing.T) {
+	h, _ := testHandler(Config{})
+
+	t.Run("containerURL sets expiry and streaming 302 cookie sets SameSite=Lax and Secure over TLS/forwarded HTTPS", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "https://api.example/fmi/data/v1/databases/Sales/layouts/L/records", nil)
+		r.Header.Set("X-Forwarded-Proto", "https")
+		u := h.containerURL(r, "sales", "files", "row-1", "doc", "page.html", "text/html")
+		if !strings.HasPrefix(u, "https://api.example/Streaming/MainDB/") {
+			t.Fatalf("unexpected container URL: %s", u)
+		}
+		tokPath := strings.TrimPrefix(strings.SplitN(u, "?", 2)[0], "https://api.example")
+		w := serve(h, call{http.MethodGet, tokPath, map[string]string{"X-Forwarded-Proto": "https"}, ""})
+		if w.Code != http.StatusFound {
+			t.Fatalf("expected 302 challenge, got %d", w.Code)
+		}
+		sc := w.Header().Get("Set-Cookie")
+		if !strings.Contains(sc, "HttpOnly") || !strings.Contains(sc, "SameSite=Lax") || !strings.Contains(sc, "Secure") {
+			t.Fatalf("unexpected Set-Cookie attributes: %q", sc)
+		}
+	})
+
+	t.Run("expired streaming token is rejected", func(t *testing.T) {
+		raw, _ := json.Marshal(streamTokenPayload{
+			Database: "sales",
+			Table:    "files",
+			RowID:    "row-1",
+			Field:    "doc",
+			Exp:      time.Now().Add(-time.Minute).Unix(),
+		})
+		tok := h.signPayload(raw)
+		req := httptest.NewRequest(http.MethodGet, streamingPrefix+tok+".png", nil)
+		req.AddCookie(&http.Cookie{Name: streamingCookie, Value: h.issueStreamingCookie()})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 for expired token, got %d", w.Code)
+		}
+	})
+
+	t.Run("isActiveContainerMime identifies HTML, SVG, JS, and XML", func(t *testing.T) {
+		for _, mt := range []string{"text/html", "text/html; charset=utf-8", "image/svg+xml", "application/xhtml+xml", "text/javascript", "application/xml"} {
+			if !isActiveContainerMime(mt) {
+				t.Errorf("expected %q to be treated as active container MIME", mt)
+			}
+		}
+		for _, mt := range []string{"image/png", "application/pdf", "application/octet-stream"} {
+			if isActiveContainerMime(mt) {
+				t.Errorf("did not expect %q to be treated as active container MIME", mt)
+			}
+		}
+	})
 }

@@ -16,6 +16,9 @@ func TestRedactPath(t *testing.T) {
 		"/fmi/data/v1/databases/Sales/layouts/L/records/1": "/fmi/data/v1/databases/Sales/layouts/L/records/1",
 		"/api/v1/sessions/abc":                             "/api/v1/sessions/abc",
 		"//fmi/data/v1/databases/Sales/sessions/tok":       "//fmi/data/v1/databases/Sales/sessions/[redacted]",
+		"/Streaming/MainDB/secret-token.png":               "/Streaming/MainDB/[redacted]",
+		"//streaming/maindb/secret-token.pdf":              "//Streaming/MainDB/[redacted]",
+		"/Streaming/MainDB/":                               "/Streaming/MainDB/[redacted]",
 	} {
 		if got := redactPath(in); got != want {
 			t.Errorf("redactPath(%q) = %q, want %q", in, got, want)

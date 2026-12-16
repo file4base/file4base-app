@@ -50,8 +50,7 @@ class _WebIframeFrameState extends State<_WebIframeFrame> {
     _iframe = web.HTMLIFrameElement()
       ..style.border = 'none'
       ..style.width = '100%'
-      ..style.height = '100%'
-      ..setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups');
+      ..style.height = '100%';
     _applyUrl(widget.url);
     ui_web.platformViewRegistry.registerViewFactory(
       _viewType,
@@ -68,6 +67,13 @@ class _WebIframeFrameState extends State<_WebIframeFrame> {
   }
 
   void _applyUrl(String url) {
+    _iframe.setAttribute(
+      'sandbox',
+      WebViewerController.sandboxForUrl(
+        url,
+        parentOrigin: web.window.location.origin,
+      ),
+    );
     final html = WebViewerController.decodeDataHtml(url);
     if (html != null) {
       _iframe.removeAttribute('src');

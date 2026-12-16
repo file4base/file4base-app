@@ -277,5 +277,29 @@ void main() {
       expect(missing.completed, isTrue);
       expect(ctx.session.lastError, 116);
     });
+
+    test('WebViewerController.sandboxForUrl strips allow-same-origin for data:text/html and same-origin URLs', () {
+      const parent = 'https://app.example.com';
+      expect(
+        WebViewerController.sandboxForUrl('data:text/html,<script>alert(1)</script>', parentOrigin: parent),
+        'allow-scripts allow-forms allow-popups',
+      );
+      expect(
+        WebViewerController.sandboxForUrl('https://app.example.com/admin/', parentOrigin: parent),
+        'allow-scripts allow-forms allow-popups',
+      );
+      expect(
+        WebViewerController.sandboxForUrl('https://app.example.com:443/page', parentOrigin: parent),
+        'allow-scripts allow-forms allow-popups',
+      );
+      expect(
+        WebViewerController.sandboxForUrl('about:blank', parentOrigin: parent),
+        'allow-scripts allow-forms allow-popups',
+      );
+      expect(
+        WebViewerController.sandboxForUrl('https://maps.example.org/embed', parentOrigin: parent),
+        'allow-scripts allow-forms allow-popups allow-same-origin',
+      );
+    });
   });
 }

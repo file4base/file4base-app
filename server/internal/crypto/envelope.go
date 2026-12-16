@@ -150,7 +150,16 @@ func HandshakeHandler(secret string) http.HandlerFunc {
 // X-File4Base-Encrypted: aes-256-gcm and encrypts outgoing HTTP responses when
 // requested via X-File4Base-Encrypted or Accept-Encryption.
 func Middleware(secret string) func(http.Handler) http.Handler {
+	return MiddlewareWithLimit(secret, maxEncryptedRequestBytes)
+}
+
+// MiddlewareWithLimit behaves like Middleware but caps incoming encrypted
+// request bodies to maxBytes (falling back to maxEncryptedRequestBytes when <= 0).
+func MiddlewareWithLimit(secret string, maxBytes int64) func(http.Handler) http.Handler {
 	key := DeriveKey(secret)
+	if maxBytes <= 0 {
+		maxBytes = maxEncryptedRequestBytes
+	}
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -160,7 +169,7 @@ func Middleware(secret string) func(http.Handler) http.Handler {
 			if reqCipher == CipherAES256GCM && r.Body != nil {
 				// Bound the in-memory read so a hostile oversized encrypted body
 				// cannot exhaust server memory.
-				r.Body = http.MaxBytesReader(w, r.Body, maxEncryptedRequestBytes)
+				r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 				encryptedBody, err := io.ReadAll(r.Body)
 				_ = r.Body.Close()
 				if err != nil {

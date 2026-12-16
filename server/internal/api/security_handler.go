@@ -901,8 +901,16 @@ func (h *SecurityHandler) SetUserPermissions(w http.ResponseWriter, r *http.Requ
 	}
 
 	svc := schemaService(r)
-	if _, err := svc.GetUser(r.Context(), id); err != nil {
+	target, err := svc.GetUser(r.Context(), id)
+	if err != nil {
 		telemetry.WriteProblem(w, r, http.StatusNotFound, "User Not Found", err.Error())
+		return
+	}
+	if !h.guardSuperOwnerTarget(w, r, target) {
+		return
+	}
+	if target.Role == auth.RoleOwner && !currentSession(r).IsOwner() {
+		writeForbidden(w, r, "only an owner can modify an owner account's permissions")
 		return
 	}
 
@@ -950,8 +958,16 @@ func (h *SecurityHandler) SetUserTablePermissions(w http.ResponseWriter, r *http
 	}
 
 	svc := schemaService(r)
-	if _, err := svc.GetUser(r.Context(), id); err != nil {
+	target, err := svc.GetUser(r.Context(), id)
+	if err != nil {
 		telemetry.WriteProblem(w, r, http.StatusNotFound, "User Not Found", err.Error())
+		return
+	}
+	if !h.guardSuperOwnerTarget(w, r, target) {
+		return
+	}
+	if target.Role == auth.RoleOwner && !currentSession(r).IsOwner() {
+		writeForbidden(w, r, "only an owner can modify an owner account's table permissions")
 		return
 	}
 

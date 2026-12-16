@@ -166,12 +166,18 @@ func isDataAPIPath(path string) bool {
 }
 
 // redactPath keeps credentials out of the request log: a FileMaker Data API
-// sign-out carries its session token in the path, after "sessions". The
-// check ignores case so that a mistyped path is redacted too.
+// sign-out carries its session token in the path, after "sessions", and a
+// container streaming URL carries its signed token under /Streaming/MainDB/.
+// The check ignores case so that a mistyped path is redacted too.
 func redactPath(path string) string {
+	trimmed := strings.TrimLeft(path, "/")
+	if len(trimmed) >= 17 && strings.EqualFold(trimmed[:17], "streaming/maindb/") {
+		lead := path[:len(path)-len(trimmed)]
+		return lead + "Streaming/MainDB/[redacted]"
+	}
 	// Leading slashes are trimmed for the check: //fmi/data/... is not
 	// routed, but its token must not be logged either.
-	if trimmed := strings.TrimLeft(path, "/"); len(trimmed) < 4 || !strings.EqualFold(trimmed[:4], "fmi/") {
+	if len(trimmed) < 4 || !strings.EqualFold(trimmed[:4], "fmi/") {
 		return path
 	}
 	segs := strings.Split(path, "/")

@@ -3,6 +3,7 @@ package telemetry
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 
@@ -119,16 +120,25 @@ func WriteDatabaseBusy(w http.ResponseWriter, r *http.Request) {
 		"the database server has no free connections; try again shortly")
 }
 
-// WriteInternalError formats any Go error into a 500 ProblemDetails response,
-// except transient connection exhaustion which answers 503 with Retry-After.
+// WriteInternalError logs err server-side with trace context and writes a
+// sanitized 500 ProblemDetails response (or 503 Retry-After on connection exhaustion).
 func WriteInternalError(w http.ResponseWriter, r *http.Request, err error) {
 	if dbal.IsTooManyConnections(err) {
 		WriteDatabaseBusy(w, r)
 		return
 	}
-	detail := "An unexpected server error occurred."
+	traceID, method, path := "", "", ""
+	if r != nil {
+		traceID = TraceIDFromContext(r.Context())
+		method = r.Method
+		path = redactPath(r.URL.Path)
+	}
 	if err != nil {
-		detail = fmt.Sprintf("%v", err)
+		log.Printf("internal error trace_id=%s method=%s path=%s: %v", traceID, method, path, err)
+	}
+	detail := "An unexpected server error occurred."
+	if traceID != "" {
+		detail = fmt.Sprintf("An unexpected server error occurred (trace_id: %s).", traceID)
 	}
 	WriteProblem(w, r, http.StatusInternalServerError, "Internal Server Error", detail)
 }

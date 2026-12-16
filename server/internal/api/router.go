@@ -250,8 +250,12 @@ func Mount(r chi.Router, dbMgr *dbal.MultiDatabaseManager, sessions *auth.Store,
 		r.Handle("/Streaming/MainDB/*", dataAPI)
 	}
 
+	publicCryptoLimit := int64(1 << 20)
+	if opts.AllowPublicDatabaseCreation {
+		publicCryptoLimit = maxMigrationJSONBytes
+	}
 	r.Group(func(r chi.Router) {
-		r.Use(crypto.Middleware(opts.ChannelSecret))
+		r.Use(crypto.MiddlewareWithLimit(opts.ChannelSecret, publicCryptoLimit))
 		r.Use(authMW.Optional)
 		securityHandler.RegisterPublicRoutes(r)
 		solutionHandler.RegisterPublicRoutes(r)
@@ -259,8 +263,8 @@ func Mount(r chi.Router, dbMgr *dbal.MultiDatabaseManager, sessions *auth.Store,
 	})
 
 	r.Group(func(r chi.Router) {
-		r.Use(crypto.Middleware(opts.ChannelSecret))
 		r.Use(authMW.Authenticate)
+		r.Use(crypto.Middleware(opts.ChannelSecret))
 		r.Use(emitChangeEvents(hub))
 		schemaHandler.RegisterRoutes(r)
 		dataHandler.RegisterRoutes(r)

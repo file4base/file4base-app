@@ -78,6 +78,12 @@ func (h *Handler) records(w http.ResponseWriter, req *request) {
 		writeError(w, err)
 		return
 	}
+	if rc.respLayout.Table != rc.reqLayout.Table {
+		if err := rc.checkTableReadable(ctx, rc.respLayout.Table); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
 
 	sortLevels, apiErr := rc.parseSortQuery(ctx)
 	if apiErr != nil {
@@ -109,7 +115,7 @@ func (h *Handler) records(w http.ResponseWriter, req *request) {
 	rows := ds.rows
 	if len(sortLevels) > 0 {
 		var err *Error
-		rows, err = rc.sortRows(ctx, rc.reqLayout, rows, sortLevels)
+		rows, err = rc.sortRows(ctx, targetLayout, rows, sortLevels)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -163,14 +169,23 @@ func (h *Handler) record(w http.ResponseWriter, req *request) {
 		writeError(w, err)
 		return
 	}
+	if rc.respLayout.Table != rc.reqLayout.Table {
+		if err := rc.checkTableReadable(ctx, rc.respLayout.Table); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
 	portals, apiErr := rc.selectPortals(rc.respLayout)
 	if apiErr != nil {
 		writeError(w, apiErr)
 		return
 	}
 
-	idFloat, _ := readInteger(Value{Kind: KindString, Text: req.params["recordId"]})
-	targetRecordID := int64(idFloat)
+	targetRecordID, parseErr := strconv.ParseInt(strings.TrimSpace(req.params["recordId"]), 10, 64)
+	if parseErr != nil {
+		idFloat, _ := readInteger(Value{Kind: KindString, Text: req.params["recordId"]})
+		targetRecordID = int64(idFloat)
+	}
 
 	ds, derr := rc.loadDataset(ctx, rc.reqLayout.Table)
 	if derr != nil {
@@ -539,7 +554,7 @@ func (rc *recordCtx) buildRecordObjects(
 					setFD(f.DataAPIName(), "")
 					continue
 				}
-				val := formatFieldValue(rc.httpReq, rc.handler, rc.sess.DataAPIName, srcRowID, f, 1, srcRow, rc.dateFmt, rc.roundsNumbers(), evalFn, summaryFn)
+				val := formatFieldValue(rc.httpReq, rc.handler, rc.sess.Database, srcRowID, f, 1, srcRow, rc.dateFmt, rc.roundsNumbers(), evalFn, summaryFn)
 				setFD(f.DataAPIName(), val)
 				continue
 			}
@@ -553,7 +568,7 @@ func (rc *recordCtx) buildRecordObjects(
 					setFD(key, "")
 					continue
 				}
-				val := formatFieldValue(rc.httpReq, rc.handler, rc.sess.DataAPIName, srcRowID, f, r, srcRow, rc.dateFmt, rc.roundsNumbers(), evalFn, summaryFn)
+				val := formatFieldValue(rc.httpReq, rc.handler, rc.sess.Database, srcRowID, f, r, srcRow, rc.dateFmt, rc.roundsNumbers(), evalFn, summaryFn)
 				setFD(key, val)
 			}
 		}
@@ -601,6 +616,11 @@ func (rc *recordCtx) buildPortalData(
 
 		var portalPath []string
 		var relRows []map[string]interface{}
+		if portalTable != "" {
+			if err := rc.checkTableReadable(ctx, portalTable); err != nil {
+				portalTable = ""
+			}
+		}
 		if portalTable != "" {
 			if pPath, err := rc.bfsOccurrencePath(ctx, layout.Occurrence, p.Occurrence); err == nil && len(pPath) > 0 {
 				portalPath = pPath
@@ -695,7 +715,7 @@ func (rc *recordCtx) buildPortalData(
 					if hidden {
 						obj = append(obj, Field{key, "<No Access>"})
 					} else {
-						val := formatFieldValue(rc.httpReq, rc.handler, rc.sess.DataAPIName, prID, f, 1, pr, rc.dateFmt, rc.roundsNumbers(), evalFn, nil)
+						val := formatFieldValue(rc.httpReq, rc.handler, rc.sess.Database, prID, f, 1, pr, rc.dateFmt, rc.roundsNumbers(), evalFn, nil)
 						obj = append(obj, Field{key, val})
 					}
 					continue
@@ -705,7 +725,7 @@ func (rc *recordCtx) buildPortalData(
 					if hidden {
 						obj = append(obj, Field{key, "<No Access>"})
 					} else {
-						val := formatFieldValue(rc.httpReq, rc.handler, rc.sess.DataAPIName, prID, f, r, pr, rc.dateFmt, rc.roundsNumbers(), evalFn, nil)
+						val := formatFieldValue(rc.httpReq, rc.handler, rc.sess.Database, prID, f, r, pr, rc.dateFmt, rc.roundsNumbers(), evalFn, nil)
 						obj = append(obj, Field{key, val})
 					}
 				}

@@ -40,6 +40,16 @@ type streamTokenPayload struct {
 	Table    string `json:"t"`
 	RowID    string `json:"r"`
 	Field    string `json:"f"`
+	Exp      int64  `json:"e,omitempty"`
+}
+
+func (h *Handler) streamTokenTTL() time.Duration {
+	if h != nil && h.deps.Sessions != nil {
+		if ttl := h.deps.Sessions.DataAPITTL(); ttl > 0 {
+			return ttl
+		}
+	}
+	return 15 * time.Minute
 }
 
 func (h *Handler) signPayload(raw []byte) string {
@@ -78,6 +88,7 @@ func (h *Handler) containerURL(r *http.Request, database, table, rowID, fieldKey
 		Table:    table,
 		RowID:    rowID,
 		Field:    fieldKey,
+		Exp:      time.Now().Add(h.streamTokenTTL()).Unix(),
 	})
 	tok := h.signPayload(raw)
 	ext := containerExtension(filename, mimeType)
@@ -152,12 +163,20 @@ func (h *Handler) serveStreaming(w http.ResponseWriter, r *http.Request, reqPath
 		writeNotFound(w, r.Method, reqPath)
 		return
 	}
+	if payload.Exp > 0 && time.Now().Unix() > payload.Exp {
+		writeNotFound(w, r.Method, reqPath)
+		return
+	}
 	if !h.validStreamingCookie(r) {
 		body := []byte(redirectBody)
 		hdr := w.Header()
 		hdr.Set("Content-Type", "text/html")
 		hdr.Set("Location", reqPath+"?RCType=EmbeddedRCFileProcessor&Redirect")
-		hdr.Set("Set-Cookie", streamingCookie+"="+h.issueStreamingCookie()+"; HttpOnly")
+		cookieAttr := streamingCookie + "=" + h.issueStreamingCookie() + "; HttpOnly; SameSite=Lax"
+		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			cookieAttr += "; Secure"
+		}
+		hdr.Set("Set-Cookie", cookieAttr)
 		hdr.Set("Content-Length", strconv.Itoa(len(body)))
 		w.WriteHeader(http.StatusFound)
 		if r.Method != http.MethodHead {
@@ -206,10 +225,26 @@ func (h *Handler) serveStreaming(w http.ResponseWriter, r *http.Request, reqPath
 	}
 	hdr := w.Header()
 	hdr.Set("Content-Type", mimeType)
+	hdr.Set("X-Content-Type-Options", "nosniff")
+	hdr.Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	if isActiveContainerMime(mimeType) {
+		hdr.Set("Content-Disposition", "attachment")
+	}
 	hdr.Set("Cache-Control", "max-age=8640001")
 	hdr.Set("Content-Length", strconv.Itoa(len(dataBytes)))
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(dataBytes)
+	}
+}
+
+func isActiveContainerMime(mimeType string) bool {
+	base := strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0]))
+	switch base {
+	case "text/html", "application/xhtml+xml", "image/svg+xml",
+		"text/javascript", "application/javascript", "text/xml", "application/xml":
+		return true
+	default:
+		return false
 	}
 }

@@ -114,4 +114,41 @@ class WebViewerController extends ChangeNotifier {
       return null;
     }
   }
+
+  /// Computes the HTML `<iframe>` `sandbox` attribute for [url] against
+  /// [parentOrigin]. `data:text/html` (`srcdoc`), `about:blank`, and
+  /// same-origin URLs never receive `allow-same-origin`, preventing untrusted
+  /// record/formula content from running in the Web Client origin.
+  static String sandboxForUrl(String url, {required String parentOrigin}) {
+    const base = 'allow-scripts allow-forms allow-popups';
+    final trimmed = url.trim();
+    if (trimmed.isEmpty ||
+        trimmed.toLowerCase() == 'about:blank' ||
+        decodeDataHtml(trimmed) != null) {
+      return base;
+    }
+    final target = Uri.tryParse(trimmed);
+    final parent = Uri.tryParse(parentOrigin.trim());
+    if (target == null ||
+        parent == null ||
+        !target.hasAuthority ||
+        (target.scheme.toLowerCase() != 'http' &&
+            target.scheme.toLowerCase() != 'https') ||
+        !parent.hasAuthority) {
+      return base;
+    }
+    if (_normalizedOrigin(target) == _normalizedOrigin(parent)) {
+      return base;
+    }
+    return '$base allow-same-origin';
+  }
+
+  static String _normalizedOrigin(Uri uri) {
+    final scheme = uri.scheme.toLowerCase();
+    final host = uri.host.toLowerCase();
+    final port = uri.hasPort
+        ? uri.port
+        : (scheme == 'https' ? 443 : (scheme == 'http' ? 80 : 0));
+    return '$scheme://$host:$port';
+  }
 }

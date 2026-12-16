@@ -257,7 +257,16 @@ func (h *SecurityHandler) AssignPrivilegeSet(w http.ResponseWriter, r *http.Requ
 		telemetry.WriteProblem(w, r, http.StatusUnprocessableEntity, "Validation Failed", "privilege_set_id is required")
 		return
 	}
-	if err := schemaService(r).AssignPrivilegeSet(r.Context(), privilegeSetActor(r), id, req.PrivilegeSetID); err != nil {
+	svc := schemaService(r)
+	target, err := svc.GetUser(r.Context(), id)
+	if err != nil {
+		telemetry.WriteProblem(w, r, http.StatusNotFound, "User Not Found", err.Error())
+		return
+	}
+	if !h.guardSuperOwnerTarget(w, r, target) {
+		return
+	}
+	if err := svc.AssignPrivilegeSet(r.Context(), privilegeSetActor(r), id, req.PrivilegeSetID); err != nil {
 		writePrivilegeSetError(w, r, err)
 		return
 	}
