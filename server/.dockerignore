@@ -1,0 +1,6 @@
+bin/
+testdata/
+data/
+internal/api/data/
+*.test
+.DS_Store

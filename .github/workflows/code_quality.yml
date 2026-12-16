@@ -23,9 +23,7 @@ jobs:
     name: Go Vet Static Analysis (Qodana scan disabled)
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      pull-requests: write
-      checks: write
+      contents: read
 
     steps:
       - uses: actions/checkout@v7
@@ -120,7 +118,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.Ref || github.ref_name }}
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -155,5 +153,8 @@ jobs:
 
       - name: Run Flutter Analyze (very_good_analysis)
         run: flutter analyze --no-fatal-infos
+
+      - name: Run Flutter Tests
+        run: flutter test
 
 

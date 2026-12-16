@@ -290,7 +290,7 @@ jobs:
   publish-docker:
     name: Publish Docker Hub Images (linux/amd64, linux/arm64, linux/arm/v7)
     needs: [test-server]
-    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository (with tags)
@@ -342,7 +342,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release (macOS DMG/ZIP, Windows EXE/ZIP, Linux DEB/TAR.GZ)
     needs: [test-server, build-macos, build-linux, build-windows]
-    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     # Only one run publishes a release at a time. Cutting a release pushes the
     # version bump to main and then the tag, and both of those start a run of
