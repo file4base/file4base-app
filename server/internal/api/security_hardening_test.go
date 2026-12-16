@@ -332,3 +332,99 @@ func TestSecurity_DataAPILayoutResponsePortalAccessAndAliasedStreaming(t *testin
 	require.NoError(t, err)
 	require.Equal(t, htmlPayload, string(gotBody))
 }
+
+func TestSecurity_NotificationWebhookSecretMasked(t *testing.T) {
+	s := newServerToolsHarness(t, true)
+	const secretVal = "whsec_super_sensitive_value"
+
+	// Configure notification channels with a secret.
+	rec := s.do(http.MethodPut, "/api/v1/server/notifications", s.adminToken, map[string]interface{}{
+		"webhook_enabled": true,
+		"webhook_url":     "https://hooks.example.test/alerts",
+		"webhook_secret":  secretVal,
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NotContains(t, rec.Body.String(), secretVal)
+
+	var resp api.NotificationConfig
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.True(t, resp.WebhookSecretConfigured)
+	require.Empty(t, resp.WebhookSecret)
+
+	// GET must also omit the plaintext secret.
+	rec = s.do(http.MethodGet, "/api/v1/server/notifications", s.adminToken, nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NotContains(t, rec.Body.String(), secretVal)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.True(t, resp.WebhookSecretConfigured)
+	require.Empty(t, resp.WebhookSecret)
+
+	// Updating without resending webhook_secret must preserve it.
+	rec = s.do(http.MethodPut, "/api/v1/server/notifications", s.adminToken, map[string]interface{}{
+		"webhook_enabled": true,
+		"webhook_url":     "https://hooks.example.test/updated",
+		"webhook_secret":  "",
+	}, &resp)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.True(t, resp.WebhookSecretConfigured)
+	require.Empty(t, resp.WebhookSecret)
+}
+
+func TestSecurity_ListDatabasesRedactsAnonymousMetadata(t *testing.T) {
+	h := newAPIHarness(t, api.Options{AllowPublicDatabaseCreation: true})
+	db := uniqueDB("f4b_list_meta")
+	rec := h.do(http.MethodPost, "/api/v1/databases", "", map[string]interface{}{
+		"database":      db,
+		"solution_name": "Public Demo",
+		"user":          "owner1",
+		"password":      "synthetic-test-password",
+		"file_options":  map[string]interface{}{"secret_flag": "hidden"},
+		"page_setup":    map[string]interface{}{"paper": "A4"},
+	}, nil)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	// Unauthenticated GET must expose only database and name per project.
+	var anonBody struct {
+		Databases []string                 `json:"databases"`
+		Projects  []map[string]interface{} `json:"projects"`
+		Active    string                   `json:"active"`
+	}
+	rec = h.do(http.MethodGet, "/api/v1/databases", "", nil, &anonBody)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, anonBody.Databases, db)
+	var foundAnon map[string]interface{}
+	for _, p := range anonBody.Projects {
+		if p["database"] == db {
+			foundAnon = p
+			break
+		}
+	}
+	require.NotNil(t, foundAnon)
+	require.Equal(t, "Public Demo", foundAnon["name"])
+	for _, hiddenKey := range []string{"engine", "design_locked", "file_options", "page_setup", "updated_at"} {
+		_, present := foundAnon[hiddenKey]
+		require.False(t, present, "anonymous response leaked %s", hiddenKey)
+	}
+
+	// Authenticated GET still receives full project metadata.
+	tok := h.login(db, "owner1", "synthetic-test-password")
+	var authBody struct {
+		Projects []map[string]interface{} `json:"projects"`
+		Active   string                   `json:"active"`
+	}
+	rec = h.do(http.MethodGet, "/api/v1/databases", tok, nil, &authBody)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, db, authBody.Active)
+	var foundAuth map[string]interface{}
+	for _, p := range authBody.Projects {
+		if p["database"] == db {
+			foundAuth = p
+			break
+		}
+	}
+	require.NotNil(t, foundAuth)
+	_, hasEngine := foundAuth["engine"]
+	_, hasDesignLocked := foundAuth["design_locked"]
+	require.True(t, hasEngine)
+	require.True(t, hasDesignLocked)
+}

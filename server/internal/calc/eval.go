@@ -850,7 +850,7 @@ func (ev *evaluator) evalBinary(t binaryNode) (value, error) {
 	case "XOR":
 		return boolValue(left.asBool(ev.loc) != right.asBool(ev.loc)), nil
 	case "&":
-		return concat(left, right, ev.loc), nil
+		return concatBounded(left, right, ev.loc, t.at)
 	case "+", "-", "*", "/", "^":
 		return ev.arithmetic(t, left, right)
 	}
@@ -872,12 +872,22 @@ func (ev *evaluator) evalBinary(t binaryNode) (value, error) {
 	return empty, errorAt(t.at, "unknown operator %q", t.op)
 }
 
-// concat joins two values as text. Joining nothing to nothing stays empty.
-func concat(a, b value, loc *Locale) value {
+// maxTextBytes caps the size of a single evaluated text value (16 MiB) so
+// repeated concatenation or substitution in a While loop cannot exhaust memory.
+const maxTextBytes = 16 << 20
+
+// concatBounded joins two values as text, rejecting results over maxTextBytes.
+// Joining nothing to nothing stays empty.
+func concatBounded(a, b value, loc *Locale, at int) (value, error) {
 	if a.isEmpty() && b.isEmpty() {
-		return empty
+		return empty, nil
 	}
-	return textValue(a.asText(loc) + b.asText(loc))
+	sa := a.asText(loc)
+	sb := b.asText(loc)
+	if len(sa) > maxTextBytes-len(sb) {
+		return empty, errorAt(at, "text result exceeds maximum length")
+	}
+	return textValue(sa + sb), nil
 }
 
 // precision is how many decimal places FileMaker computes and shows numbers

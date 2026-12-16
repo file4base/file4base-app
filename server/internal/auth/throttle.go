@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -35,11 +36,14 @@ func ServerAccountThrottleKey(username, clientIP string) string {
 // shared between replicas, which is enough to blunt online guessing without a
 // store. Keys are swept once they are usable again, so the map cannot grow
 // without bound.
+const defaultMaxThrottleEntries = 10000
+
 type LoginThrottle struct {
-	max     int
-	window  time.Duration
-	lockout time.Duration
-	nowFn   func() time.Time
+	max        int
+	window     time.Duration
+	lockout    time.Duration
+	maxEntries int
+	nowFn      func() time.Time
 	// freshAfterLockout makes the first failure after an expired lockout
 	// start a new count. The sign-in throttle keeps the count, so one more
 	// failure locks the key out again.
@@ -59,11 +63,12 @@ type attemptRecord struct {
 // disables it (every attempt is allowed).
 func NewLoginThrottle(max int, window, lockout time.Duration) *LoginThrottle {
 	return &LoginThrottle{
-		max:      max,
-		window:   window,
-		lockout:  lockout,
-		nowFn:    time.Now,
-		attempts: make(map[string]*attemptRecord),
+		max:        max,
+		window:     window,
+		lockout:    lockout,
+		maxEntries: defaultMaxThrottleEntries,
+		nowFn:      time.Now,
+		attempts:   make(map[string]*attemptRecord),
 	}
 }
 
@@ -81,6 +86,9 @@ func (t *LoginThrottle) Like(factor int) *LoginThrottle {
 	}
 	like := NewLoginThrottle(t.max*factor, t.window, t.lockout)
 	like.nowFn = t.nowFn
+	if t.maxEntries > 0 {
+		like.maxEntries = t.maxEntries
+	}
 	like.freshAfterLockout = true
 	return like
 }
@@ -120,6 +128,9 @@ func (t *LoginThrottle) Fail(key string) (locked bool, retryAfter time.Duration)
 	rec := t.attempts[key]
 	if rec == nil || (rec.lockedUntil.IsZero() && now.Sub(rec.firstFailed) >= t.window) ||
 		(t.freshAfterLockout && !rec.lockedUntil.IsZero() && !now.Before(rec.lockedUntil)) {
+		if rec == nil {
+			t.sweepLocked(now)
+		}
 		rec = &attemptRecord{firstFailed: now}
 		t.attempts[key] = rec
 	}
@@ -139,4 +150,46 @@ func (t *LoginThrottle) Succeed(key string) {
 	t.mu.Lock()
 	delete(t.attempts, key)
 	t.mu.Unlock()
+}
+
+// sweepLocked prunes expired throttle entries when the map reaches its cap
+// and, if still full, evicts the oldest entries so attackers rotating source
+// keys cannot grow the map without bound. Caller holds t.mu.
+func (t *LoginThrottle) sweepLocked(now time.Time) {
+	limit := t.maxEntries
+	if limit <= 0 {
+		limit = defaultMaxThrottleEntries
+	}
+	if len(t.attempts) < limit {
+		return
+	}
+	for k, rec := range t.attempts {
+		unlockedExpired := rec.lockedUntil.IsZero() && now.Sub(rec.firstFailed) >= t.window
+		lockoutExpired := !rec.lockedUntil.IsZero() && !now.Before(rec.lockedUntil) &&
+			(t.freshAfterLockout || now.Sub(rec.lockedUntil) >= t.window)
+		if unlockedExpired || lockoutExpired {
+			delete(t.attempts, k)
+		}
+	}
+	if len(t.attempts) < limit {
+		return
+	}
+	type entryAge struct {
+		key  string
+		when time.Time
+	}
+	oldest := make([]entryAge, 0, len(t.attempts))
+	for k, rec := range t.attempts {
+		oldest = append(oldest, entryAge{key: k, when: rec.firstFailed})
+	}
+	sort.Slice(oldest, func(i, j int) bool {
+		return oldest[i].when.Before(oldest[j].when)
+	})
+	drop := max(len(t.attempts)-limit+1, limit/10)
+	if drop > len(oldest) {
+		drop = len(oldest)
+	}
+	for i := 0; i < drop; i++ {
+		delete(t.attempts, oldest[i].key)
+	}
 }

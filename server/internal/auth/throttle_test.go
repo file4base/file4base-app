@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -82,5 +83,38 @@ func TestLoginThrottle_AfterLockout(t *testing.T) {
 	}
 	if locked, _ := setup.Fail("k"); !locked {
 		t.Fatal("a new count locks out at the maximum again")
+	}
+}
+
+func TestLoginThrottle_BoundedMap(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	th := NewLoginThrottle(3, time.Minute, 5*time.Minute)
+	th.nowFn = func() time.Time { return now }
+	th.maxEntries = 10
+
+	// Insert 10 unlocked keys; once the window expires they are swept on insert.
+	for i := 0; i < 10; i++ {
+		th.Fail(fmt.Sprintf("old-%d", i))
+	}
+	if got := len(th.attempts); got != 10 {
+		t.Fatalf("len(attempts) = %d, want 10", got)
+	}
+
+	now = now.Add(2 * time.Minute)
+	th.Fail("fresh-0")
+	if got := len(th.attempts); got != 1 {
+		t.Fatalf("expired entries should be swept, got len=%d", got)
+	}
+
+	// Fill beyond maxEntries with active entries; older ones are evicted.
+	for i := 1; i < 25; i++ {
+		now = now.Add(time.Millisecond)
+		th.Fail(fmt.Sprintf("fresh-%d", i))
+		if len(th.attempts) > 10 {
+			t.Fatalf("attempts grew to %d (> maxEntries=10)", len(th.attempts))
+		}
+	}
+	if _, exists := th.attempts["fresh-24"]; !exists {
+		t.Fatal("most recent key should be retained")
 	}
 }

@@ -134,6 +134,9 @@ func checkConnection(conn Connection) error {
 	if strings.TrimSpace(conn.Host) == "" {
 		return fmt.Errorf("%w: the host is missing", ErrConnection)
 	}
+	if isBlockedMetadataHost(conn.Host) {
+		return fmt.Errorf("%w: link-local and cloud metadata hosts are not allowed", ErrConnection)
+	}
 	if strings.TrimSpace(conn.Database) == "" && conn.Engine != EngineMySQL {
 		return fmt.Errorf("%w: the database is missing", ErrConnection)
 	}
@@ -289,9 +292,12 @@ var writeKeywords = map[string]bool{
 	"bulk": true, "openrowset": true, "opendatasource": true, "openquery": true, "waitfor": true,
 }
 
-// sqlWords returns the bare words of a statement, lower case, leaving out
-// string literals, quoted identifiers ("x", `x`, [x]) and comments.
-func sqlWords(query string) []string {
+// scanSQL returns the bare words of a statement, lower case, leaving out
+// string literals, quoted identifiers ("x", `x`, [x]) and comments. When
+// backslashEscape is true, MySQL backslash escapes (\' and \") and # line
+// comments are recognized. It also rejects unclosed quotes/comments, nested
+// block comments, internal semicolons, and unbalanced parentheses.
+func scanSQL(query string, backslashEscape bool) ([]string, error) {
 	var words []string
 	var word strings.Builder
 	flush := func() {
@@ -300,6 +306,7 @@ func sqlWords(query string) []string {
 			word.Reset()
 		}
 	}
+	depth := 0
 	runes := []rune(query)
 	for i := 0; i < len(runes); i++ {
 		c := runes[i]
@@ -310,26 +317,65 @@ func sqlWords(query string) []string {
 			if c == '[' {
 				closing = ']'
 			}
+			closed := false
 			for i++; i < len(runes); i++ {
+				if backslashEscape && (c == '\'' || c == '"') && runes[i] == '\\' {
+					if i+1 < len(runes) {
+						i++
+						continue
+					}
+					break
+				}
 				if runes[i] == closing {
 					// A doubled quote is an escaped quote, not the end.
 					if closing != ']' && i+1 < len(runes) && runes[i+1] == closing {
 						i++
 						continue
 					}
+					closed = true
 					break
 				}
+			}
+			if !closed {
+				return nil, fmt.Errorf("%w: unclosed quoted token", ErrUnsafeStatement)
 			}
 		case c == '-' && i+1 < len(runes) && runes[i+1] == '-':
 			flush()
 			for i < len(runes) && runes[i] != '\n' {
 				i++
 			}
+		case backslashEscape && c == '#':
+			flush()
+			for i < len(runes) && runes[i] != '\n' {
+				i++
+			}
 		case c == '/' && i+1 < len(runes) && runes[i+1] == '*':
 			flush()
-			for i += 2; i+1 < len(runes) && !(runes[i] == '*' && runes[i+1] == '/'); i++ {
+			closed := false
+			for i += 2; i+1 < len(runes); i++ {
+				if runes[i] == '/' && runes[i+1] == '*' {
+					return nil, fmt.Errorf("%w: nested block comments are not allowed", ErrUnsafeStatement)
+				}
+				if runes[i] == '*' && runes[i+1] == '/' {
+					closed = true
+					i++
+					break
+				}
 			}
-			i++
+			if !closed {
+				return nil, fmt.Errorf("%w: unclosed block comment", ErrUnsafeStatement)
+			}
+		case c == ';':
+			return nil, fmt.Errorf("%w: it holds more than one statement", ErrUnsafeStatement)
+		case c == '(':
+			flush()
+			depth++
+		case c == ')':
+			flush()
+			depth--
+			if depth < 0 {
+				return nil, fmt.Errorf("%w: unbalanced parentheses", ErrUnsafeStatement)
+			}
 		case c == '_' || unicode.IsLetter(c) || unicode.IsDigit(c):
 			word.WriteRune(c)
 		default:
@@ -337,7 +383,10 @@ func sqlWords(query string) []string {
 		}
 	}
 	flush()
-	return words
+	if depth != 0 {
+		return nil, fmt.Errorf("%w: unbalanced parentheses", ErrUnsafeStatement)
+	}
+	return words, nil
 }
 
 // checkQuery accepts a single SELECT and nothing else. The connection is used
@@ -345,21 +394,24 @@ func sqlWords(query string) []string {
 // keeps a typed statement from being the exception.
 func checkQuery(query string) (string, error) {
 	trimmed := strings.TrimSpace(query)
-	trimmed = strings.TrimSuffix(trimmed, ";")
+	trimmed = strings.TrimSpace(strings.TrimSuffix(trimmed, ";"))
 	if trimmed == "" {
 		return "", fmt.Errorf("%w: nothing to read", ErrUnsafeStatement)
-	}
-	if strings.Contains(trimmed, ";") {
-		return "", fmt.Errorf("%w: it holds more than one statement", ErrUnsafeStatement)
 	}
 	lowered := strings.ToLower(trimmed)
 	if !strings.HasPrefix(lowered, "select ") && !strings.HasPrefix(lowered, "with ") {
 		return "", fmt.Errorf("%w: it begins with %q", ErrUnsafeStatement, firstWord(trimmed))
 	}
-	for _, word := range sqlWords(trimmed) {
-		if writeKeywords[word] {
-			return "", fmt.Errorf("%w: it contains %q (quote a column with that name)",
-				ErrUnsafeStatement, strings.ToUpper(word))
+	for _, backslashEscape := range []bool{false, true} {
+		words, err := scanSQL(trimmed, backslashEscape)
+		if err != nil {
+			return "", err
+		}
+		for _, word := range words {
+			if writeKeywords[word] {
+				return "", fmt.Errorf("%w: it contains %q (quote a column with that name)",
+					ErrUnsafeStatement, strings.ToUpper(word))
+			}
 		}
 	}
 	return trimmed, nil

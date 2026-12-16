@@ -156,7 +156,7 @@ func sessionDatabase(r *http.Request) string {
 	return ""
 }
 
-func (h *SolutionHandler) collectProjects(ctx context.Context, databases []string) []control.ProjectRecord {
+func (h *SolutionHandler) collectProjects(ctx context.Context, databases []string, authenticated bool) []control.ProjectRecord {
 	projects := make([]control.ProjectRecord, 0, len(databases))
 	for _, dbName := range databases {
 		if h.opts.ControlStore != nil {
@@ -181,7 +181,7 @@ func (h *SolutionHandler) collectProjects(ctx context.Context, databases []strin
 				}
 			}
 		}
-		if h.opts.ControlStore != nil {
+		if authenticated && h.opts.ControlStore != nil {
 			_ = h.opts.ControlStore.UpsertProject(ctx, rec)
 		}
 		projects = append(projects, rec)
@@ -191,19 +191,35 @@ func (h *SolutionHandler) collectProjects(ctx context.Context, databases []strin
 
 // ListDatabases lists the solution databases available on the server along with
 // their registered project metadata from the API control store.
+// Unauthenticated callers receive only database and display names so internal
+// engine configuration, lock state, file options, and page setup are not leaked.
 func (h *SolutionHandler) ListDatabases(w http.ResponseWriter, r *http.Request) {
 	databases, err := h.dbMgr.ListDatabases(r.Context())
 	if err != nil {
 		telemetry.WriteInternalError(w, r, fmt.Errorf("failed listing databases: %w", err))
 		return
 	}
-	projects := h.collectProjects(r.Context(), databases)
+	active := sessionDatabase(r)
+	authenticated := active != ""
+	projects := h.collectProjects(r.Context(), databases, authenticated)
+
+	var projectsPayload interface{} = projects
+	if !authenticated {
+		publicProjects := make([]map[string]string, 0, len(projects))
+		for _, p := range projects {
+			publicProjects = append(publicProjects, map[string]string{
+				"database": p.Database,
+				"name":     p.Name,
+			})
+		}
+		projectsPayload = publicProjects
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"databases": databases,
-		"projects":  projects,
-		"active":    sessionDatabase(r),
+		"projects":  projectsPayload,
+		"active":    active,
 	})
 }
 

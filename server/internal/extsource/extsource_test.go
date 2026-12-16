@@ -47,6 +47,13 @@ func TestCheckQuery(t *testing.T) {
 		"SELECT * FROM OPENROWSET('SQLNCLI', 'x', 'SELECT 1')",
 		"select 1 waitfor delay '00:00:10'",
 		"SELECT name FROM t WHERE x = 'a' UPDATE t SET x = 1",
+		"SELECT * FROM t) AS x; DROP TABLE y; SELECT (1",
+		"SELECT * FROM t WHERE id IN (1, 2",
+		"SELECT /* outer /* inner */ DELETE FROM customers */ 1",
+		"SELECT /* unclosed",
+		"SELECT 'unclosed",
+		"SELECT 'a\\' ; DROP TABLE t -- '",
+		"SELECT 1 # DELETE FROM t",
 	} {
 		_, err := checkQuery(refused)
 		assert.ErrorIs(t, err, ErrUnsafeStatement, refused)
@@ -113,7 +120,7 @@ func TestDataSourceName(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "mysql", driver)
 	assert.Contains(t, dsn, "tcp(127.0.0.1:3307)")
-	assert.Contains(t, dsn, "tls=preferred")
+	assert.Contains(t, dsn, "tls=true")
 
 	driver, _, err = dataSourceName(Connection{
 		Engine: EngineSQLServer, Host: "sql.example", Database: "sales", Username: "reader",
@@ -132,6 +139,12 @@ func TestCheckConnection(t *testing.T) {
 	assert.ErrorIs(t, checkConnection(Connection{Engine: EnginePostgres, Host: "h"}), ErrConnection)
 	// MySQL can connect without naming a database, so that one is allowed.
 	assert.NoError(t, checkConnection(Connection{Engine: EngineMySQL, Host: "h"}))
+	// Link-local and cloud metadata hosts must be rejected.
+	for _, blocked := range []string{"169.254.169.254", "fe80::1", "[fe80::1%eth0]", "fd00:ec2::254", "100.100.100.200", "metadata.google.internal."} {
+		assert.ErrorIs(t, checkConnection(Connection{Engine: EnginePostgres, Host: blocked, Database: "d"}), ErrConnection, blocked)
+	}
+	// Localhost remains allowed.
+	assert.NoError(t, checkConnection(Connection{Engine: EnginePostgres, Host: "127.0.0.1", Database: "d"}))
 }
 
 func TestEngineLabels(t *testing.T) {

@@ -102,17 +102,18 @@ type BackupRecord struct {
 
 // NotificationConfig holds SMTP and outgoing webhook settings for server alerts.
 type NotificationConfig struct {
-	SMTPEnabled       bool     `json:"smtp_enabled"`
-	SMTPHost          string   `json:"smtp_host"`
-	SMTPPort          int      `json:"smtp_port"`
-	SMTPUsername      string   `json:"smtp_username"`
-	SMTPFromEmail     string   `json:"smtp_from_email"`
-	SMTPUseTLS        bool     `json:"smtp_use_tls"`
-	WebhookEnabled    bool     `json:"webhook_enabled"`
-	WebhookURL        string   `json:"webhook_url"`
-	WebhookSecret     string   `json:"webhook_secret"`
-	AlertEvents       []string `json:"alert_events"` // e.g., ["backup_failed", "high_error_rate", "mfa_changed", "tls_expiring", "update_available"]
-	LastTestTimestamp string   `json:"last_test_timestamp"`
+	SMTPEnabled             bool     `json:"smtp_enabled"`
+	SMTPHost                string   `json:"smtp_host"`
+	SMTPPort                int      `json:"smtp_port"`
+	SMTPUsername            string   `json:"smtp_username"`
+	SMTPFromEmail           string   `json:"smtp_from_email"`
+	SMTPUseTLS              bool     `json:"smtp_use_tls"`
+	WebhookEnabled          bool     `json:"webhook_enabled"`
+	WebhookURL              string   `json:"webhook_url"`
+	WebhookSecret           string   `json:"webhook_secret,omitempty"`
+	WebhookSecretConfigured bool     `json:"webhook_secret_configured"`
+	AlertEvents             []string `json:"alert_events"` // e.g., ["backup_failed", "high_error_rate", "mfa_changed", "tls_expiring", "update_available"]
+	LastTestTimestamp       string   `json:"last_test_timestamp"`
 }
 
 // ServerAdminHandler serves all endpoints backing the "Server Tools" top-level menu.
@@ -1871,17 +1872,24 @@ func (h *ServerAdminHandler) RunDatabaseOptimize(w http.ResponseWriter, r *http.
 	})
 }
 
-// GetNotifications returns the current SMTP & Webhook alert configuration.
+func redactedNotifications(cfg NotificationConfig) NotificationConfig {
+	cfg.WebhookSecretConfigured = cfg.WebhookSecret != ""
+	cfg.WebhookSecret = ""
+	return cfg
+}
+
+// GetNotifications returns the current SMTP & Webhook alert configuration with secrets masked.
 func (h *ServerAdminHandler) GetNotifications(w http.ResponseWriter, r *http.Request) {
 	h.mu.RLock()
-	cfg := h.notifications
+	cfg := redactedNotifications(h.notifications)
 	h.mu.RUnlock()
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(cfg)
 }
 
-// UpdateNotifications updates the SMTP & Webhook alert configuration.
+// UpdateNotifications updates the SMTP & Webhook alert configuration, preserving
+// the existing webhook secret when the payload leaves webhook_secret empty.
 func (h *ServerAdminHandler) UpdateNotifications(w http.ResponseWriter, r *http.Request) {
 	sess := currentSession(r)
 	var cfg NotificationConfig
@@ -1891,13 +1899,17 @@ func (h *ServerAdminHandler) UpdateNotifications(w http.ResponseWriter, r *http.
 	}
 
 	h.mu.Lock()
+	if cfg.WebhookSecret == "" {
+		cfg.WebhookSecret = h.notifications.WebhookSecret
+	}
 	h.notifications = cfg
+	resp := redactedNotifications(cfg)
 	h.mu.Unlock()
 
 	h.recordAudit("notifications", "Update Alert Channels", sess.Username, sess.Database, "SMTP/Webhook", "success", "Updated server notification channels")
 
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(cfg)
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 // TestNotification dispatches a test alert event and records it in the audit trail.

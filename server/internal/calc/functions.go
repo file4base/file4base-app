@@ -339,7 +339,7 @@ func textFunctions() map[string]function {
 			return intValue(int64(len(findText(a[0].asText(ev.loc), a[1].asText(ev.loc))))), nil
 		}),
 		"SUBSTITUTE": {minArgs: 2, maxArgs: -1, lazy: (*evaluator).substitute},
-		"REPLACE": fixed(4, func(ev *evaluator, _ callNode, a []value) (value, error) {
+		"REPLACE": fixed(4, func(ev *evaluator, c callNode, a []value) (value, error) {
 			r := runesOf(a[0], ev.loc)
 			start := int(a[1].asNumber(ev.loc).IntPart())
 			if start < 1 {
@@ -349,7 +349,13 @@ func textFunctions() map[string]function {
 				start = len(r) + 1
 			}
 			end := min(start-1+ev.count(a[2]), len(r))
-			return textValue(string(r[:start-1]) + a[3].asText(ev.loc) + string(r[end:])), nil
+			prefix := string(r[:start-1])
+			repl := a[3].asText(ev.loc)
+			suffix := string(r[end:])
+			if int64(len(prefix))+int64(len(repl))+int64(len(suffix)) > maxTextBytes {
+				return empty, errorAt(c.at, "text result exceeds maximum length")
+			}
+			return textValue(prefix + repl + suffix), nil
 		}),
 		"FILTER": fixed(2, func(ev *evaluator, _ callNode, a []value) (value, error) {
 			keep := a[1].asText(ev.loc)
@@ -399,10 +405,14 @@ func textFunctions() map[string]function {
 		"SERIALINCREMENT": fixed(2, func(ev *evaluator, _ callNode, a []value) (value, error) {
 			return textValue(serialIncrement(a[0].asText(ev.loc), a[1].asNumber(ev.loc).IntPart())), nil
 		}),
-		"CONCAT": {minArgs: 1, maxArgs: -1, call: func(ev *evaluator, _ callNode, a []value) (value, error) {
+		"CONCAT": {minArgs: 1, maxArgs: -1, call: func(ev *evaluator, c callNode, a []value) (value, error) {
 			var b strings.Builder
 			for _, v := range a {
-				b.WriteString(v.asText(ev.loc))
+				part := v.asText(ev.loc)
+				if b.Len() > maxTextBytes-len(part) {
+					return empty, errorAt(c.at, "text result exceeds maximum length")
+				}
+				b.WriteString(part)
 			}
 			return textValue(b.String()), nil
 		}},
@@ -417,6 +427,9 @@ func (ev *evaluator) substitute(c callNode) (value, error) {
 		return empty, err
 	}
 	s := text.asText(ev.loc)
+	if len(s) > maxTextBytes {
+		return empty, errorAt(c.at, "text result exceeds maximum length")
+	}
 	pairs := c.args[1:]
 	if len(pairs) == 2 {
 		if _, isPair := pairs[0].(pairNode); !isPair {
@@ -437,7 +450,15 @@ func (ev *evaluator) substitute(c callNode) (value, error) {
 			return empty, err
 		}
 		if needle := search.asText(ev.loc); needle != "" {
-			s = strings.ReplaceAll(s, needle, repl.asText(ev.loc))
+			repText := repl.asText(ev.loc)
+			if len(repText) > len(needle) {
+				count := strings.Count(s, needle)
+				growth := int64(count) * int64(len(repText)-len(needle))
+				if int64(len(s))+growth > maxTextBytes {
+					return empty, errorAt(c.at, "text result exceeds maximum length")
+				}
+			}
+			s = strings.ReplaceAll(s, needle, repText)
 		}
 	}
 	return textValue(s), nil
@@ -882,7 +903,10 @@ func decimalSqrt(x decimal.Decimal, digits int32) (decimal.Decimal, error) {
 var decimalMu sync.Mutex
 
 func decimalExp(x decimal.Decimal, digits int32) (decimal.Decimal, error) {
-	if x.GreaterThan(decimal.NewFromInt(100000)) {
+	if x.LessThan(decimal.NewFromInt(-1000)) {
+		return decimal.Zero, nil
+	}
+	if x.GreaterThan(decimal.NewFromInt(2000)) {
 		return decimal.Zero, fmt.Errorf("too large")
 	}
 	decimalMu.Lock()
@@ -923,20 +947,47 @@ func decimalLog(x decimal.Decimal, base int64, digits int32) (decimal.Decimal, e
 	return lx.DivRound(lb, digits), nil
 }
 
-// power is a ^ b. A whole exponent is exact; any other goes through
-// logarithms to the current precision.
+// maxPowerDigits caps the digit count of an exact integer-exponent power so
+// inputs such as 9999999999 ^ 10000 or 1.0000000000000001 ^ 10000 cannot blow
+// up memory.
+const maxPowerDigits = 4000
+
+// power is a ^ b. A bounded whole exponent is exact; large decimal expansions
+// fall back to logarithms at the current precision, and runaway magnitudes fail.
 func power(a, b decimal.Decimal, digits int32) (decimal.Decimal, error) {
 	if b.IsZero() {
 		return decimal.NewFromInt(1), nil // 0 ^ 0 is 1 in FileMaker
 	}
 	if b.IsInteger() && b.Abs().LessThanOrEqual(decimal.NewFromInt(10000)) {
-		if b.IsNegative() {
-			if a.IsZero() {
+		if a.IsZero() {
+			if b.IsNegative() {
 				return decimal.Zero, fmt.Errorf("zero cannot be raised to a negative power")
 			}
-			return decimal.NewFromInt(1).DivRound(a.Pow(b.Neg()), digits+2), nil
+			return decimal.Zero, nil
 		}
-		return a.Pow(b), nil
+		if a.Abs().Equal(decimal.NewFromInt(1)) {
+			if a.IsNegative() && !b.Mod(decimal.NewFromInt(2)).IsZero() {
+				return decimal.NewFromInt(-1), nil
+			}
+			return decimal.NewFromInt(1), nil
+		}
+		exp := b.Abs().IntPart()
+		f := a.Abs().InexactFloat64()
+		logMag := math.Abs(math.Log10(f))
+		if math.IsInf(logMag, 0) || float64(exp)*logMag > maxPowerDigits {
+			return decimal.Zero, fmt.Errorf("too large")
+		}
+		fracDigits := max(int64(0), -int64(a.Exponent()))
+		coeffDigits := int64(len(strings.TrimRight(a.Coefficient().String(), "0")))
+		if exp*fracDigits <= maxPowerDigits && exp*coeffDigits <= maxPowerDigits {
+			if b.IsNegative() {
+				return decimal.NewFromInt(1).DivRound(a.Pow(b.Neg()), digits+2), nil
+			}
+			return a.Pow(b), nil
+		}
+		if a.IsNegative() {
+			return decimal.Zero, fmt.Errorf("too large")
+		}
 	}
 	if a.IsZero() {
 		if b.IsNegative() {
@@ -1081,10 +1132,20 @@ func aggregateFunctions() map[string]function {
 		}, func(ev *evaluator, _ callNode, vals []value) (value, error) {
 			return extreme(nonEmpty(vals), ev.loc, 1), nil
 		}),
-		"LIST": aggregate(func(ev *evaluator, _ callNode, vals []value) (value, error) {
+		"LIST": aggregate(func(ev *evaluator, c callNode, vals []value) (value, error) {
 			var out []string
+			total := 0
 			for _, v := range nonEmpty(vals) {
-				out = append(out, v.asText(ev.loc))
+				s := v.asText(ev.loc)
+				sep := 0
+				if len(out) > 0 {
+					sep = len(pilcrow)
+				}
+				if total+sep > maxTextBytes-len(s) {
+					return empty, errorAt(c.at, "text result exceeds maximum length")
+				}
+				total += sep + len(s)
+				out = append(out, s)
 			}
 			return joinValues(out, false), nil
 		}),

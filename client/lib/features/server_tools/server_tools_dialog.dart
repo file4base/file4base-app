@@ -163,6 +163,7 @@ class _ServerToolsDialogState extends State<ServerToolsDialog> {
   final TextEditingController _smtpUserCtrl = TextEditingController();
   final TextEditingController _smtpFromCtrl = TextEditingController();
   bool _webhookEnabled = false;
+  bool _webhookSecretConfigured = false;
   final TextEditingController _webhookUrlCtrl = TextEditingController();
   final TextEditingController _webhookSecretCtrl = TextEditingController();
   List<String> _alertEvents = [
@@ -338,8 +339,9 @@ class _ServerToolsDialogState extends State<ServerToolsDialog> {
             _smtpUserCtrl.text = cfg['smtp_username']?.toString() ?? '';
             _smtpFromCtrl.text = cfg['smtp_from_email']?.toString() ?? 'alerts@file4base.local';
             _webhookEnabled = cfg['webhook_enabled'] as bool? ?? false;
+            _webhookSecretConfigured = cfg['webhook_secret_configured'] == true;
             _webhookUrlCtrl.text = cfg['webhook_url']?.toString() ?? '';
-            _webhookSecretCtrl.text = cfg['webhook_secret']?.toString() ?? '';
+            _webhookSecretCtrl.text = '';
             final rawEvents = (cfg['alert_events'] as List<dynamic>? ?? const [])
                 .whereType<String>()
                 .toList();
@@ -478,7 +480,7 @@ class _ServerToolsDialogState extends State<ServerToolsDialog> {
 
   Future<void> _saveNotifications({String? toastMsg}) async {
     try {
-      await widget.apiClient.updateServerNotifications({
+      final updated = await widget.apiClient.updateServerNotifications({
         'smtp_enabled': _smtpEnabled,
         'smtp_host': _smtpHostCtrl.text.trim(),
         'smtp_port': int.tryParse(_smtpPortCtrl.text.trim()) ?? 587,
@@ -490,6 +492,12 @@ class _ServerToolsDialogState extends State<ServerToolsDialog> {
         'webhook_secret': _webhookSecretCtrl.text.trim(),
         'alert_events': _alertEvents,
       });
+      if (mounted) {
+        setState(() {
+          _webhookSecretConfigured = updated['webhook_secret_configured'] == true;
+          _webhookSecretCtrl.clear();
+        });
+      }
       if (toastMsg != null) {
         _toast(toastMsg);
       }
@@ -3128,9 +3136,12 @@ class _ServerToolsDialogState extends State<ServerToolsDialog> {
                       TextField(
                         controller: _webhookSecretCtrl,
                         obscureText: true,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: 'HMAC Signing Secret (X-File4Base-Signature)',
-                          border: OutlineInputBorder(),
+                          hintText: _webhookSecretConfigured
+                              ? 'Configured — leave blank to keep existing secret'
+                              : 'Enter signing secret',
+                          border: const OutlineInputBorder(),
                           isDense: true,
                         ),
                       ),
