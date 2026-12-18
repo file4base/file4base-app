@@ -128,6 +128,16 @@ func (r *Resolver) isTrusted(ip net.IP) bool {
 	return false
 }
 
+// IsTrustedRequest reports whether the request's immediate TCP peer belongs
+// to a configured trusted proxy network.
+func (r *Resolver) IsTrustedRequest(req *http.Request) bool {
+	if r == nil || len(r.trusted) == 0 || req == nil {
+		return false
+	}
+	peer := net.ParseIP(hostOnly(req.RemoteAddr))
+	return peer != nil && r.isTrusted(peer)
+}
+
 // hostOnly strips the port (and any IPv6 brackets) from a host:port address,
 // returning just the host. It tolerates an address that carries no port.
 func hostOnly(remoteAddr string) string {

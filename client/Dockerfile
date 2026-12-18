@@ -34,7 +34,8 @@ RUN rm -rf /usr/share/nginx/html/*
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY nginx/ /etc/nginx/file4base/
 COPY docker-entrypoint.d/25-file4base-tls.sh /docker-entrypoint.d/25-file4base-tls.sh
-RUN chmod +x /docker-entrypoint.d/25-file4base-tls.sh && : > /etc/nginx/file4base/force-https.conf
+COPY docker-entrypoint.d/26-file4base-client-config.sh /docker-entrypoint.d/26-file4base-client-config.sh
+RUN chmod +x /docker-entrypoint.d/25-file4base-tls.sh /docker-entrypoint.d/26-file4base-client-config.sh && : > /etc/nginx/file4base/force-https.conf
 
 # Copy compiled flutter web bundle
 COPY --from=builder /app/build/web /usr/share/nginx/html

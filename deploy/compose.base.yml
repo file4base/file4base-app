@@ -8,7 +8,7 @@ services:
     build:
       context: ./server
       dockerfile: Dockerfile
-    image: ${FILE4BASE_REGISTRY:-cloudresources}/file4base-api:${FILE4BASE_VERSION:-0.24.0}
+    image: ${FILE4BASE_REGISTRY:-cloudresources}/file4base-api:${FILE4BASE_VERSION:-0.25.0}
     container_name: file4base-api
     restart: unless-stopped
     ports:
@@ -67,6 +67,9 @@ services:
       FILE4BASE_TLS_CA_KEY_DIR: "/app/data/ca"
       FILE4BASE_TLS_DOMAIN: "${FILE4BASE_TLS_DOMAIN:-localhost}"
       FILE4BASE_TLS_SANS: "${FILE4BASE_TLS_SANS:-}"
+      # Optional public URL & display name served at /.well-known/file4base.json
+      FILE4BASE_PUBLIC_URL: "${FILE4BASE_PUBLIC_URL:-}"
+      FILE4BASE_DISCOVERY_NAME: "${FILE4BASE_DISCOVERY_NAME:-}"
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -99,7 +102,7 @@ services:
     build:
       context: ./client
       dockerfile: Dockerfile
-    image: ${FILE4BASE_REGISTRY:-cloudresources}/file4base-web:${FILE4BASE_VERSION:-0.24.0}
+    image: ${FILE4BASE_REGISTRY:-cloudresources}/file4base-web:${FILE4BASE_VERSION:-0.25.0}
     container_name: file4base-web
     restart: unless-stopped
     ports:
@@ -108,6 +111,10 @@ services:
     environment:
       # Set to "true" to redirect HTTP to HTTPS once the certificate exists
       FILE4BASE_FORCE_HTTPS: "${FILE4BASE_FORCE_HTTPS:-false}"
+      # Optional runtime overrides written to /client-config.json when the Web
+      # Client is hosted on a different origin than the API.
+      FILE4BASE_WEB_API_URL: "${FILE4BASE_WEB_API_URL:-}"
+      FILE4BASE_WEB_DISCOVERY_DOMAIN: "${FILE4BASE_WEB_DISCOVERY_DOMAIN:-}"
     volumes:
       # The certificate the API issued, read-only. Nginx enables its HTTPS
       # listener only when this material is present, so the first start of an

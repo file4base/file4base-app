@@ -25,7 +25,7 @@ class _AboutFile4BaseDialogState extends State<AboutFile4BaseDialog>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
 
-  static const String _version = '0.24.0';
+  static const String _version = '0.25.0';
 
   @override
   void initState() {

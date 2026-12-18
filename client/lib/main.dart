@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:file4base_client/core/api/api_client.dart';
 import 'package:file4base_client/core/api/default_server_url.dart';
+import 'package:file4base_client/core/providers/server_discovery_provider.dart';
 import 'package:file4base_client/core/models/file_options_model.dart';
 import 'package:file4base_client/core/models/page_setup_model.dart';
 import 'package:file4base_client/core/platform/app_platform.dart';
@@ -399,6 +400,8 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
       onServerUrlChanged: (url) => ref.read(serverUrlProvider.notifier).setUrl(url),
       savedServers: kIsWeb ? const [] : ref.read(serverHostsProvider),
       onForgetServer: (url) => unawaited(ref.read(serverHostsProvider.notifier).forget(url)),
+      discoveryService: ref.read(serverDiscoveryServiceProvider),
+      discoveredServer: ref.read(discoveredServerProvider),
     );
     if (!mounted) return;
     if (auth != null) {
@@ -1978,6 +1981,7 @@ class _WorkspaceShellState extends ConsumerState<WorkspaceShell> {
     unawaited(ServerConnectionDialog.show(
       context,
       currentUrl: currentUrl,
+      discoveryService: ref.read(serverDiscoveryServiceProvider),
       onConnect: (newUrl) {
         ref.read(serverUrlProvider.notifier).setUrl(newUrl);
         unawaited(_checkServer());

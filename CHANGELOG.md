@@ -9,7 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+---
+
+## [0.25.0] - 2026-12-17
+
 ### Added
+- **Automatic LAN DNS discovery (`file4base.local`, `file4base`) and Internet domain pointers (`/.well-known/file4base.json`, `_file4base._tcp` DNS `SRV`/`TXT`).**
+  - Added unauthenticated `GET /.well-known/file4base.json` in `server/internal/api/discovery_handler.go` (configurable via `FILE4BASE_PUBLIC_URL` and `FILE4BASE_DISCOVERY_NAME`, honoring `X-Forwarded-Proto` only from `FILE4BASE_TRUSTED_PROXIES` via `clientip.Resolver.IsTrustedRequest`) and proxied it through `client/nginx/app.conf`.
+  - Added Web Client runtime discovery overrides at `/client-config.json` (`client/web/client-config.json` and `client/docker-entrypoint.d/26-file4base-client-config.sh`) driven by `FILE4BASE_WEB_API_URL` and `FILE4BASE_WEB_DISCOVERY_DOMAIN`, plus compile-time `--dart-define=FILE4BASE_DEFAULT_URL` and `--dart-define=FILE4BASE_DISCOVERY_DOMAIN` support in `client/lib/core/api/default_server_url.dart`.
+  - Added `ServerDiscoveryService` (`client/lib/core/api/server_discovery.dart`) and wired startup auto-detection, **Discover** buttons, bare-domain/local-hostname input resolution (`example.com`, `user@example.com`, `file4base.local`, `file4base`), and source transparency banners into `SignInGate`, `DatabaseLoginDialog`, and `ServerConnectionDialog` (enforcing HTTPS for public Internet targets, verifying `/healthz` service fingerprints, and never auto-submitting credentials).
+  - Documented the full discovery priority cascade, LAN/mDNS and router DNS setup, Internet `SRV`/`TXT` and `/.well-known/file4base.json` pointers, Web runtime config, enterprise builds, security model, and troubleshooting in `docs/specs/server_discovery.md`, `docs/api/API_REFERENCE.md`, `openapi.json`, `README.md`, `docs/mobile.md`, `deploy/compose.base.yml`, and `.env.example`.
 - **FileMaker Data API record write endpoints (`POST`/`PATCH`/`DELETE` records, `POST` duplicate), value-list validation (`506`), and write privilege enforcement (#208 phase P6, #233).**
   - Implemented `POST /fmi/data/{version}/databases/{database}/layouts/{layout}/records` (`epCreate`), `PATCH .../records/{recordId}` (`epEdit`), `DELETE .../records/{recordId}` (`epDelete`), and `POST .../records/{recordId}` (`epDuplicate`) with request-validator schemas (`fieldData`, `portalData`, `modId`, `options.entrymode`/`options.prohibitmode`), typed temporal/number parsing (`dateformats` 0/1/2 and `sourcetext` trailing-zero preservation), outside-portal related writes, portal row create/edit (`newPortalRecordInfo`) and `fieldData.deleteRelated`, optimistic concurrency (`306`), FileMaker failed-create ID/serial reservation (`ReserveFailedCreate`), validation error code mapping (`500`–`511`), and Data API session global writes via `fieldData`.
   - Added `<ValueListReference>` validation migration (`validation.Rules.ValueListEnabled`/`ValueListName`) and enforcement (`506 Value in field is not listed in the value list specified in validation entry option`) in `validation`, `migration`, and `data`.

@@ -133,3 +133,26 @@ func TestClientIP_StripsPortWithoutTrust(t *testing.T) {
 		t.Fatalf("got %q, want 192.0.2.55", got)
 	}
 }
+
+func TestIsTrustedRequest(t *testing.T) {
+	var nilResolver *Resolver
+	if nilResolver.IsTrustedRequest(req("10.0.0.1:8080", nil)) {
+		t.Fatalf("nil resolver must not trust requests")
+	}
+
+	empty := NewResolver(nil)
+	if empty.IsTrustedRequest(req("10.0.0.1:8080", nil)) {
+		t.Fatalf("empty resolver must not trust requests")
+	}
+
+	r := NewResolver(mustParse(t, "10.0.0.0/8"))
+	if r.IsTrustedRequest(nil) {
+		t.Fatalf("nil request must not be trusted")
+	}
+	if !r.IsTrustedRequest(req("10.1.2.3:4444", nil)) {
+		t.Fatalf("expected peer in 10.0.0.0/8 to be trusted")
+	}
+	if r.IsTrustedRequest(req("203.0.113.9:4444", nil)) {
+		t.Fatalf("expected external peer not to be trusted")
+	}
+}

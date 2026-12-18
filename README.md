@@ -289,11 +289,18 @@ password.
 #### Web Client and CORS
 The Web Client calls the API on the address it was opened from
 (`http://<host>:3000`, `https://<host>:3443`, or a reverse proxy in front of
-them): its Nginx forwards `/api/` and `/healthz` to the API, so it needs no
-CORS setting. The desktop app is not a browser and needs none either.
-`CORS_ALLOWED_ORIGINS` is only for other web applications that call the API
-from a browser: list their origins, e.g.
-`CORS_ALLOWED_ORIGINS=https://intranet.example.lan`.
+them): its Nginx forwards `/api/`, `/healthz`, and `/.well-known/file4base.json`
+to the API, so it needs no CORS setting. The desktop app is not a browser and
+needs none either. If you host `file4base-web` on a separate origin from the
+API, set `FILE4BASE_WEB_API_URL` or `FILE4BASE_WEB_DISCOVERY_DOMAIN` in `.env`
+(served via `/client-config.json`) and list the Web Client's origin in
+`CORS_ALLOWED_ORIGINS`, e.g. `CORS_ALLOWED_ORIGINS=https://intranet.example.lan`.
+
+#### Server Discovery & DNS (LAN and Internet)
+Clients resolve a server without typing raw IPs and ports manually:
+- **Local network (LAN):** On first launch (when no server is saved yet), Desktop and Mobile probe `127.0.0.1:8080`, `file4base.local`, and `file4base` in parallel. Pointing an internal DNS `A` record or mDNS host name (`file4base` / `file4base.local`) to your server makes clients connect automatically.
+- **Internet domain pointers:** Users can enter a bare domain (`example.com`) or email-style identifier (`user@example.com`). The client resolves `https://<domain>/.well-known/file4base.json` (served by `file4base-api`, configurable with `FILE4BASE_PUBLIC_URL` and `FILE4BASE_DISCOVERY_NAME`), then RFC 2782 DNS `SRV`/`TXT` records (`_file4base._tcp.<domain>`), and finally `https://file4base.<domain>` / `https://<domain>`.
+- See [Server Discovery & DNS Resolution](docs/specs/server_discovery.md) for DNS zone examples, TLS SAN setup, `--dart-define` enterprise builds, and verification commands.
 
 #### Changing the database password
 PostgreSQL reads its password only when it initializes an empty data
@@ -358,9 +365,9 @@ Database volumes (`file4base-postgres-data`,
 
 ### 2. Standalone Desktop & Mobile Clients
 Native builds target macOS (Apple Silicon & Intel), Windows, Linux, Android, and iOS:
-- Connects via configurable server URL (default `http://localhost:8080`).
+- Connects via automatic LAN DNS discovery (`file4base.local`, `file4base`, `127.0.0.1:8080`), Internet domain pointers (`example.com` via `/.well-known/file4base.json` or `_file4base._tcp` DNS `SRV`), `--dart-define=FILE4BASE_DEFAULT_URL`, or a manually configured server URL.
 - Desktop builds perform startup preflight checks (connectivity, Docker daemon, database engine status).
-- See [docs/mobile.md](docs/mobile.md) for Android/iOS build, signing, and simulator testing details.
+- See [docs/specs/server_discovery.md](docs/specs/server_discovery.md) for DNS and auto-discovery setup, and [docs/mobile.md](docs/mobile.md) for Android/iOS build, signing, and simulator testing details.
 
 ---
 
@@ -388,5 +395,6 @@ Native builds target macOS (Apple Silicon & Intel), Windows, Linux, Android, and
 - **[Functional Specification](docs/specs/FUNCTIONAL_SPECIFICATION.md)** & **[Dynamic Layout JSON Schema](docs/specs/layout_schema.json)**
 - **[Menu Bar & Functional Command Reference](docs/specs/file4base_menu_reference_guide.md)**
 - **[Server Tools & MFA Specification](docs/specs/server_tools_and_mfa.md)**
+- **[Server Discovery & DNS Resolution](docs/specs/server_discovery.md)** — LAN DNS (`file4base`, `file4base.local`), Internet domain pointers (`/.well-known/file4base.json`, `_file4base._tcp` DNS `SRV`), Web `/client-config.json`, and `--dart-define` builds.
 - **[Assisted FileMaker Migration Spec](docs/specs/filemaker_migration.md)** & **[Migration Case Study (`Recipes`)](docs/tutorials/filemaker_migration_guide.md)**
 - **[File4Base Mobile Guide](docs/mobile.md)**

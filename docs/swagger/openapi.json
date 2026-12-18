@@ -3,7 +3,7 @@
   "info": {
     "title": "File4Base API Engine",
     "description": "Enterprise-grade REST and Dynamic Relational DDL Database Engine for File4Base. Supports runtime schema migrations, table occurrences, relationships graph, dynamic Find Mode formula parsing, security ACL, and solution archiving. Every endpoint except the health probes, sign-in and the database selector requires a session token: sign in with POST /api/v1/auth/login and send the returned token as 'Authorization: Bearer <token>'. A session is bound to the database it signed in to.",
-    "version": "0.24.0",
+    "version": "0.25.0",
     "contact": {
       "name": "File4Base Core Team",
       "url": "https://github.com/file4base/file4base-app"
@@ -117,6 +117,55 @@
           },
           "503": {
             "description": "Startup in progress"
+          }
+        },
+        "security": []
+      }
+    },
+    "/.well-known/file4base.json": {
+      "get": {
+        "tags": [
+          "Health & Probes"
+        ],
+        "summary": "Server Discovery Manifest",
+        "description": "Unauthenticated server discovery document allowing File4Base clients to resolve a domain name to the canonical API URL.",
+        "responses": {
+          "200": {
+            "description": "Server discovery metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "service",
+                    "server"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "type": "integer",
+                      "example": 1
+                    },
+                    "service": {
+                      "type": "string",
+                      "example": "file4base-api"
+                    },
+                    "server": {
+                      "type": "string",
+                      "example": "https://files.example.com"
+                    },
+                    "version": {
+                      "type": "string",
+                      "example": "0.24.0"
+                    },
+                    "name": {
+                      "type": "string",
+                      "example": "Example Corp File4Base"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": []

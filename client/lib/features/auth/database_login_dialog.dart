@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:file4base_client/core/api/api_client.dart';
 import 'package:file4base_client/core/api/default_server_url.dart';
+import 'package:file4base_client/core/api/server_discovery.dart';
 import 'package:file4base_client/core/models/solution_models.dart';
 import 'package:file4base_client/core/platform/app_platform.dart';
 import 'package:file4base_client/core/providers/server_hosts_provider.dart';
@@ -21,6 +22,8 @@ class DatabaseLoginDialog extends StatefulWidget {
     this.usedBy = '',
     this.onSignedIn,
     this.askServer = !kIsWeb,
+    this.discoveryService,
+    this.discoveredServer,
   });
   final ApiClient apiClient;
   final ValueChanged<String>? onServerUrlChanged;
@@ -49,6 +52,13 @@ class DatabaseLoginDialog extends StatefulWidget {
   /// calls the server it was loaded from, so it never asks.
   final bool askServer;
 
+  /// Optional discovery service for resolving `file4base.local` and domain
+  /// pointers (`example.com`). Created lazily when omitted.
+  final ServerDiscoveryService? discoveryService;
+
+  /// Initial discovery metadata when the server URL was auto-detected.
+  final DiscoveredServer? discoveredServer;
+
   /// Asks for an account of [database], a solution [usedBy] reads, and signs
   /// the session in to it. True once it is signed in.
   static Future<bool> showLink(
@@ -70,6 +80,8 @@ class DatabaseLoginDialog extends StatefulWidget {
     ValueChanged<String>? onServerUrlChanged,
     List<ServerHost> savedServers = const [],
     ValueChanged<String>? onForgetServer,
+    ServerDiscoveryService? discoveryService,
+    DiscoveredServer? discoveredServer,
   }) {
     return showDialog<AuthResult>(
       context: context,
@@ -78,6 +90,8 @@ class DatabaseLoginDialog extends StatefulWidget {
         onServerUrlChanged: onServerUrlChanged,
         savedServers: savedServers,
         onForgetServer: onForgetServer,
+        discoveryService: discoveryService,
+        discoveredServer: discoveredServer,
       ),
     );
   }
@@ -103,9 +117,16 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
   String? _selectedDatabase;
   bool _isLoadingDatabases = true;
   bool _isLoggingIn = false;
+  bool _isDiscovering = false;
   bool _obscurePassword = true;
   bool _mfaRequired = false;
   String? _errorMessage;
+  String? _discoveryNotice;
+  late DiscoveredServer? _resolvedInfo = widget.discoveredServer;
+  ServerDiscoveryService? _ownedDiscovery;
+
+  ServerDiscoveryService get _discovery =>
+      widget.discoveryService ?? (_ownedDiscovery ??= ServerDiscoveryService());
 
   bool get _linking => widget.linkDatabase != null;
 
@@ -125,16 +146,146 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
         ? widget.apiClient.baseUrl.trim()
         : defaultServerUrl();
     _apiUrlController = TextEditingController(text: initialUrl);
+    if (widget.discoveredServer != null &&
+        normalizeServerUrl(widget.discoveredServer!.url) == normalizeServerUrl(initialUrl)) {
+      _discoveryNotice = widget.discoveredServer!.describe();
+    }
     unawaited(_loadDatabases());
   }
 
   @override
   void dispose() {
+    _ownedDiscovery?.close();
     _apiUrlController.dispose();
     _usernameController.dispose();
     _passwordController.dispose();
     _totpController.dispose();
     super.dispose();
+  }
+
+  Future<bool> _resolveInputUrlIfNeeded() async {
+    if (!widget.askServer || _linking) return true;
+    final raw = _apiUrlController.text.trim();
+    if (raw.isEmpty) return true;
+    final lower = raw.toLowerCase();
+    if (lower.startsWith('http://') || lower.startsWith('https://')) {
+      if (_resolvedInfo != null &&
+          normalizeServerUrl(_resolvedInfo!.url) != normalizeServerUrl(raw)) {
+        _resolvedInfo = null;
+        _discoveryNotice = null;
+      }
+      return true;
+    }
+
+    if (!_discovery.isLocalHostname(raw) && _discovery.extractDomain(raw) == null) {
+      return true;
+    }
+
+    setState(() {
+      _isDiscovering = true;
+      _errorMessage = null;
+      _discoveryNotice = 'Resolving "$raw"...';
+    });
+
+    final found = await _discovery.resolveUserInput(raw);
+    if (!mounted) return false;
+
+    if (found == null) {
+      setState(() {
+        _isDiscovering = false;
+        _resolvedInfo = null;
+        _discoveryNotice = null;
+        _errorMessage = 'Could not resolve a File4Base server for "$raw". '
+            'Check /.well-known/file4base.json, _file4base._tcp DNS SRV, or local DNS (file4base.local), '
+            'or enter a full https:// URL.';
+      });
+      return false;
+    }
+
+    setState(() {
+      _isDiscovering = false;
+      _apiUrlController.text = found.url;
+      _resolvedInfo = found;
+      _discoveryNotice = '${found.describe()} -> ${found.url}';
+    });
+    return true;
+  }
+
+  Future<void> _discoverServer() async {
+    if (_isDiscovering || _isLoadingDatabases) return;
+    final raw = _apiUrlController.text.trim();
+    final lower = raw.toLowerCase();
+    final isPointerInput = raw.isNotEmpty &&
+        !lower.startsWith('http://') &&
+        !lower.startsWith('https://') &&
+        (_discovery.isLocalHostname(raw) || _discovery.extractDomain(raw) != null);
+
+    if (isPointerInput) {
+      await _loadDatabases();
+      return;
+    }
+
+    setState(() {
+      _isDiscovering = true;
+      _errorMessage = null;
+      _discoveryNotice = 'Scanning for File4Base servers (localhost, file4base.local, file4base)...';
+    });
+
+    final matches = await _discovery.discoverLocalServers();
+    if (!mounted) return;
+
+    if (matches.isEmpty) {
+      setState(() {
+        _isDiscovering = false;
+        _discoveryNotice = 'No File4Base server detected on localhost, file4base.local, or file4base.';
+      });
+      return;
+    }
+
+    DiscoveredServer? chosen;
+    if (matches.length == 1) {
+      chosen = matches.first;
+    } else {
+      chosen = await showDialog<DiscoveredServer>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: const Text('Detected File4Base Servers'),
+          children: [
+            for (final server in matches)
+              SimpleDialogOption(
+                onPressed: () => Navigator.of(ctx).pop(server),
+                child: ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.dns_outlined),
+                  title: Text(server.url, style: const TextStyle(fontWeight: FontWeight.w600)),
+                  subtitle: Text(
+                    [
+                      server.source.label,
+                      if (server.engine != null) server.engine!,
+                      if (server.version != null) 'v${server.version}',
+                    ].join(' · '),
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
+    if (!mounted) return;
+    if (chosen == null) {
+      setState(() => _isDiscovering = false);
+      return;
+    }
+
+    setState(() {
+      _isDiscovering = false;
+      _apiUrlController.text = chosen!.url;
+      _resolvedInfo = chosen;
+      _discoveryNotice = '${chosen.describe()} -> ${chosen.url}';
+    });
+    await _loadDatabases();
   }
 
   void _applyApiUrlIfChanged() {
@@ -204,6 +355,13 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
   }
 
   Future<void> _loadDatabases() async {
+    final resolved = await _resolveInputUrlIfNeeded();
+    if (!resolved || !mounted) {
+      if (mounted) {
+        setState(() => _isLoadingDatabases = false);
+      }
+      return;
+    }
     _applyApiUrlIfChanged();
     setState(() {
       _isLoadingDatabases = true;
@@ -334,7 +492,11 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
   }
 
   Future<void> _handleLogin() async {
-    if (!_linking) _applyApiUrlIfChanged();
+    if (!_linking) {
+      final resolved = await _resolveInputUrlIfNeeded();
+      if (!resolved || !mounted) return;
+      _applyApiUrlIfChanged();
+    }
     if (!_formKey.currentState!.validate()) return;
 
     setState(() {
@@ -565,7 +727,9 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
                                 decoration: InputDecoration(
                                   labelText: 'API Server URL',
                                   // On a phone or tablet the server is never this device.
-                                  hintText: isMobileApp ? 'https://files.example.com' : 'http://127.0.0.1:8080',
+                                  hintText: isMobileApp
+                                      ? 'example.com or https://files.example.com'
+                                      : 'file4base.local, example.com, or http://127.0.0.1:8080',
                                   border: const OutlineInputBorder(),
                                   isDense: true,
                                   prefixIcon: const Icon(Icons.dns_outlined, size: 20),
@@ -579,13 +743,45 @@ class _DatabaseLoginDialogState extends State<DatabaseLoginDialog> {
                             ],
                             const SizedBox(width: 8),
                             IconButton.outlined(
+                              key: const Key('login_discover_button'),
+                              tooltip: 'Auto-detect local server or resolve domain DNS',
+                              onPressed: (_isDiscovering || _isLoadingDatabases) ? null : _discoverServer,
+                              icon: _isDiscovering
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.travel_explore, size: 20),
+                            ),
+                            const SizedBox(width: 8),
+                            IconButton.outlined(
                               key: const Key('login_api_connect_button'),
                               tooltip: 'Connect to API Server & Refresh Projects',
-                              onPressed: _isLoadingDatabases ? null : _loadDatabases,
+                              onPressed: (_isDiscovering || _isLoadingDatabases) ? null : _loadDatabases,
                               icon: const Icon(Icons.sync, size: 20),
                             ),
                           ],
                         ),
+                        if (_discoveryNotice != null) ...[
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              Icon(Icons.info_outline, size: 14, color: Theme.of(context).colorScheme.primary),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  _discoveryNotice!,
+                                  key: const Key('login_discovery_notice'),
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: Theme.of(context).colorScheme.primary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
 
                         const SizedBox(height: 16),
                         ],

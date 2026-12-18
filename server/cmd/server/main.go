@@ -31,7 +31,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 )
 
-const AppVersion = "0.24.0"
+const AppVersion = "0.25.0"
 
 func init() {
 	dbal.RegisterDialect(dbal.EnginePostgres, func() dbal.Dialect { return postgres.New() })
@@ -470,6 +470,19 @@ func main() {
 	// Cloud-Native Probes & Diagnostic Health (/healthz, /healthz/liveness, /healthz/readiness, etc.)
 	healthHandler := api.NewHealthHandler(dbMgr, AppVersion, &isReady, &isStarted)
 	healthHandler.RegisterRoutes(r)
+
+	// Server discovery manifest (/.well-known/file4base.json)
+	publicURL, pubErr := api.ParsePublicURL(os.Getenv("FILE4BASE_PUBLIC_URL"))
+	if pubErr != nil {
+		log.Printf("Warning: ignoring invalid FILE4BASE_PUBLIC_URL: %v", pubErr)
+	}
+	discoveryHandler := api.NewDiscoveryHandler(api.DiscoveryConfig{
+		PublicURL:  publicURL,
+		ServerName: os.Getenv("FILE4BASE_DISCOVERY_NAME"),
+		Version:    AppVersion,
+		IPResolver: ipResolver,
+	})
+	discoveryHandler.RegisterRoutes(r)
 
 	// Swagger UI & OpenAPI Specification (/swagger/, /swagger/openapi.json, /openapi.json, /docs)
 	if swaggerHandler, err := api.NewSwaggerHandler(); err == nil {

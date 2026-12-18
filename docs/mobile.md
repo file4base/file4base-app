@@ -29,13 +29,16 @@ The mobile app uses the desktop app's icon, `client/macos/Runner/Assets.xcassets
 
 ## Connecting to a server
 
+- **Automatic discovery & domain pointers:**
+  - On first launch with no saved server, the mobile app scans `file4base.local` and `file4base` on the local network (in addition to `127.0.0.1:8080`).
+  - Users can enter a bare domain (`example.com`) or email-style identifier (`user@example.com`) instead of a full URL and port: the app resolves `https://<domain>/.well-known/file4base.json`, `_file4base._tcp.<domain>` DNS `SRV`/`TXT` records, or `https://file4base.<domain>` automatically. See [Server Discovery & DNS Resolution](specs/server_discovery.md).
 - **HTTPS is required in production.** Use HTTPS with a certificate the device trusts:
   - iOS (App Transport Security) and Android refuse plain HTTP to a server on the network by default;
   - the self-signed certificate of the Web Client's `:3443` port is not trusted.
 - **Server address while testing:**
   - The iOS simulator reaches the Mac's own server at `http://127.0.0.1:8080`.
   - The Android emulator reaches it at `http://10.0.2.2:8080`.
-  - A real device on the same network uses the Mac's network address.
+  - A real device on the same network uses the Mac's network address (or `file4base.local` when mDNS/LAN DNS is configured).
 
 ## Building
 

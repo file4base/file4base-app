@@ -83,7 +83,7 @@ A cascading delete that reached another solution deletes that solution's records
 
 ## Authentication & Authorization
 
-Every endpoint requires a session, except the health probes, Swagger UI, the server console's files (`/admin/`), `POST /api/v1/auth/login`, the console's first-run, sign-in and password change routes (`GET`/`POST /api/v1/server/setup`, `POST /api/v1/server/auth/login`, `POST /api/v1/server/auth/change-password`) and the database selector endpoints used before sign-in (`GET /api/v1/databases`, `POST /api/v1/databases`, `POST /api/v1/databases/switch`).
+Every endpoint requires a session, except the health probes, `GET /.well-known/file4base.json`, Swagger UI, the server console's files (`/admin/`), `POST /api/v1/auth/login`, the console's first-run, sign-in and password change routes (`GET`/`POST /api/v1/server/setup`, `POST /api/v1/server/auth/login`, `POST /api/v1/server/auth/change-password`) and the database selector endpoints used before sign-in (`GET /api/v1/databases`, `POST /api/v1/databases`, `POST /api/v1/databases/switch`).
 
 1. Sign in with `POST /api/v1/auth/login`. The response carries an opaque `token`.
 2. Send it on every request: `Authorization: Bearer <token>`.
@@ -228,6 +228,23 @@ Kubernetes startup probe. Used for slow-starting containers to protect liveness 
 {
   "status": "pass",
   "probe": "startup"
+}
+```
+
+### `GET /.well-known/file4base.json`
+Unauthenticated server discovery manifest used by Desktop, Mobile, and Web clients to resolve a domain name to the canonical File4Base API URL. See [Server Discovery & DNS Resolution](../specs/server_discovery.md).
+
+- Configured via `FILE4BASE_PUBLIC_URL` (optional; derived from `Host` and trusted `X-Forwarded-Proto` when unset) and `FILE4BASE_DISCOVERY_NAME` (optional display name).
+- Returns `Cache-Control: public, max-age=300`.
+
+#### Response `200 OK`
+```json
+{
+  "schema_version": 1,
+  "service": "file4base-api",
+  "server": "https://files.example.com",
+  "version": "0.24.0",
+  "name": "Example Corp File4Base"
 }
 ```
 

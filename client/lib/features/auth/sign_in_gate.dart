@@ -1,6 +1,9 @@
 import 'dart:async';
 
 import 'package:file4base_client/core/api/api_client.dart';
+import 'package:file4base_client/core/api/default_server_url.dart';
+import 'package:file4base_client/core/api/server_discovery.dart';
+import 'package:file4base_client/core/providers/server_discovery_provider.dart';
 import 'package:file4base_client/core/providers/server_hosts_provider.dart';
 import 'package:file4base_client/features/auth/database_login_dialog.dart';
 import 'package:file4base_client/features/preflight/preflight_dialog.dart';
@@ -62,12 +65,60 @@ class _SignInGateState extends ConsumerState<SignInGate> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      unawaited(PreflightDialog.showIfNeeded(
-        context,
-        serverUrl: ref.read(serverUrlProvider),
-        onProceed: () => unawaited(_checkSetup()),
-      ));
+      unawaited(_bootstrap());
     });
+  }
+
+  Future<void> _bootstrap() async {
+    await _autoDiscoverIfNeeded();
+    if (!mounted) return;
+    await PreflightDialog.showIfNeeded(
+      context,
+      serverUrl: ref.read(serverUrlProvider),
+      onProceed: () => unawaited(_checkSetup()),
+    );
+  }
+
+  Future<void> _autoDiscoverIfNeeded() async {
+    if (!ref.read(autoDiscoveryEnabledProvider)) return;
+    final discovery = ref.read(serverDiscoveryServiceProvider);
+    final isWeb = ref.read(isWebClientProvider);
+
+    try {
+      if (isWeb) {
+        if (configuredDefaultServerUrl.isNotEmpty) return;
+        var found = await discovery.fetchWebRuntimeConfig(ref.read(webOriginProvider));
+        if (found == null && configuredDiscoveryDomain.isNotEmpty) {
+          found = await discovery.resolveDomain(configuredDiscoveryDomain);
+        }
+        if (found != null && mounted) {
+          ref.read(serverUrlProvider.notifier).setUrl(found.url);
+          ref.read(discoveredServerProvider.notifier).current = found;
+        }
+        return;
+      }
+
+      if (ref.read(serverHostsProvider).isNotEmpty || configuredDefaultServerUrl.isNotEmpty) {
+        return;
+      }
+
+      DiscoveredServer? found;
+      if (configuredDiscoveryDomain.isNotEmpty) {
+        found = await discovery.resolveDomain(configuredDiscoveryDomain);
+      }
+      if (found == null) {
+        final locals = await discovery.discoverLocalServers();
+        if (locals.isNotEmpty) {
+          found = locals.first;
+        }
+      }
+      if (found != null && mounted) {
+        ref.read(serverUrlProvider.notifier).setUrl(found.url);
+        ref.read(discoveredServerProvider.notifier).current = found;
+      }
+    } on Exception catch (e) {
+      debugPrint('Startup server discovery failed: $e');
+    }
   }
 
   /// Asks the server whether it is set up. Not set up: no sign-in, the
@@ -175,6 +226,7 @@ class _SignInGateState extends ConsumerState<SignInGate> {
         );
       case _Stage.signIn:
         final isWeb = ref.read(isWebClientProvider);
+        final discovered = ref.watch(discoveredServerProvider);
         return Scaffold(
           key: const Key('gate_sign_in'),
           body: SafeArea(
@@ -183,9 +235,17 @@ class _SignInGateState extends ConsumerState<SignInGate> {
               apiClient: ref.read(apiClientProvider),
               askServer: !isWeb,
               onSignedIn: _signedIn,
-              onServerUrlChanged: (url) => ref.read(serverUrlProvider.notifier).setUrl(url),
+              onServerUrlChanged: (url) {
+                ref.read(serverUrlProvider.notifier).setUrl(url);
+                final current = ref.read(discoveredServerProvider);
+                if (current != null && normalizeServerUrl(current.url) != normalizeServerUrl(url)) {
+                  ref.read(discoveredServerProvider.notifier).clear();
+                }
+              },
               savedServers: isWeb ? const [] : ref.read(serverHostsProvider),
               onForgetServer: (url) => unawaited(ref.read(serverHostsProvider.notifier).forget(url)),
+              discoveryService: ref.read(serverDiscoveryServiceProvider),
+              discoveredServer: discovered,
             ),
           ),
         );
