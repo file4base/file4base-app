@@ -279,11 +279,15 @@ func (r *relatedReader) fill(ctx context.Context, tableName string, rows []map[s
 	if len(needed) == 0 {
 		return nil
 	}
-	// The formulas read the numbers SQLite holds as doubles from their kept
-	// texts; the records are handed back as they were read. Related records
-	// carry theirs already, read once per table (tableNumberTexts).
+	// The formulas read the numbers SQLite holds as doubles and temporal
+	// source texts from their kept texts; the records are handed back as they
+	// were read. Related records carry theirs already, read once per table.
 	if r.depth == 0 {
-		detach, err := attachExactInputs(ctx, r.s.driver.DB(), r.s.driver.Dialect(), tableName, rows)
+		fields, err := r.tableFields(ctx, tableName)
+		if err != nil {
+			return err
+		}
+		detach, err := attachFormulaSourceTexts(ctx, r.s.driver.DB(), r.s.driver.Dialect(), tableName, fields, rows)
 		if err != nil {
 			return err
 		}

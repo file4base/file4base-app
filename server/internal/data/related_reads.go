@@ -921,15 +921,15 @@ func (r *relatedReader) fetch(
 		columns,
 		func(memo string) { r.hops[memo] = nil },
 		func(pending []string, related []map[string]interface{}) {
-			if losesNumbers(dialect.Engine()) && len(related) > 0 {
-				hasNum := false
+			if len(related) > 0 {
+				needSourceTexts := false
 				for _, ft := range columns {
-					if ft == dbal.FieldTypeNumber {
-						hasNum = true
+					if (ft == dbal.FieldTypeNumber && losesNumbers(dialect.Engine())) || ft == dbal.FieldTypeTimestamp {
+						needSourceTexts = true
 						break
 					}
 				}
-				if hasNum {
+				if needSourceTexts {
 					if texts := r.tableNumberTexts(ctx, p.to.s, p.table); len(texts) > 0 {
 						sourcetext.Attach(related, texts)
 					}

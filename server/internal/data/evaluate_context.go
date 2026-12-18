@@ -162,7 +162,11 @@ func (r *relatedReader) evaluationScope(
 		} else if err != nil {
 			return nil, err
 		}
-		if _, err = attachExactInputs(ctx, r.s.driver.DB(), r.s.driver.Dialect(), layout.table, []map[string]interface{}{sc.from.row}); err != nil {
+		layoutFields, err := r.tableFields(ctx, layout.table)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = attachFormulaSourceTexts(ctx, r.s.driver.DB(), r.s.driver.Dialect(), layout.table, layoutFields, []map[string]interface{}{sc.from.row}); err != nil {
 			return nil, err
 		}
 	}
@@ -193,10 +197,10 @@ func (sc *evaluationScope) at(ctx context.Context, recordID string) (*evaluatedR
 		if at.row, err = sc.rows.s.GetRow(ctx, sc.table, recordID); err != nil {
 			return nil, wrapExternal(sc.portal, err)
 		}
-		// Expressions read the numbers SQLite holds as doubles from their
-		// kept texts, as the record's formulas do.
+		// Expressions read exact numbers on SQLite and temporal source texts
+		// across engines from their kept texts.
 		db := sc.rows.s.driver
-		if _, err = attachExactInputs(ctx, db.DB(), db.Dialect(), sc.table, []map[string]interface{}{at.row}); err != nil {
+		if _, err = attachFormulaSourceTexts(ctx, db.DB(), db.Dialect(), sc.table, sc.fields, []map[string]interface{}{at.row}); err != nil {
 			return nil, wrapExternal(sc.portal, err)
 		}
 	}
@@ -259,8 +263,12 @@ func (r *relatedReader) activePortalRow(
 	if err != nil {
 		return nil, wrapExternal(portal, err)
 	}
+	portalFields, err := rows.tableFields(ctx, portal.table)
+	if err != nil {
+		return nil, wrapExternal(portal, err)
+	}
 	db := rows.s.driver
-	if _, err := attachExactInputs(ctx, db.DB(), db.Dialect(), portal.table, []map[string]interface{}{row}); err != nil {
+	if _, err := attachFormulaSourceTexts(ctx, db.DB(), db.Dialect(), portal.table, portalFields, []map[string]interface{}{row}); err != nil {
 		return nil, wrapExternal(portal, err)
 	}
 	return &pinnedRecord{occurrence: portal.id, row: row}, nil

@@ -49,6 +49,10 @@ case "${ARCHIVE}" in
     *.zip)
         if command -v unzip >/dev/null 2>&1; then
             unzip -q "${ARCHIVE}" -d "${TMP_DIR}"
+        elif command -v python3 >/dev/null 2>&1; then
+            python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "${ARCHIVE}" "${TMP_DIR}"
+        elif command -v powershell.exe >/dev/null 2>&1; then
+            powershell.exe -NoProfile -Command "Expand-Archive -LiteralPath '$(cygpath -w "${ARCHIVE}")' -DestinationPath '$(cygpath -w "${TMP_DIR}")' -Force"
         else
             tar -xf "${ARCHIVE}" -C "${TMP_DIR}"
         fi

@@ -14,6 +14,15 @@ import (
 // formulas compute with that text (typedValue), as PostgreSQL's exact
 // column would give them. These put the texts where the formulas read them.
 
+func (f fieldSet) hasTimestamp() bool {
+	for _, ft := range f {
+		if ft == dbal.FieldTypeTimestamp {
+			return true
+		}
+	}
+	return false
+}
+
 // attachExactInputs puts, on SQLite, the kept texts of the records under
 // sourcetext.Key, for the records that do not carry theirs already. It
 // returns what takes them off again, for a caller that hands the records on
@@ -24,6 +33,28 @@ func attachExactInputs(
 	if dialect.Engine() != dbal.EngineSQLite || len(rows) == 0 {
 		return func() {}, nil
 	}
+	return attachSourceTexts(ctx, q, dialect, table, rows)
+}
+
+// attachFormulaSourceTexts attaches sys_source_values for formula evaluation:
+// on SQLite (for exact numbers and temporal source texts) and on other engines
+// when the table has Timestamp fields (which keep out-of-range durations or
+// unparsed temporal texts in sys_source_values).
+func attachFormulaSourceTexts(
+	ctx context.Context, q sourcetext.QueryExecer, dialect dbal.Dialect, table string, fields fieldSet, rows []map[string]interface{},
+) (func(), error) {
+	if len(rows) == 0 {
+		return func() {}, nil
+	}
+	if dialect.Engine() != dbal.EngineSQLite && !fields.hasTimestamp() {
+		return func() {}, nil
+	}
+	return attachSourceTexts(ctx, q, dialect, table, rows)
+}
+
+func attachSourceTexts(
+	ctx context.Context, q sourcetext.QueryExecer, dialect dbal.Dialect, table string, rows []map[string]interface{},
+) (func(), error) {
 	bare := make([]map[string]interface{}, 0, len(rows))
 	for _, row := range rows {
 		if _, carried := row[sourcetext.Key]; !carried {
